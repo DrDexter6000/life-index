@@ -8,6 +8,15 @@ Versioning follows [`docs/VERSIONING.md`](docs/VERSIONING.md). Earlier explorato
 
 ### What users get
 
+- The installed Skill records in one step by default: when you want something kept,
+  the host agent stores your own words verbatim with `fragment add` — no title, no
+  summary, no topic/mood/tags, no location default, no weather lookup, and no
+  confirmation question afterwards. The seven-step `write` flow is unchanged and is
+  used only when you explicitly ask for a titled journal entry. `SKILL.md` now
+  documents the fragment workflow as 工作流1 and the explicit-request `write` flow as
+  工作流1B; `references/FRAGMENT_PLAYBOOK.md` says the same. Skill/playbook change
+  only — the CLI surface and its contracts are unchanged.
+
 - Search now returns what literally matches, filters by what the entries
   themselves say, and says what it could not read. An entry whose title or text
   literally contains the query is never dropped by the FTS token-hit floor or

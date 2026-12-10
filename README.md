@@ -46,8 +46,11 @@ Life Index 是一个 **agent-native、本地优先**的人生档案系统 ——
 - **定位**：不是知识库，不是 Agent 记忆，是你留给未来的数字遗产
 
 ```bash
-# 写入人生（零 LLM、零网络）
-life-index write --data '{"title":"想念尿片侠","content":"...","date":"2026-03-04T19:43:02"}'
+# 记录人生（零 LLM、零网络）：你说的话原样成为一条碎片
+life-index fragment add --data '{"text":"今天终于把搜索优化收尾了"}'
+
+# 需要标题与摘要的整理性日志（仅在你明确要求时）
+life-index write --data '{"title":"...","content":"...","date":"2026-03-04T19:43:02"}'
 
 # 检索人生（关键词 + Index Tree + Entity Graph，离线、可复现）
 life-index search --query "团团"
@@ -264,7 +267,8 @@ python3 -m venv .venv
 | 统一 CLI（推荐）               | `life-index --help`                                                     |
 | 查看版本                     | `life-index --version`                                                  |
 | 健康检查                     | `life-index health`                                                     |
-| 记录日志                     | `life-index write --data '{...}'`                                       |
+| 记录（默认，碎片）              | `life-index fragment add --data '{"text":"..."}'`                       |
+| 写标题日志（仅显式要求）           | `life-index write --data '{...}'`                                       |
 | 搜索日志（关键词 + Entity Graph） | `life-index search --query "关键词"`                                       |
 | 宿主导航（index-tree）         | `life-index index-tree discover` / `navigate`                           |
 | 搜索 + 时间/主题预过滤            | `life-index search --query "关键词" --year 2026 --topic work`              |

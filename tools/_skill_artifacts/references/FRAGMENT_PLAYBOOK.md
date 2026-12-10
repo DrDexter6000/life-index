@@ -1,6 +1,11 @@
 # Fragment Playbook
 
-When the user has just said something, a short thought, or dictation and the task is to keep the words themselves, the host agent loads this playbook before the first `fragment add`; do not use `write`.
+`fragment add` is the default way to record: when the user wants something kept — a
+passing remark, a thought, a dictation, a forwarded message — the host agent stores
+that user's own words verbatim instead of authoring a titled journal entry. The rules
+needed to act are in `SKILL.md` 工作流1; this playbook holds the detail and edge cases.
+
+Do not use `write` unless the user explicitly asks for a titled journal entry.
 
 ```
 .venv/bin/life-index fragment add --data '{"text":"用户的话，一字不改"}'
@@ -26,8 +31,10 @@ When the user has just said something, a short thought, or dictation and the tas
    `journal get --id <id>`）；返回的 `id` 是这条碎片的持久身份，文件移动或改名
    后仍可取回，供以后 `reply_to` 引用。带更正 note 的碎片：
    `content` 始终是原话，`notes` 数组单独给出每条更正。
-6. `write` 保持不变：带标题与 topic 的整理性日志（legacy title-and-topic
-   journal）仍走 `write`。分不清"存原话"还是"写日志"时，问用户一次。
+6. **只有用户显式要求标题日志时才走 `write`**（"写一篇日志"、"写日记"、
+   "write a journal entry"）：带标题与 topic 的整理性日志（legacy title-and-topic
+   journal）仍是 `write`，命令与流程见 `SKILL.md` 工作流1B。分不清"存原话"还是
+   "写标题日志"时，**录碎片**，不要问用户。
 
 ## 更正（fragment note）
 

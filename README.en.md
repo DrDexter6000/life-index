@@ -46,8 +46,11 @@ Life Index is an **agent-native, local-first** life archive — it stores every 
 - **Position**: not a knowledge base, not Agent memory — the digital legacy you leave to the future
 
 ```bash
-# Write a life (zero LLM, zero network)
-life-index write --data '{"title":"Missing the Diaper Hero","content":"...","date":"2026-03-04T19:43:02"}'
+# Record a life (zero LLM, zero network): your own words become one fragment
+life-index fragment add --data '{"text":"Finally wrapped up the search cleanup today."}'
+
+# A titled, summarised journal entry (only when you explicitly ask for one)
+life-index write --data '{"title":"...","content":"...","date":"2026-03-04T19:43:02"}'
 
 # Search a life (Keyword + Index Tree + Entity Graph, offline, reproducible)
 life-index search --query "Tuan Tuan"
@@ -263,7 +266,8 @@ python3 -m venv .venv
 | Unified CLI | `life-index --help` |
 | Version check | `life-index --version` |
 | Health check | `life-index health` |
-| Write journal | `life-index write --data '{...}'` |
+| Record (default, fragment) | `life-index fragment add --data '{"text":"..."}'` |
+| Write journal (explicit request only) | `life-index write --data '{...}'` |
 | Search journals (Keyword + Entity Graph) | `life-index search --query "keyword"` |
 | Host navigation (index-tree) | `life-index index-tree discover` / `navigate` |
 | Search + time/topic pre-filter | `life-index search --query "keyword" --year 2026 --topic work` |

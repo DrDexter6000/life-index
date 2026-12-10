@@ -38,8 +38,8 @@ triggers:
 
 | 意图 | 触发词 | 工具 |
 |:---:|:---|:---|
-| 记录用户原话（碎片） | "把这句话记下来"、"记下我说的话"、"存下这条消息"、"save this quote"、"fragment" | 首次 `fragment add` 前加载 [Fragment playbook](references/FRAGMENT_PLAYBOOK.md) |
-| 记录日志 | "记日志"、"记录一下"、"写日记"、"记下来"、"log this"、"record this"、"write journal" | `write_journal` |
+| **记录（默认）**：用户想留下任何东西 | "记一下"、"记录一下"、"记日志"、"记下来"、"把这句话记下来"、"存下这条消息"、"log this"、"record this"、"save this"、"fragment"，或用户在记录语境下直接说、口述一段话 | `fragment add`——原话一字不改、无标题、无摘要、无确认（工作流1；边界与细节见 [Fragment playbook](references/FRAGMENT_PLAYBOOK.md)） |
+| 写标题日志（仅显式要求） | "写一篇日志"、"写日记"、"write journal"、"write a journal entry"、"titled journal entry" | `write_journal`（兼容路径：标题、摘要、topic/mood/tags 加地点/天气确认，见工作流1B） |
 | 搜索日志 | "查找日志"、"搜索记录"、"找一下关于...的日记"、"search journal"、"find log" | `search_journals` |
 | 智能搜索 | "帮我回忆..."、"我和女儿之间有哪些珍贵的回忆？"、"smart search" | `smart_search`（确定性 scaffold；合成与判断由宿主 agent 完成） |
 | 历史同日 | "去年今天在做什么"、"历史上的今天"、"on-this-day"、"历史同日" | `on_this_day` |
@@ -61,9 +61,10 @@ triggers:
 
 ```bash
 # 统一 CLI（推荐）
-.venv/bin/life-index fragment add --data '{"text":"用户刚说的话（原样）","expressed_at":"2026-11-12T15:02:10+01:00"}'  # 碎片：无标题、无摘要、无确认
-.venv/bin/life-index write --data '{"title":"...","content":"...","date":"2026-03-14","topic":["work"],"abstract":"...","mood":[],"people":[],"project":"","tags":[],"links":[]}'
-.venv/bin/life-index confirm --journal "Journals/2026/03/life-index_2026-03-14_001.md" --location "Beijing, China" --weather "Sunny 25°C"
+.venv/bin/life-index fragment add --data '{"text":"用户刚说的话（原样）","expressed_at":"2026-11-12T15:02:10+01:00"}'  # 默认记录：无标题、无摘要、无确认
+.venv/bin/life-index fragment note --data '{"path":"Journals/2026/11/life-index_2026-11-12_001.md","expect_id":"<碎片id>","text":"用户确认的更正","based_on":[{"path":"Journals/2026/11/life-index_2026-11-12_002.md","quote":"依据原文里逐字出现的一句"}],"by":"host-agent"}'  # 补记更正，不改原话
+.venv/bin/life-index write --data '{"title":"...","content":"...","date":"2026-03-14","topic":["work"],"abstract":"...","mood":[],"people":[],"project":"","tags":[],"links":[]}'  # 仅显式要求标题日志时
+.venv/bin/life-index confirm --journal "Journals/2026/03/life-index_2026-03-14_001.md" --location "Beijing, China" --weather "Sunny 25°C"  # 仅 write 后的地点/天气确认
 .venv/bin/life-index search --query "关键词" --topic work --level 3
 .venv/bin/life-index search --query "学习"  # 关键词 + Entity Graph；--semantic* 是兼容 no-op
 .venv/bin/life-index smart-search --query "我和女儿之间有哪些珍贵的回忆？"  # 确定性检索 scaffold（默认不调用 LLM）
@@ -173,27 +174,14 @@ Do not use `recall`, broad grep, or full-directory reads for new playbooks.
 ## Project Structure
 
 ```
-life-index/                         # 技能根目录
-├── SKILL.md                       # [本文件] 技能定义
-├── tools/                         # 可执行工具目录
-│   ├── write_journal/             # 写入日志（天气查询、附件处理、索引更新）
-│   ├── search_journals/           # 搜索日志（L1/L2/L3 + Entity Graph）
-│   ├── smart_search/              # 确定性智能检索 scaffold；宿主 agent 负责合成
-│   ├── edit_journal/              # 编辑日志（修改元数据、追加内容）
-│   ├── entity/                    # 实体图谱（build/audit/maintain + review）
-│   ├── generate_index/            # 生成索引树（monthly/yearly/root）
-│   ├── build_index/               # 构建索引（FTS5 + metadata cache）
-│   ├── query_weather/             # 查询天气
-│   ├── backup/                    # 备份日志数据
-│   ├── verify/                    # 数据完整性校验
-│   ├── timeline/                  # 时序摘要流
-│   ├── on_this_day/               # 历史同日回顾
-│   ├── migrate/                   # Schema 链式迁移
-│   ├── eval/                      # 搜索质量评估
-│   ├── dev/                       # 开发/验收辅助工具
-│   └── lib/                       # 共享库（SSOT）
-├── docs/                          # API.md, ARCHITECTURE.md
-└── references/                    # WEATHER_FLOW.md, SCHEDULE.md
+life-index/                    # 技能根目录
+├── SKILL.md                  # [本文件]；references/ 放各 playbook
+├── tools/                    # 可执行工具：fragment（碎片）、write_journal（标题日志）、
+│                             #   search_journals、smart_search、edit_journal、entity、generate_index、
+│                             #   build_index、query_weather、backup、verify、timeline、on_this_day、
+│                             #   migrate、eval、dev、lib（共享库 SSOT）；每个工具有 schema.json
+├── docs/                     # API.md, ARCHITECTURE.md
+└── tests/                    # 单元/契约/集成测试
 ```
 
 **关键约定**：
@@ -208,13 +196,13 @@ life-index/                         # 技能根目录
 
 ### Content Preservation (MUST)
 
-**100% 保留用户原始输入**：
+**同时适用于 `fragment add` 与 `write`：100% 保留用户原始输入。**
 - 不修改段落结构
 - 不改变标题层级
 - 不转换列表格式
 - 不添加序号标记
 - **⚠️ 不修改文件名（不在中英文间添加空格）**
-- `地点` / `位置` / `location` / `天气` / `weather` 等 marker 行也是普通正文；必须原样传递，同时由 Agent 另行填写结构化地点/天气参数
+- `地点` / `位置` / `location` / `天气` / `weather` 等 marker 行也是普通正文，必须原样传递；`write` 路径另由 Agent 填写结构化地点/天气参数，`fragment add` 只传 `text`，不额外补参数
 
 ```markdown
 # ❌ 错误
@@ -234,47 +222,32 @@ Agent 改成："C:\Users\test\Opus 审计报告.txt"  ← 添加了空格
 - **永不删除文件**：编辑只修改内容
 - **数据隔离**：数据在 `~/Documents/Life-Index/`，与代码分离
 - **测试隔离**：永不向真实用户数据目录写 smoke/test 日志；测试必须设置临时 `LIFE_INDEX_DATA_DIR` sandbox
-- **天气处理**：详见 [WEATHER_FLOW.md](references/WEATHER_FLOW.md)
+- **天气处理**：仅 `write` 有地点/天气步骤，详见 [WEATHER_FLOW.md](references/WEATHER_FLOW.md)；`fragment add` 永不查天气、永不施加地点默认值
 
 ```markdown
 ❌ 不要：假设用户知道内部概念（如"by-topic索引"）
 ✅ 必须：用人话说明（如"已归类到工作相关"）
 
-❌ 不要：一次问多个问题
-✅ 必须："地点和天气是否正确？"（单次确认）
+❌ 不要：记录碎片后追问"地点对不对？"
+✅ 必须：`fragment add` 成功后一句"已记下"即可；只有 `write` 才走地点/天气确认
 ```
 
 ### 天气与地点确认（强制）
 
-**⚠️ 最常见错误点：看到 `success: true` 就直接结束对话**
+**仅适用于 `write`；`fragment add` 没有确认步骤、也不查天气（见工作流1）。**
 
-调用 `write_journal` 后，检查返回的 `needs_confirmation` 字段：
-```json
-{
-  "success": true,
-  "journal_path": "...",
-  "needs_confirmation": true,
-  "confirmation_message": "地点：Lagos, Nigeria；天气：晴天 33°C"
-}
-```
+**⚠️ 最常见错误点：看到 `success: true` 就直接结束对话**——`write_journal` 成功返回时会带 `needs_confirmation: true` 与 `confirmation_message`（如 `地点：Lagos, Nigeria；天气：晴天 33°C`），必须展示并等待用户回复。
 
 ```
 ❌ 错误：工具返回 success: true → Agent 直接结束："日志已保存"
-
-✅ 正确：工具返回 needs_confirmation: true
-→ Agent：日志已保存。地点：Lagos, Nigeria；天气：晴天 33°C。是否正确？
-→ 等待用户回复
+✅ 正确：needs_confirmation: true → Agent："日志已保存。地点：Lagos, Nigeria；天气：晴天 33°C。是否正确？"（单次确认，不一次问多个问题）
 ```
 
-**⚠️ 用户纠正地点时的完整流程（Correction Flow）**：
-
-当用户说"地点不对，应该是 XXX"时，**必须修改已保存的日志，不能重新调用 write_journal 创建新日志**。
+**⚠️ 用户纠正地点时的完整流程（Correction Flow，仅 `write`）**：用户说"地点不对，应该是 XXX"时，**必须修改已保存的日志，不能重新调用 write_journal 创建新日志**。
 
 ```
 ❌ 错误：用户纠正地点 → Agent 重新调用 write_journal → 创建了第二篇日志
-
-✅ 正确：用户纠正地点
-→ Agent 查询新地点天气（query_weather --location "XXX"）
+✅ 正确：用户纠正地点 → Agent 查询新地点天气（query_weather --location "XXX"）
 → Agent 调用 life-index confirm --journal "<journal_path>" --location "XXX" --weather "新天气"
   或调用 edit_journal --journal "<journal_path>" --set-location "XXX" --set-weather "新天气"
 → 指定日志原地更新，不创建第二篇 canonical journal；正常修订快照与派生索引副作用仍会发生
@@ -284,7 +257,9 @@ Agent 改成："C:\Users\test\Opus 审计报告.txt"  ← 添加了空格
 
 ## Required Metadata Fields
 
-写入日志时，必须包含所有元数据字段（即使为空值）：
+**仅适用于 `write`；`fragment add` 不接受这些字段**（title/topic/mood/tags/abstract 会被拒绝并点名，碎片只存原话与事实，见工作流1）。
+
+写入标题日志时，必须包含所有元数据字段（即使为空值）：
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|:----:|------|
@@ -303,16 +278,10 @@ Agent 改成："C:\Users\test\Opus 审计报告.txt"  ← 添加了空格
 | attachments | array | ❌ | 附件（自动检测 content 中的本地文件路径；也可显式传递 `{"source_path":"...","description":"..."}` 对象） |
 | entities | array | ❌ | 已匹配的 entity graph ID 列表 |
 
-### 写入增强（已实现）
+### 写入增强与 Tool Schema（已实现）
 
-- 写入结果现在可包含：`entities`
-- 编辑日志时会自动写入 co-located `.revisions/`
-
-### Tool Schema（已实现）
-
-- 每个 CLI 工具目录下均已提供 `schema.json`
-- Agent Runtime 可读取 schema 发现参数/返回值契约
-- 高频意图："列出工具"、"工具参数"、"schema"
+- `write` 结果可包含 `entities`；编辑日志会自动写入 co-located `.revisions/`
+- 每个 CLI 工具目录下均有 `schema.json`，Agent Runtime 可读取它发现参数/返回值契约（意图："列出工具"、"工具参数"、"schema"）
 
 ### Attachment Media（已实现）
 
@@ -353,6 +322,8 @@ Agent 改成："C:\Users\test\Opus 审计报告.txt"  ← 添加了空格
 
 ### Agent 职责
 
+**仅适用于 `write`；`fragment add` 不要求、也不接受这些字段与步骤。**
+
 1. **必填字段**：title, content, date, abstract, topic, mood, tags — 必须有值
 2. **语义提取**：从用户内容中主动提取 mood（1~3个）、tags（关键词）、people、project
 3. **工具边界**：`write_journal enrich` 默认只做规则补全、规范化和地点/天气处理；不会替 Agent 从正文语义推断 mood/tags/people/project
@@ -371,31 +342,55 @@ Agent 改成："C:\Users\test\Opus 审计报告.txt"  ← 添加了空格
 
 | 歧义类型 | 示例 | 正确处理 |
 |:---|:---|:---|
-| 写入 vs 编辑 | "把今天晚饭记进去，或者如果有了就补进去" | 先询问：是新建日志还是修改已有日志？ |
+| 写入 vs 编辑 | "把今天晚饭记进去，或者如果有了就补进去" | 先询问：是新建一条还是修改已有日志？（新建默认录碎片） |
 | 编辑目标不明确 | "把那篇写深圳的日志改一下" | 先搜索确认目标，再执行编辑 |
 | 修改范围不清 | "更新一下昨天的日志" | 先确认要修改哪些字段 |
 
-❌ 错误：猜测用户意图，直接调用工具
-✅ 正确：明确意图后再调用工具
+分不清"录碎片"还是"写标题日志"**不属于**需要澄清的情形：默认录碎片，不要问用户（见工作流1）。
 
-### 工作流1: 记录日志
+❌ 错误：猜测用户意图，直接调用工具；✅ 正确：明确意图后再调用工具
 
-| 步骤 | 动作 | 关键检查点 | 常见错误 |
-|:---:|:---|:---|:---|
-| 1 | **解析意图** | 提取 title, content, date, topic | 遗漏 topic |
-| 2 | **提取元数据** | 识别 mood(1-3个)、tags、people、project | mood 为空数组 |
-| 3 | **生成摘要** | abstract ≤100字 | 摘要过长 |
-| 4 | **调用工具** | `write_journal` 包含所有字段；从自然语言提取的地点/天气必须作为结构化参数传入，空白/缺失时才允许 Core 使用对应默认值；正文 marker 行保持普通原文 | 依赖 Core 从正文猜字段，或让默认值覆盖非空结构化参数 |
-| 5 | **检查确认** | `needs_confirmation` 为 true？（成功写入后必须 follow-up） | ⚠️ **最常见错误：直接跳过** |
-| 6 | **展示确认** | 展示 `confirmation_message` | 不展示直接结束 |
-| 7 | **等待回复** | 询问用户"是否正确？" | 不询问 |
+### 工作流1: 记录（默认：`fragment add`）
 
-**澄清规则（强制）**：
+用户想留下任何东西时的默认动作：原话一字不改，无标题、无摘要、无 topic/mood/tags、无地点默认值、无天气查询、无确认问题。
+
+```bash
+.venv/bin/life-index fragment add --data '{"text":"用户刚说的话，一字不改","expressed_at":"2026-11-12T15:02:10+01:00"}'
+```
+
+1. **`text` 就是用户原话**：原样传入，不改写、不总结、不加标题；长度不构成理由，一长段口述仍是一条碎片。工具只统一换行符并去首尾空白；`title`/`topic`/`abstract` 等字段会被拒绝；payload 很长或 Windows 转义困难时改用 `--data-file <file>`。
+2. **只在确实知道时才传可选字段**：`expressed_at`（必须带时区 offset）、`source`（如 `{"channel":"whatsapp","message_id":"..."}`）、`location`、`place`、`weather`、`occurred`、`reply_to`、`attachments`（仅本地文件）。不知道就省略；**绝不编造地点**——工具不施加默认地点、不查天气、不联网。
+3. **`success: true` 即已落盘、立即可被 `search` 检索**：没有 `needs_confirmation`，不要追问"地点对不对"（那是 `write` 的流程）。回一句"已记下"即可结束。
+4. **重试安全**：同一 `source.channel` + `source.message_id` 重发同一句话返回 `deduplicated: true`（零写入）；同键不同正文返回 `E0206` 键冲突——不要重试，按 `details.existing` 处理。
+5. **用户后来更正**：原话不编辑，用 `fragment note` 把更正记在原话旁边（见下）；润色、补写、解释不是更正。
+6. **分不清是碎片还是标题日志时：录碎片**，不要问用户。
+
+**更正（`fragment note`）**：用户说"那句说错了，正确的是 X"时：
+
+```bash
+.venv/bin/life-index fragment note --data '{"path":"<目标 rel_path>","expect_id":"<目标 id>","text":"用户确认的更正","based_on":[{"path":"<依据 rel_path>","quote":"<依据原文中逐字出现的一句>"}],"by":"host-agent"}'
+```
+
+`expect_id` 用 `fragment add` 返回的 `id`（即 `journal get` 输出顶层的 `id`；为 `null` 时省略）；先把用户这句更正的原话照上面的步骤记成一条碎片，`based_on` 就指向它，`quote` 必须逐字出现在它的原文里（先 `journal get` 抄原文，不凭记忆写）。细节与边界见 [Fragment playbook](references/FRAGMENT_PLAYBOOK.md)。
+
+### 工作流1B: 写标题日志（`write`，仅显式要求）
+
+**仅当用户明确要求一篇带标题的日志（"写一篇日志"、"写日记"、"write a journal entry"）时使用；默认记录走工作流1。** 本文件中 `### 天气与地点确认（强制）`、`## Required Metadata Fields`、`### Agent 职责` 与下面的写入澄清/失败规则都只适用于 `write`（各节首行同样标注），`fragment add` 一律不适用。
+
+1. **解析意图**：提取 title, content, date, topic
+2. **提取元数据**：识别 mood(1-3个)、tags、people、project
+3. **生成摘要**：abstract ≤100字
+4. **调用工具**：`write_journal` 包含所有字段；从自然语言提取的地点/天气必须作为结构化参数传入，空白/缺失时才允许 Core 使用对应默认值；正文 marker 行保持普通原文
+5. **检查确认**：`needs_confirmation` 为 true？（成功写入后必须 follow-up，⚠️ 最常见错误：直接跳过）
+6. **展示确认**：展示 `confirmation_message`
+7. **等待回复**：询问用户"是否正确？"
+
+**澄清规则（强制，仅 `write`，不适用于 `fragment add`）**：
 - 如果无法判断用户是在“新写一篇”还是“修改已有日志”，必须先澄清
 - 如果无法负责任地构造最小可写 payload，必须先澄清再调用 `write_journal`
 - 不得把缺失的用户意图留给工具在运行时“猜出来”
 
-**失败与后续规则（强制）**：
+**失败与后续规则（强制，仅 `write`，不适用于 `fragment add`）**：
 - pre-tool 阶段若意图或关键字段不清楚，先澄清，不得直接调用工具
 - tool failure 时，不得假装 journal 已保存
 - write succeeded 但用户拒绝自动补全值时，应进入 correction flow，不得把已成功写入重新表述为“写入失败”
@@ -405,7 +400,7 @@ Agent 改成："C:\Users\test\Opus 审计报告.txt"  ← 添加了空格
 - `attachments_processed` 可含失败诊断，但 journal frontmatter 只引用已成功发布的附件；`auto_index`（如启用）也必须作为 post-commit side-effect record 消费
 - `journal_commit` 未完成且 pre-commit 记录为 `failed/compensated` 时，确认无 durable `journal_path`，解决错误后才可重试写入
 
-**安装后可选个性化与写入状态指针**：
+**安装后可选个性化与写入状态指针（`write` 相关）**：
 - 安装完成后的专用触发词 / 默认地址偏好配置 → 仅在用户明确要求时处理；安装本身只按 `bootstrap --json` 输出执行
 - 场景：想调整 trigger、设置默认地址、区分“已保存”与“已验证生效” → 先读相关 API / config 契约，别把它并入 onboarding 成败
 - 场景：需要解释 `write_journal` 的 `needs_confirmation` / `index_status` / `side_effects_status` / 附件处理结果 → 先读 `docs/API.md` 的 `write_journal` 返回语义
@@ -469,7 +464,7 @@ Aggregation And Heuristic Evidence。不得把 `search_journals.total_found` 直
 **澄清规则（强制）**：
 - 如果目标日志不明确，必须先定位并确认，不能猜测编辑目标
 - 如果不清楚用户要 append、replace 还是 metadata update，必须先澄清
-- 如果请求听起来更像“新增一段人生记录”而不是“修改已有日志”，必须切回 write vs edit 澄清
+- 如果请求听起来更像“新增一段人生记录”而不是“修改已有日志”，先切回记录 vs 编辑澄清：新建默认录碎片（工作流1），只有显式要求标题日志才走 `write`
 
 **确认与失败规则（强制）**：
 - edit flow 默认不要求像 write flow 那样的 post-write confirmation loop，但对高风险 replace / destructive edit，Agent 可先做额外确认
@@ -562,29 +557,30 @@ Aggregation And Heuristic Evidence。不得把 `search_journals.total_found` 直
 | [AGENT_ONBOARDING.md](AGENT_ONBOARDING.md) | 一页 bootstrap 执行入口；按 `execution_policy` / `needs_human` / `safe_next_steps` 操作 |
 | [API.md](docs/API.md) | 工具 API 接口、参数详情、错误码与恢复策略 |
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) | 架构设计、核心原则、关键决策；**§1.5 定义人-Agent-CLI 三层信息流交互范式** |
-| [WEATHER_FLOW.md](references/WEATHER_FLOW.md) | 天气处理详细流程与故障 Fallback |
+| [FRAGMENT_PLAYBOOK.md](references/FRAGMENT_PLAYBOOK.md) | 碎片记录与 `fragment note` 更正的边界、读回与幂等细节 |
+| [WEATHER_FLOW.md](references/WEATHER_FLOW.md) | 天气处理详细流程与故障 Fallback（仅 `write` 流程） |
 
 ---
 
 ## Examples
 
-**记录工作日志**：
+**记录一句话（默认：`fragment add`）**：
 ```
-用户：记录一下今天完成了搜索功能优化
+用户：今天终于把搜索优化收尾了，顺手补了条回归测试。
+Agent：直接调用 fragment add，text="今天终于把搜索优化收尾了，顺手补了条回归测试。"；不加标题、不提摘要、不查地点天气
+→ success: true → 回一句"已记下"，不问任何问题
+```
 
-Agent：
-1. 解析：title="搜索功能优化", topic=["work"], abstract="完成搜索功能优化工作"
-2. 提取：mood=["专注"], tags=["搜索", "优化"], people=[], project=""
-3. 调用 write_journal（自动填充地点="Chongqing, China"、查询天气）
-4. 检查 needs_confirmation=true
-5. 展示：日志已保存。地点：Chongqing, China；天气：Sunny。是否正确？
+**写标题日志（仅显式要求）**：
+```
+用户：写一篇日志，记录今天完成的搜索功能优化
+Agent：调用 write_journal（title="搜索功能优化"、topic=["work"]、mood/tags 由 Agent 提取）
+→ needs_confirmation: true → 展示地点/天气并问"是否正确？"
 ```
 
 **搜索历史**：
 ```
 用户：查找去年关于重构的日志
-
-Agent：
-调用：search_journals --query "重构" --date-from 2025-01-01 --date-to 2025-12-31
-返回：找到 5 篇相关日志
+Agent：调用 search_journals --query "重构" --date-from 2025-01-01 --date-to 2025-12-31
+→ 找到 5 篇相关日志
 ```
