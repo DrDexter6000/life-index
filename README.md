@@ -50,7 +50,7 @@ Life Index 是一个 **agent-native、本地优先**的人生档案系统 ——
 life-index fragment add --data '{"text":"今天终于把搜索优化收尾了"}'
 
 # 需要标题与摘要的整理性日志（仅在你明确要求时）
-life-index write --data '{"title":"...","content":"...","date":"2026-03-04T19:43:02"}'
+life-index write --data '{"title":"想念尿片侠","content":"...","date":"2026-03-04T19:43:02"}'
 
 # 检索人生（关键词 + Index Tree + Entity Graph，离线、可复现）
 life-index search --query "团团"

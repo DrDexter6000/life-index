@@ -50,7 +50,7 @@ Life Index is an **agent-native, local-first** life archive — it stores every 
 life-index fragment add --data '{"text":"Finally wrapped up the search cleanup today."}'
 
 # A titled, summarised journal entry (only when you explicitly ask for one)
-life-index write --data '{"title":"...","content":"...","date":"2026-03-04T19:43:02"}'
+life-index write --data '{"title":"Missing the Diaper Hero","content":"...","date":"2026-03-04T19:43:02"}'
 
 # Search a life (Keyword + Index Tree + Entity Graph, offline, reproducible)
 life-index search --query "Tuan Tuan"
