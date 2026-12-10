@@ -233,24 +233,20 @@ def _run_search_scenario(scenario: dict) -> dict:
                         return_value=l2_return,
                     ):
                         with patch(
-                            "tools.search_journals.keyword_pipeline.search_l1_index",
-                            return_value=l1_return,
+                            "tools.lib.search_index.search_fts",
+                            return_value=[],
                         ):
                             with patch(
-                                "tools.lib.search_index.search_fts",
-                                return_value=[],
+                                "tools.lib.pending_writes.has_pending",
+                                return_value=False,
                             ):
-                                with patch(
-                                    "tools.lib.pending_writes.has_pending",
-                                    return_value=False,
-                                ):
-                                    with patch("tools.lib.pending_writes.clear_pending"):
-                                        with patch(
-                                            "tools.lib.index_freshness.check_full_freshness",
-                                            return_value=freshness,
-                                        ):
-                                            with patch("tools.build_index.build_all"):
-                                                return hierarchical_search(query=query, level=level)
+                                with patch("tools.lib.pending_writes.clear_pending"):
+                                    with patch(
+                                        "tools.lib.index_freshness.check_full_freshness",
+                                        return_value=freshness,
+                                    ):
+                                        with patch("tools.build_index.build_all"):
+                                            return hierarchical_search(query=query, level=level)
 
 
 def _check_search_assertions(result: dict, assertions: dict, scenario_id: str) -> None:

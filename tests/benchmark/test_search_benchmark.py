@@ -145,19 +145,6 @@ class TestRankingBenchmark:
 class TestKeywordPipelineBenchmark:
     """Benchmark keyword pipeline with mocked data sources."""
 
-    def _make_l1_mock(self, n: int = 20) -> MagicMock:
-        """Create a mock for search_l1_index."""
-        mock = MagicMock()
-        mock.return_value = [
-            {
-                "path": f"Journals/2026/01/j_{i:03d}.md",
-                "title": f"J{i}",
-                "date": "2026-01-01",
-            }
-            for i in range(n)
-        ]
-        return mock
-
     def _make_l2_mock(self, n: int = 30) -> MagicMock:
         """Create a mock for search_l2_metadata."""
         mock = MagicMock()
@@ -211,41 +198,26 @@ class TestKeywordPipelineBenchmark:
         ]
         return mock
 
-    @patch("tools.search_journals.keyword_pipeline.search_l1_index")
     @patch("tools.search_journals.keyword_pipeline.search_l2_metadata")
     @patch("tools.search_journals.keyword_pipeline.search_l3_content")
     def test_keyword_pipeline_with_query(
         self,
         mock_l3: MagicMock,
         mock_l2: MagicMock,
-        mock_l1: MagicMock,
         benchmark: Any,
     ) -> None:
         """Full keyword pipeline with query and all filters."""
         from tools.search_journals.keyword_pipeline import run_keyword_pipeline
 
-        mock_l1.side_effect = lambda *a, **kw: self._make_l1_mock(20).return_value
         mock_l2.return_value = self._make_l2_mock(30).return_value
         mock_l3.return_value = self._make_l3_content_mock(15).return_value
 
-        # Also mock the FTS import inside keyword_pipeline
-        with patch(
-            "tools.search_journals.keyword_pipeline.search_l1_index",
-            side_effect=lambda *a, **kw: [
-                {
-                    "path": f"Journals/2026/01/j_{i:03d}.md",
-                    "title": f"J{i}",
-                    "date": "2026-01-01",
-                }
-                for i in range(20)
-            ],
-        ):
-            benchmark(
-                run_keyword_pipeline,
-                query="benchmark",
-                topic="work",
-                tags=["test"],
-            )
+        benchmark(
+            run_keyword_pipeline,
+            query="benchmark",
+            topic="work",
+            tags=["test"],
+        )
 
 
 # ===========================================================================

@@ -1,14 +1,11 @@
 #!/usr/bin/env python3
 """Regression tests for unified search path contract."""
 
-from pathlib import Path
 from unittest.mock import patch
 
 
 class TestPathHelpersContract:
-    def test_index_paths_normalize_to_absolute_and_dual_relative_forms(
-        self, tmp_path
-    ) -> None:
+    def test_index_paths_normalize_to_absolute_and_dual_relative_forms(self, tmp_path) -> None:
         from tools.lib.path_contract import build_journal_path_fields
 
         user_data_dir = tmp_path
@@ -25,9 +22,7 @@ class TestPathHelpersContract:
 
 
 class TestL1IndexPathContract:
-    def test_search_l1_index_uses_user_data_dir_not_project_root(
-        self, tmp_path
-    ) -> None:
+    def test_search_l1_index_uses_user_data_dir_not_project_root(self, tmp_path) -> None:
         from tools.search_journals import l1_index
 
         index_dir = tmp_path / "by-topic"
@@ -94,9 +89,7 @@ class TestL2MetadataPathContract:
 
 
 class TestL3ContentPathContract:
-    def test_search_l3_content_with_specific_paths_exposes_route_path(
-        self, tmp_path
-    ) -> None:
+    def test_search_l3_content_with_specific_paths_exposes_route_path(self, tmp_path) -> None:
         from tools.search_journals.l3_content import search_l3_content
 
         journals_dir = tmp_path / "Journals"
@@ -113,7 +106,11 @@ class TestL3ContentPathContract:
         ):
             results = search_l3_content("Python", paths=[str(journal_file)])
 
-        assert len(results) == 0
+        # A body-only literal match is admitted (recall-first); its path fields
+        # are the same route shape the strong match below exposes.
+        assert len(results) == 1
+        assert results[0]["rel_path"] == "Journals/2026/03/test.md"
+        assert results[0]["journal_route_path"] == "2026/03/test.md"
 
     def test_search_l3_content_with_specific_paths_exposes_route_path_for_strong_match(
         self, tmp_path
@@ -140,9 +137,7 @@ class TestL3ContentPathContract:
 
 
 class TestMetadataCachePathContract:
-    def test_parse_and_cache_journal_returns_normalized_path_fields(
-        self, tmp_path
-    ) -> None:
+    def test_parse_and_cache_journal_returns_normalized_path_fields(self, tmp_path) -> None:
         import tools.lib.metadata_cache as metadata_cache
 
         journals_dir = tmp_path / "Journals"

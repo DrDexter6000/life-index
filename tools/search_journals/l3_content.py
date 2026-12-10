@@ -15,7 +15,7 @@ from ..lib.frontmatter import (
     indexable_date,
     normalize_indexable_metadata,
 )
-from ..lib.journal_files import classify_journal_path, display_label, iter_month_journal_files
+from ..lib.journal_files import classify_journal_path, display_label, iter_journal_files
 from ..lib.path_contract import build_journal_path_fields
 from ..lib.search_constants import (
     L3_TITLE_MATCH_BONUS,
@@ -32,12 +32,20 @@ JOURNALS_DIR = get_journals_dir()
 
 
 def _compute_fallback_relevance(title_match: bool, body_match_count: int) -> int:
-    """Estimate fallback search relevance conservatively for file-scan results."""
+    """Estimate fallback search relevance conservatively for file-scan results.
+
+    Every result the scan produces is a literal match (the query occurs in the
+    title or a body line), and a literal match is never dropped on a relevance
+    floor: a match that clears only the floor is scored at the floor and
+    admitted. Results that already scored above the floor keep their score.
+    """
+    if not title_match and not body_match_count:
+        return 0
     score = 0
     if title_match:
         score += L3_TITLE_MATCH_BONUS
     score += min(body_match_count, 3) * L3_BODY_MATCH_PER_HIT
-    return min(score, L3_MAX_FALLBACK_SCORE)
+    return max(L3_MIN_FALLBACK_RELEVANCE, min(score, L3_MAX_FALLBACK_SCORE))
 
 
 def search_l3_content(query: str, paths: Optional[List[str]] = None) -> List[Dict[str, Any]]:
@@ -54,14 +62,10 @@ def search_l3_content(query: str, paths: Optional[List[str]] = None) -> List[Dic
     if paths:
         files_to_search = [Path(p) for p in paths if Path(p).exists()]
     else:
-        files_to_search = []
-        _journals_dir = get_journals_dir()
-        if _journals_dir.exists():
-            for year_dir in _journals_dir.iterdir():
-                if year_dir.is_dir() and year_dir.name.isdigit():
-                    for month_dir in year_dir.iterdir():
-                        if month_dir.is_dir():
-                            files_to_search.extend(iter_month_journal_files(month_dir))
+        # The one journals-tree walker: an entry file at any depth is a live
+        # fragment, so the fallback scan sees the same set every other reader
+        # sees (the month layout is not a rule of its own).
+        files_to_search = list(iter_journal_files(get_journals_dir()))
 
     for journal_file in files_to_search:
         try:

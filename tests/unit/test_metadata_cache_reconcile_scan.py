@@ -118,15 +118,19 @@ class TestListingThatDisagreesWithTheFileStat:
     """
 
     def _patch_skewed_scan(self, monkeypatch, metadata_cache_module) -> None:
-        from tools.lib.journal_files import JournalFileStat
+        from tools.lib.journal_files import JournalFileScan, JournalFileStat
 
         original = metadata_cache_module.scan_journal_files
 
         def skewed_scan(journals_dir: Path):
-            return [
-                JournalFileStat(path=item.path, mtime=item.mtime + 2.0, size=item.size)
-                for item in original(journals_dir)
-            ]
+            scan = original(journals_dir)
+            return JournalFileScan(
+                stats=tuple(
+                    JournalFileStat(path=item.path, mtime=item.mtime + 2.0, size=item.size)
+                    for item in scan.stats
+                ),
+                unreadable_paths=scan.unreadable_paths,
+            )
 
         monkeypatch.setattr(metadata_cache_module, "scan_journal_files", skewed_scan)
 

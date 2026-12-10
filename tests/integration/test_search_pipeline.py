@@ -50,17 +50,16 @@ def mock_fresh_index_state():
 @pytest.fixture
 def mock_level3_pipelines():
     """Mock Level 3 keyword pipeline dependencies."""
-    with patch("tools.search_journals.keyword_pipeline.search_l1_index", return_value=[]):
-        with patch(
-            "tools.search_journals.keyword_pipeline.search_l2_metadata",
-            return_value={"results": [], "truncated": False, "total_available": 0},
-        ):
-            with patch("tools.lib.search_index.search_fts", return_value=[]):
-                with patch(
-                    "tools.search_journals.keyword_pipeline.search_l3_content",
-                    return_value=[],
-                ):
-                    yield
+    with patch(
+        "tools.search_journals.keyword_pipeline.search_l2_metadata",
+        return_value={"results": [], "truncated": False, "total_available": 0},
+    ):
+        with patch("tools.lib.search_index.search_fts", return_value=[]):
+            with patch(
+                "tools.search_journals.keyword_pipeline.search_l3_content",
+                return_value=[],
+            ):
+                yield
 
 
 class TestDualPipelineParallelExecution:
@@ -72,42 +71,35 @@ class TestDualPipelineParallelExecution:
 
         execution_log = []
 
-        def mock_l1(*args, **kwargs):
-            execution_log.append(("l1_start", time.perf_counter()))
-            time.sleep(0.05)  # Simulate work
-            execution_log.append(("l1_end", time.perf_counter()))
-            return []
-
         def mock_l2(*args, **kwargs):
+            execution_log.append(("l2_start", time.perf_counter()))
+            execution_log.append(("l2_end", time.perf_counter()))
             return {"results": [], "truncated": False}
 
         def mock_l3(*args, **kwargs):
             return []
 
         with patch(
-            "tools.search_journals.keyword_pipeline.search_l1_index",
-            side_effect=mock_l1,
+            "tools.search_journals.keyword_pipeline.search_l2_metadata",
+            side_effect=mock_l2,
         ):
             with patch(
-                "tools.search_journals.keyword_pipeline.search_l2_metadata",
-                side_effect=mock_l2,
+                "tools.search_journals.keyword_pipeline.search_l3_content",
+                side_effect=mock_l3,
             ):
-                with patch(
-                    "tools.search_journals.keyword_pipeline.search_l3_content",
-                    side_effect=mock_l3,
-                ):
-                    # Add topic to trigger L1 search
-                    result = hierarchical_search(
-                        query="test",
-                        topic="work",
-                        level=3,
-                        semantic=True,
-                        semantic_policy="hybrid",
-                    )
+                result = hierarchical_search(
+                    query="test",
+                    topic="work",
+                    level=3,
+                    semantic=True,
+                    semantic_policy="hybrid",
+                )
 
         assert result["semantic_results"] == []
         assert result["semantic_effective_policy"] == "deprecated_noop"
-        assert [name for name, _ in execution_log] == ["l1_start", "l1_end"]
+        # The deprecated semantic path dispatches no second pipeline; the
+        # keyword pipeline's metadata stage is the only stage that runs here.
+        assert [name for name, _ in execution_log] == ["l2_start", "l2_end"]
 
     def test_keyword_pipeline_completes_with_deprecated_semantic_flag(self):
         """Keyword pipeline should complete when deprecated semantic flags are passed."""
@@ -116,25 +108,24 @@ class TestDualPipelineParallelExecution:
         def mock_l3(*args, **kwargs):
             return [{"path": "/test/doc.md", "title": "Test", "relevance": 80}]
 
-        with patch("tools.search_journals.keyword_pipeline.search_l1_index", return_value=[]):
+        with patch(
+            "tools.search_journals.keyword_pipeline.search_l2_metadata",
+            return_value={"results": [], "truncated": False},
+        ):
             with patch(
-                "tools.search_journals.keyword_pipeline.search_l2_metadata",
-                return_value={"results": [], "truncated": False},
+                "tools.lib.search_index.search_fts",
+                return_value=[],
             ):
                 with patch(
-                    "tools.lib.search_index.search_fts",
-                    return_value=[],
+                    "tools.search_journals.keyword_pipeline.search_l3_content",
+                    side_effect=mock_l3,
                 ):
-                    with patch(
-                        "tools.search_journals.keyword_pipeline.search_l3_content",
-                        side_effect=mock_l3,
-                    ):
-                        result = hierarchical_search(
-                            query="test",
-                            level=3,
-                            semantic=True,
-                            semantic_policy="hybrid",
-                        )
+                    result = hierarchical_search(
+                        query="test",
+                        level=3,
+                        semantic=True,
+                        semantic_policy="hybrid",
+                    )
 
         # Should still return FTS results with graceful degradation
         assert result["success"] is True
@@ -160,31 +151,30 @@ class TestKeywordFallback:
         """Core search falls back to pure keyword ranking when semantic is empty."""
         from tools.search_journals.core import hierarchical_search
 
-        with patch("tools.search_journals.keyword_pipeline.search_l1_index", return_value=[]):
+        with patch(
+            "tools.search_journals.keyword_pipeline.search_l2_metadata",
+            return_value={"results": [], "truncated": False},
+        ):
             with patch(
-                "tools.search_journals.keyword_pipeline.search_l2_metadata",
-                return_value={"results": [], "truncated": False},
+                "tools.lib.search_index.search_fts",
+                return_value=[],
             ):
                 with patch(
-                    "tools.lib.search_index.search_fts",
-                    return_value=[],
+                    "tools.search_journals.keyword_pipeline.search_l3_content",
+                    return_value=[
+                        {
+                            "path": "/test/doc_a.md",
+                            "title": "Doc A",
+                            "relevance": 80,
+                        },
+                        {
+                            "path": "/test/doc_b.md",
+                            "title": "Doc B",
+                            "relevance": 60,
+                        },
+                    ],
                 ):
-                    with patch(
-                        "tools.search_journals.keyword_pipeline.search_l3_content",
-                        return_value=[
-                            {
-                                "path": "/test/doc_a.md",
-                                "title": "Doc A",
-                                "relevance": 80,
-                            },
-                            {
-                                "path": "/test/doc_b.md",
-                                "title": "Doc B",
-                                "relevance": 60,
-                            },
-                        ],
-                    ):
-                        result = hierarchical_search(query="test", level=3)
+                    result = hierarchical_search(query="test", level=3)
 
         merged = result["merged_results"]
         assert len(merged) == 2
@@ -201,25 +191,24 @@ class TestSemanticSearchDegradation:
 
         l3_results = [{"path": "/test/doc.md", "title": "Test Doc", "relevance": 80}]
 
-        with patch("tools.search_journals.keyword_pipeline.search_l1_index", return_value=[]):
+        with patch(
+            "tools.search_journals.keyword_pipeline.search_l2_metadata",
+            return_value={"results": [], "truncated": False},
+        ):
             with patch(
-                "tools.search_journals.keyword_pipeline.search_l2_metadata",
-                return_value={"results": [], "truncated": False},
+                "tools.lib.search_index.search_fts",
+                return_value=[],
             ):
                 with patch(
-                    "tools.lib.search_index.search_fts",
-                    return_value=[],
+                    "tools.search_journals.keyword_pipeline.search_l3_content",
+                    return_value=l3_results,
                 ):
-                    with patch(
-                        "tools.search_journals.keyword_pipeline.search_l3_content",
-                        return_value=l3_results,
-                    ):
-                        result = hierarchical_search(
-                            query="test",
-                            level=3,
-                            semantic=True,
-                            semantic_policy="hybrid",
-                        )
+                    result = hierarchical_search(
+                        query="test",
+                        level=3,
+                        semantic=True,
+                        semantic_policy="hybrid",
+                    )
 
         assert result["success"] is True
         assert len(result["l3_results"]) == 1
@@ -231,21 +220,20 @@ class TestSemanticSearchDegradation:
         """Deprecated semantic flag should report no-op compatibility state."""
         from tools.search_journals.core import hierarchical_search
 
-        with patch("tools.search_journals.keyword_pipeline.search_l1_index", return_value=[]):
+        with patch(
+            "tools.search_journals.keyword_pipeline.search_l2_metadata",
+            return_value={"results": [], "truncated": False},
+        ):
             with patch(
-                "tools.search_journals.keyword_pipeline.search_l2_metadata",
-                return_value={"results": [], "truncated": False},
+                "tools.search_journals.keyword_pipeline.search_l3_content",
+                return_value=[],
             ):
-                with patch(
-                    "tools.search_journals.keyword_pipeline.search_l3_content",
-                    return_value=[],
-                ):
-                    result = hierarchical_search(
-                        query="test",
-                        level=3,
-                        semantic=True,
-                        semantic_policy="hybrid",
-                    )
+                result = hierarchical_search(
+                    query="test",
+                    level=3,
+                    semantic=True,
+                    semantic_policy="hybrid",
+                )
 
         assert result["success"] is True
         assert result["semantic_available"] is False
@@ -255,16 +243,15 @@ class TestSemanticSearchDegradation:
         """--no-semantic flag should disable semantic search entirely."""
         from tools.search_journals.core import hierarchical_search
 
-        with patch("tools.search_journals.keyword_pipeline.search_l1_index", return_value=[]):
+        with patch(
+            "tools.search_journals.keyword_pipeline.search_l2_metadata",
+            return_value={"results": [], "truncated": False},
+        ):
             with patch(
-                "tools.search_journals.keyword_pipeline.search_l2_metadata",
-                return_value={"results": [], "truncated": False},
+                "tools.search_journals.keyword_pipeline.search_l3_content",
+                return_value=[],
             ):
-                with patch(
-                    "tools.search_journals.keyword_pipeline.search_l3_content",
-                    return_value=[],
-                ):
-                    result = hierarchical_search(query="test", level=3, semantic=False)
+                result = hierarchical_search(query="test", level=3, semantic=False)
 
         assert "semantic_note" in result
         assert "disabled" in result["semantic_note"]
@@ -277,16 +264,15 @@ class TestEndToEndSearch:
         """Full pipeline should return complete result structure."""
         from tools.search_journals.core import hierarchical_search
 
-        with patch("tools.search_journals.keyword_pipeline.search_l1_index", return_value=[]):
+        with patch(
+            "tools.search_journals.keyword_pipeline.search_l2_metadata",
+            return_value={"results": [], "truncated": False},
+        ):
             with patch(
-                "tools.search_journals.keyword_pipeline.search_l2_metadata",
-                return_value={"results": [], "truncated": False},
+                "tools.search_journals.keyword_pipeline.search_l3_content",
+                return_value=[],
             ):
-                with patch(
-                    "tools.search_journals.keyword_pipeline.search_l3_content",
-                    return_value=[],
-                ):
-                    result = hierarchical_search(query="test query", level=3)
+                result = hierarchical_search(query="test query", level=3)
 
         # Verify complete structure
         assert "success" in result
@@ -308,16 +294,15 @@ class TestEndToEndSearch:
         """Performance timings should be recorded for each pipeline stage."""
         from tools.search_journals.core import hierarchical_search
 
-        with patch("tools.search_journals.keyword_pipeline.search_l1_index", return_value=[]):
+        with patch(
+            "tools.search_journals.keyword_pipeline.search_l2_metadata",
+            return_value={"results": [], "truncated": False},
+        ):
             with patch(
-                "tools.search_journals.keyword_pipeline.search_l2_metadata",
-                return_value={"results": [], "truncated": False},
+                "tools.search_journals.keyword_pipeline.search_l3_content",
+                return_value=[],
             ):
-                with patch(
-                    "tools.search_journals.keyword_pipeline.search_l3_content",
-                    return_value=[],
-                ):
-                    result = hierarchical_search(query="test", level=3)
+                result = hierarchical_search(query="test", level=3)
 
         assert "total_time_ms" in result["performance"]
         # Note: total_time_ms can be 0 when all pipeline stages are mocked
@@ -328,21 +313,20 @@ class TestEndToEndSearch:
         """Deprecated semantic no-op should not expose encode/search timing metrics."""
         from tools.search_journals.core import hierarchical_search
 
-        with patch("tools.search_journals.keyword_pipeline.search_l1_index", return_value=[]):
+        with patch(
+            "tools.search_journals.keyword_pipeline.search_l2_metadata",
+            return_value={"results": [], "truncated": False},
+        ):
             with patch(
-                "tools.search_journals.keyword_pipeline.search_l2_metadata",
-                return_value={"results": [], "truncated": False},
+                "tools.search_journals.keyword_pipeline.search_l3_content",
+                return_value=[],
             ):
-                with patch(
-                    "tools.search_journals.keyword_pipeline.search_l3_content",
-                    return_value=[],
-                ):
-                    result = hierarchical_search(
-                        query="test",
-                        level=3,
-                        semantic=True,
-                        semantic_policy="hybrid",
-                    )
+                result = hierarchical_search(
+                    query="test",
+                    level=3,
+                    semantic=True,
+                    semantic_policy="hybrid",
+                )
 
         assert "semantic_encode_ms" not in result["performance"]
         assert "semantic_search_ms" not in result["performance"]
@@ -397,19 +381,18 @@ class TestSearchWithFilters:
         """Search should filter by date range."""
         from tools.search_journals.core import hierarchical_search
 
-        with patch("tools.search_journals.keyword_pipeline.search_l1_index", return_value=[]):
-            with patch("tools.search_journals.keyword_pipeline.search_l2_metadata") as mock_l2:
-                mock_l2.return_value = {"results": [], "truncated": False}
-                with patch(
-                    "tools.search_journals.keyword_pipeline.search_l3_content",
-                    return_value=[],
-                ):
-                    hierarchical_search(
-                        query="test",
-                        date_from="2026-01-01",
-                        date_to="2026-03-31",
-                        level=3,
-                    )
+        with patch("tools.search_journals.keyword_pipeline.search_l2_metadata") as mock_l2:
+            mock_l2.return_value = {"results": [], "truncated": False}
+            with patch(
+                "tools.search_journals.keyword_pipeline.search_l3_content",
+                return_value=[],
+            ):
+                hierarchical_search(
+                    query="test",
+                    date_from="2026-01-01",
+                    date_to="2026-03-31",
+                    level=3,
+                )
 
         mock_l2.assert_called_once()
         call_kwargs = mock_l2.call_args[1]
@@ -417,43 +400,46 @@ class TestSearchWithFilters:
         assert call_kwargs["date_to"] == "2026-03-31"
 
     def test_search_with_topic_filter(self):
-        """Search should filter by topic."""
+        """Search should filter by topic through the metadata layer."""
         from tools.search_journals.core import hierarchical_search
 
-        with patch("tools.search_journals.keyword_pipeline.search_l1_index") as mock_l1:
-            mock_l1.return_value = []
-            with patch(
-                "tools.search_journals.keyword_pipeline.search_l2_metadata",
-                return_value={"results": [], "truncated": False},
-            ):
+        with patch("tools.search_journals.keyword_pipeline.search_l2_metadata") as mock_l2:
+            mock_l2.return_value = {"results": [], "truncated": False}
+            with patch("tools.search_journals.core.search_l2_metadata") as mock_core_l2:
+                mock_core_l2.return_value = {
+                    "results": [],
+                    "truncated": False,
+                    "total_available": 0,
+                }
                 with patch(
                     "tools.search_journals.keyword_pipeline.search_l3_content",
                     return_value=[],
                 ):
                     hierarchical_search(topic="work", level=3)
 
-        mock_l1.assert_called_with("topic", "work")
+        assert mock_l2.call_args.kwargs["topic"] == "work"
+        assert mock_core_l2.call_args.kwargs["topic"] == "work"
 
     def test_search_with_multiple_tags(self):
-        """Search should handle multiple tags."""
+        """Search should handle multiple tags through the metadata layer."""
         from tools.search_journals.core import hierarchical_search
 
-        with patch("tools.search_journals.keyword_pipeline.search_l1_index") as mock_l1:
-            mock_l1.return_value = []
-            with patch(
-                "tools.search_journals.keyword_pipeline.search_l2_metadata",
-                return_value={"results": [], "truncated": False},
-            ):
+        with patch("tools.search_journals.keyword_pipeline.search_l2_metadata") as mock_l2:
+            mock_l2.return_value = {"results": [], "truncated": False}
+            with patch("tools.search_journals.core.search_l2_metadata") as mock_core_l2:
+                mock_core_l2.return_value = {
+                    "results": [],
+                    "truncated": False,
+                    "total_available": 0,
+                }
                 with patch(
                     "tools.search_journals.keyword_pipeline.search_l3_content",
                     return_value=[],
                 ):
                     hierarchical_search(tags=["python", "testing"], level=3)
 
-        # Should call search_l1_index for each tag
-        assert mock_l1.call_count == 2
-        mock_l1.assert_any_call("tag", "python")
-        mock_l1.assert_any_call("tag", "testing")
+        assert mock_l2.call_args.kwargs["tags"] == ["python", "testing"]
+        assert mock_core_l2.call_args.kwargs["tags"] == ["python", "testing"]
 
 
 class TestSearchWeights:
@@ -463,22 +449,21 @@ class TestSearchWeights:
         """fts_weight parameter should be accepted."""
         from tools.search_journals.core import hierarchical_search
 
-        with patch("tools.search_journals.keyword_pipeline.search_l1_index", return_value=[]):
+        with patch(
+            "tools.search_journals.keyword_pipeline.search_l2_metadata",
+            return_value={"results": [], "truncated": False},
+        ):
             with patch(
-                "tools.search_journals.keyword_pipeline.search_l2_metadata",
-                return_value={"results": [], "truncated": False},
+                "tools.search_journals.keyword_pipeline.search_l3_content",
+                return_value=[],
             ):
-                with patch(
-                    "tools.search_journals.keyword_pipeline.search_l3_content",
-                    return_value=[],
-                ):
-                    # Should not raise
-                    result = hierarchical_search(
-                        query="test",
-                        level=3,
-                        fts_weight=0.7,
-                        semantic_weight=0.3,
-                    )
+                # Should not raise
+                result = hierarchical_search(
+                    query="test",
+                    level=3,
+                    fts_weight=0.7,
+                    semantic_weight=0.3,
+                )
 
         assert result["success"] is True
 
@@ -486,55 +471,53 @@ class TestSearchWeights:
         """semantic_weight parameter should be accepted."""
         from tools.search_journals.core import hierarchical_search
 
-        with patch("tools.search_journals.keyword_pipeline.search_l1_index", return_value=[]):
+        with patch(
+            "tools.search_journals.keyword_pipeline.search_l2_metadata",
+            return_value={"results": [], "truncated": False},
+        ):
             with patch(
-                "tools.search_journals.keyword_pipeline.search_l2_metadata",
-                return_value={"results": [], "truncated": False},
+                "tools.search_journals.keyword_pipeline.search_l3_content",
+                return_value=[],
             ):
-                with patch(
-                    "tools.search_journals.keyword_pipeline.search_l3_content",
-                    return_value=[],
-                ):
-                    result = hierarchical_search(query="test", level=3, semantic_weight=0.5)
+                result = hierarchical_search(query="test", level=3, semantic_weight=0.5)
 
         assert result["success"] is True
 
     def test_low_fts_recall_supplements_with_full_corpus_scan(self):
         from tools.search_journals.core import hierarchical_search
 
-        with patch("tools.search_journals.keyword_pipeline.search_l1_index", return_value=[]):
+        with patch(
+            "tools.search_journals.keyword_pipeline.search_l2_metadata",
+            return_value={"results": [], "truncated": False},
+        ):
             with patch(
-                "tools.search_journals.keyword_pipeline.search_l2_metadata",
-                return_value={"results": [], "truncated": False},
+                "tools.lib.search_index.search_fts",
+                return_value=[
+                    {
+                        "date": "2026-03-10",
+                        "title": "FTS 命中",
+                        "path": "Journals/2026/03/a.md",
+                        "relevance": 80,
+                    }
+                ],
+                create=True,
             ):
                 with patch(
-                    "tools.lib.search_index.search_fts",
+                    "tools.search_journals.keyword_pipeline.search_l3_content",
                     return_value=[
                         {
-                            "date": "2026-03-10",
-                            "title": "FTS 命中",
                             "path": "Journals/2026/03/a.md",
-                            "relevance": 80,
-                        }
+                            "journal_route_path": "2026/03/a.md",
+                            "title": "FTS 命中",
+                        },
+                        {
+                            "path": "Journals/2026/03/b.md",
+                            "journal_route_path": "2026/03/b.md",
+                            "title": "补搜命中",
+                        },
                     ],
-                    create=True,
-                ):
-                    with patch(
-                        "tools.search_journals.keyword_pipeline.search_l3_content",
-                        return_value=[
-                            {
-                                "path": "Journals/2026/03/a.md",
-                                "journal_route_path": "2026/03/a.md",
-                                "title": "FTS 命中",
-                            },
-                            {
-                                "path": "Journals/2026/03/b.md",
-                                "journal_route_path": "2026/03/b.md",
-                                "title": "补搜命中",
-                            },
-                        ],
-                    ) as mock_l3:
-                        result = hierarchical_search(query="补搜测试", level=3)
+                ) as mock_l3:
+                    result = hierarchical_search(query="补搜测试", level=3)
 
         assert result["success"] is True
         assert mock_l3.call_count == 1

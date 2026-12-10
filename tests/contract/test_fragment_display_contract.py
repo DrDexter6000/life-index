@@ -209,6 +209,137 @@ class TestJournalList:
         assert items[0]["display_label"] == LABEL
 
 
+class TestSearchNotesAttribution:
+    """A search result whose file carries notes says where the query matched."""
+
+    FILENAME = "life-index_2026-03-11_001.md"
+    REL_PATH = f"Journals/2026/03/{FILENAME}"
+    ORIGINAL = "今天把会议挪到了 Tuesday。"
+    NOTE_TEXT = "更正：不是 Monday，是 Tuesday。"
+
+    def _write_fragment_with_note(
+        self,
+        data_dir: Path,
+        *,
+        filename: str = FILENAME,
+        original: str = ORIGINAL,
+        note_text: str = NOTE_TEXT,
+    ) -> Path:
+        from tools.lib.fragment_notes import generate_boundary, render_note_block
+
+        month_dir = data_dir / "Journals" / "2026" / "03"
+        month_dir.mkdir(parents=True, exist_ok=True)
+        rel_path = f"Journals/2026/03/{filename}"
+        boundary = generate_boundary()
+        note = {
+            "id": "a" * 32,
+            "noted_at": "2026-03-11T09:30:00+01:00",
+            "by": "host-agent",
+            "based_on": [
+                {
+                    "path": rel_path,
+                    "id": None,
+                    "quote": original,
+                    "sha256": "b" * 64,
+                }
+            ],
+        }
+        block = render_note_block(boundary, note, note_text).decode("utf-8")
+        path = month_dir / filename
+        path.write_text(
+            "---\n"
+            "date: 2026-03-11\n"
+            f'notes_boundary: "{boundary}"\n'
+            "---\n\n"
+            f"{original}\n\n"
+            f"{block}",
+            encoding="utf-8",
+        )
+        return path
+
+    def _search(self, data_dir: Path, query: str) -> dict:
+        from tools.search_journals.__main__ import run_search
+
+        assert str(data_dir) == os.environ["LIFE_INDEX_DATA_DIR"]
+        return run_search(query=query, limit=0, include_events=False)
+
+    def test_note_only_match_is_labelled_note(self, isolated_data_dir: Path) -> None:
+        self._write_fragment_with_note(isolated_data_dir)
+
+        result = self._search(isolated_data_dir, "Monday")
+
+        assert result["total_matches"] == 1
+        hit = result["merged_results"][0]
+        assert hit["rel_path"] == self.REL_PATH
+        assert hit["matched_in"] == "note"
+        assert "<mark>Monday</mark>" in hit["snippet"]
+
+    def test_match_in_original_and_note_is_labelled_both(self, isolated_data_dir: Path) -> None:
+        self._write_fragment_with_note(isolated_data_dir)
+
+        result = self._search(isolated_data_dir, "Tuesday")
+
+        assert result["merged_results"][0]["matched_in"] == "both"
+
+    def test_original_only_match_is_labelled_original(self, isolated_data_dir: Path) -> None:
+        self._write_fragment_with_note(isolated_data_dir)
+
+        result = self._search(isolated_data_dir, "会议")
+
+        assert result["merged_results"][0]["matched_in"] == "original"
+
+    def test_fragment_without_notes_does_not_get_the_field(self, isolated_data_dir: Path) -> None:
+        month_dir = isolated_data_dir / "Journals" / "2026" / "03"
+        month_dir.mkdir(parents=True, exist_ok=True)
+        (month_dir / "life-index_2026-03-12_001.md").write_text(
+            "---\ndate: 2026-03-12\n---\n\n星期二 Tuesday 的记录。\n",
+            encoding="utf-8",
+        )
+
+        result = self._search(isolated_data_dir, "Tuesday")
+
+        assert result["total_matches"] == 1
+        assert "matched_in" not in result["merged_results"][0]
+
+    def _matched_in(self, data_dir: Path, query: str) -> str:
+        result = self._search(data_dir, query)
+        assert result["total_matches"] == 1
+        return result["merged_results"][0]["matched_in"]
+
+    def test_a_latin_token_is_not_found_by_substring(self, isolated_data_dir: Path) -> None:
+        """Fix 4: ``aRt`` is ``art`` as a token, not the ``art`` inside ``part``."""
+        self._write_fragment_with_note(
+            isolated_data_dir,
+            filename="life-index_2026-03-21_001.md",
+            original="part of the plan.",
+            note_text="ART exhibition.",
+        )
+
+        assert self._matched_in(isolated_data_dir, "aRt") == "note"
+
+    def test_a_stop_word_is_not_evidence(self, isolated_data_dir: Path) -> None:
+        """Fix 4: ``the`` in the original is not evidence for ``the falcon``."""
+        self._write_fragment_with_note(
+            isolated_data_dir,
+            filename="life-index_2026-03-22_001.md",
+            original="the thing.",
+            note_text="Falcon sighting.",
+        )
+
+        assert self._matched_in(isolated_data_dir, "the falcon") == "note"
+
+    def test_diacritics_are_folded_like_the_index(self, isolated_data_dir: Path) -> None:
+        """Fix 4: the index matches ``café`` for ``cafe``, so the label must too."""
+        self._write_fragment_with_note(
+            isolated_data_dir,
+            filename="life-index_2026-03-23_001.md",
+            original="no accent here.",
+            note_text="café visit.",
+        )
+
+        assert self._matched_in(isolated_data_dir, "cafe") == "note"
+
+
 class TestGeneratedIndexes:
     def test_month_index_prints_the_label(self, untitled_archive: Archive) -> None:
         from tools.generate_index import generate_monthly_index

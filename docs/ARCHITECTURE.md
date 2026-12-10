@@ -361,6 +361,14 @@ CHARTER §1.10 将「模块-基础层契约边界」提升为不变量。本节�
 
 旧 `--semantic-policy` / `--semantic-weight` 参数仅作为兼容 no-op 接受，不改变上述执行路径。
 
+level 3 的合并结果**不**读取 `by-topic/` 等索引页：每个条目都必须通过 L0 候选集与查询/
+元数据过滤，索引页不能把条目加进 `merged_results`；`--level 1` 仍按索引页层返回（见
+`docs/API.md`）。
+
+`--topic` / `--project` / `--tags` 的 L0 候选集来自条目自身的 frontmatter 字段（与 L2 元数据
+过滤同一条规则），**不**读 `by-topic/` 等派生页：派生页缺失、过期或被手工编辑都不会让过滤
+静默失效；没有任何条目携带的 topic 会得到空候选集（零结果），而不是未过滤的列表。
+
 | 层级 | 数据来源 | 返回内容 | 设计意图 |
 |:---:|:---:|:---:|:---|
 | **L1 导航层** | `.life-index/index-b/` facet docs + manifest | facet 计数、raw values、entry pointers | 按 topic/project/tag/location/people/weather 快速缩小候选集 |
@@ -637,6 +645,8 @@ L3 内容搜索、index-tree content terms、`aggregate` 词条谓词索引原�
 entity 候选提取、`verify` 附件扫描、maintenance 链接审计只扫原文；`journal get` /
 `batch-get` / `search --read-top` 的正文是原文、note 单独返回（note 区损坏时
 `notes_malformed: true`，`verify` 记为一条 issue）；`backup` 保持字节复制不变。
+`search` 对带 note 区的结果用同一份分离结果给出 `matched_in`（`"original"` / `"note"` /
+`"both"`，字段语义见 `docs/API.md`）。
 note 区损坏的文件：`fragment note` 拒绝在其后追加（E0209），原文照常可读。
 
 ### 4.7 条目身份（entry identity）
@@ -842,8 +852,10 @@ Metadata cache 的新鲜度不再依赖全库内容哈希：
   时存量安装重建一次。
 - **兜底内容扫描**（`l3_content.py`）：先严格按 UTF-8 读取；遇到 `UnicodeDecodeError`
   时把替换后的整篇文本作为可搜索正文、不带任何元数据（与 FTS raw 行完全一致）。可读文件
-  用同一条规则读取，不可解析文件按整篇文本参与匹配。它的相关度门槛与遍历范围不在本规则
-  之内。
+  用同一条规则读取，不可解析文件按整篇文本参与匹配。它用
+  `journal_files.iter_journal_files()` 遍历与其它读者相同的 live fragment 集合（不假设
+  `Journals/<year>/<month>/` 布局），并且**任何字面命中都被接纳**：title 或正文行包含
+  查询即返回结果；回退扫描的相关度分数下限只决定报告的相关度，不丢弃字面命中。
 - **已知边界（接受）**：工具外修改若 mtime 与大小均不变，则要到
   `life-index index --rebuild` 才能被发现；sidecar schema 自 v1.1.x 升到 v2.0.0 时存量
   安装会全量重建一次，v2.1.0 因列表列统一为 JSON 数组再重建一次，v2.2.0 因新增
@@ -868,6 +880,12 @@ manifest 行数都不再是判据）。它和 metadata cache 用同一条规则�
   `index_status.signature_current`（`true`/`false`；没有真正运行签名检查时不出现），
   `retrieval_coverage` 在它为 `false` 时报告 `index_not_fresh`——一次“成功”的修复不等于
   索引已 current（例如某个文件读取一直失败）。字段契约见 `docs/API.md`。
+- **不可读路径不是已删除路径**：`scan_journal_files()` 的扫描结果同时给出它无法 `stat`
+  的文件与无法列出的目录（`unreadable_paths`）。扫描不会把这类路径当作 vanished：增量
+  更新保留这些路径已有的 FTS 行与签名，并把它们计入 `fts.unreadable` /
+  `fts.unreadable_paths`；签名检查只要存在这类路径就报告 `unreadable: <path>` 并判为
+  not-current，绝不把索引判为 fresh。全量重建先清空数据库，这类路径此时没有可保留的行，
+  只被报告，因此“重建成功”不会掩盖一个没有被索引的文件。
 - **只有 stale 才修复**：preflight 在共享 index lock（`<data>/.index/index.lock`，由
   `get_index_lock_path()` 返回；普通构建、source-safe 构建与写穿共用这一把锁）下运行
   增量 archive scan（`build_all(incremental=True)`），只重读新增/变更/缺行/待修复的文件，

@@ -9,7 +9,6 @@ Life Index - Search Journals Tool - Core
 
 import logging
 import os
-import re
 import time
 from datetime import date
 from importlib import import_module
@@ -58,8 +57,6 @@ SEMANTIC_DEPRECATED_NOOP_WARNING = (
     "search now uses keyword + Entity Graph only."
 )
 
-_MARKDOWN_LINK_RE = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
-
 
 def _emit_search_metrics(result: Dict[str, Any]) -> None:
     metrics_module = import_module("tools.lib.search_metrics")
@@ -74,26 +71,6 @@ def _compute_no_confident_match(results: list[dict[str, Any]]) -> bool:
 
 def _normalize_candidate_path(path: Path) -> str:
     return str(path.resolve()).replace("\\", "/")
-
-
-def _extract_candidate_path(link_target: str) -> Path | None:
-    cleaned = link_target.strip()
-    if not cleaned or cleaned.startswith(("http://", "https://", "#")):
-        return None
-
-    candidate = Path(cleaned)
-    if not candidate.is_absolute():
-        from ..lib.paths import get_user_data_dir
-
-        candidate = get_user_data_dir() / cleaned
-
-    return candidate.resolve()
-
-
-def _topic_index_path(topic: str) -> Path:
-    from ..lib.paths import get_user_data_dir
-
-    return get_user_data_dir() / "by-topic" / f"主题_{topic}.md"
 
 
 def _parse_journal_date(filename: str) -> str | None:
@@ -113,36 +90,54 @@ def build_l0_candidate_set(
     year: int | None = None,
     month: int | None = None,
     topic: str | None = None,
+    project: str | None = None,
+    tags: list[str] | None = None,
     date_from: str | None = None,
     date_to: str | None = None,
+    use_metadata_cache: bool = True,
 ) -> set[str] | None:
+    from ..lib.journal_files import (
+        iter_journal_files,
+        iter_month_journal_files,
+        iter_year_journal_files,
+    )
     from ..lib.paths import get_journals_dir
 
     _journals_dir = get_journals_dir()
 
     candidate_sets: list[set[str]] = []
 
+    # The candidate sets enumerate live fragments with the one journals-tree
+    # walker: a dot-directory copy (``.revisions/``) or a non-fragment file can
+    # never become a candidate and then be opened by an explicit-path scan.
     if year is not None:
         if month is not None:
-            journal_paths = (_journals_dir / str(year) / f"{month:02d}").glob("life-index_*.md")
+            journal_paths = iter_month_journal_files(_journals_dir / str(year) / f"{month:02d}")
         else:
-            journal_paths = (_journals_dir / str(year)).glob("**/life-index_*.md")
+            journal_paths = iter_year_journal_files(_journals_dir / str(year))
         candidate_sets.append({_normalize_candidate_path(path) for path in journal_paths})
 
-    if topic:
-        topic_index = _topic_index_path(topic)
-        if topic_index.exists():
-            topic_paths: set[str] = set()
-            for link_target in _MARKDOWN_LINK_RE.findall(topic_index.read_text(encoding="utf-8")):
-                candidate_path = _extract_candidate_path(link_target)
-                if candidate_path and candidate_path.name.startswith("life-index_"):
-                    topic_paths.add(_normalize_candidate_path(candidate_path))
-            candidate_sets.append(topic_paths)
+    # Metadata filters narrow the candidate set from the entries' own
+    # frontmatter fields (the same L2 filter the metadata layer applies), never
+    # from a derived by-topic/project/tag page: a missing or hand-edited page
+    # must not silently switch the filter off or return other topics.
+    if topic or project or tags:
+        metadata_kwargs: dict[str, Any] = {"topic": topic, "project": project, "tags": tags}
+        if not use_metadata_cache:
+            metadata_kwargs["use_cache"] = False
+        metadata_response = search_l2_metadata(**metadata_kwargs)
+        candidate_sets.append(
+            {
+                _normalize_candidate_path(Path(item["path"]))
+                for item in metadata_response["results"]
+                if item.get("path")
+            }
+        )
 
     # Phase 4 T4.1: date_from/date_to filtering via filename date extraction
     if date_from is not None or date_to is not None:
         date_filtered: set[str] = set()
-        for journal_path in _journals_dir.glob("**/life-index_*.md"):
+        for journal_path in iter_journal_files(_journals_dir):
             journal_date = _parse_journal_date(journal_path.name)
             if journal_date is None:
                 continue
@@ -1379,7 +1374,14 @@ def hierarchical_search(
             # GQ53 remains a failure due to ranking, not time parsing.
 
     candidate_paths = build_l0_candidate_set(
-        year=year, month=month, topic=topic, date_from=date_from, date_to=date_to
+        year=year,
+        month=month,
+        topic=topic,
+        project=project,
+        tags=tags,
+        date_from=date_from,
+        date_to=date_to,
+        use_metadata_cache=use_metadata_cache,
     )
 
     # B-C narrow rework: pure temporal query → date-only branch

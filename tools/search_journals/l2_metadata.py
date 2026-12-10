@@ -22,7 +22,7 @@ from ..lib.frontmatter import (
 from ..lib.journal_files import (
     classify_journal_path,
     display_label,
-    iter_month_journal_files,
+    iter_journal_files,
 )
 from ..lib.chinese_tokenizer import count_cjk_words
 from ..lib.metadata_cache import (
@@ -257,63 +257,57 @@ def _search_filesystem(
     if not _journals_dir.exists():
         return results
 
-    # 遍历所有日志文件
-    for year_dir in _journals_dir.iterdir():
-        if not year_dir.is_dir() or not year_dir.name.isdigit():
-            continue
-
-        for month_dir in year_dir.iterdir():
-            if not month_dir.is_dir():
+    # The one journals-tree walker: the filesystem pass must see exactly the
+    # live fragments every other reader sees (any depth, no dot-directories),
+    # or a cold / no-cache search would silently narrow the candidate set.
+    for journal_file in iter_journal_files(_journals_dir):
+        try:
+            entry = (
+                get_or_update_metadata(journal_file)
+                if populate_cache
+                else _read_metadata_without_cache(journal_file)
+            )
+            if not entry:
                 continue
 
-            for journal_file in iter_month_journal_files(month_dir):
-                try:
-                    entry = (
-                        get_or_update_metadata(journal_file)
-                        if populate_cache
-                        else _read_metadata_without_cache(journal_file)
-                    )
-                    if not entry:
-                        continue
+            # 使用通用过滤函数
+            if not _matches_filters(
+                entry,
+                date_from=date_from,
+                date_to=date_to,
+                location=location,
+                weather=weather,
+                topic=topic,
+                project=project,
+                tags=tags,
+                mood=mood,
+                people=people,
+                query=query,
+            ):
+                continue
 
-                    # 使用通用过滤函数
-                    if not _matches_filters(
-                        entry,
-                        date_from=date_from,
-                        date_to=date_to,
-                        location=location,
-                        weather=weather,
-                        topic=topic,
-                        project=project,
-                        tags=tags,
-                        mood=mood,
-                        people=people,
-                        query=query,
-                    ):
-                        continue
+            # 匹配成功
+            path_fields = build_journal_path_fields(
+                journal_file,
+                journals_dir=get_journals_dir(),
+                user_data_dir=get_user_data_dir(),
+            )
 
-                    # 匹配成功
-                    path_fields = build_journal_path_fields(
-                        journal_file,
-                        journals_dir=get_journals_dir(),
-                        user_data_dir=get_user_data_dir(),
-                    )
+            results.append(
+                {
+                    "date": entry["date"],
+                    "title": entry.get("title", ""),
+                    "kind": classify_journal_path(journal_file).value,
+                    "display_label": entry.get("display_label") or journal_file.stem,
+                    **path_fields,
+                    "metadata": entry["metadata"],
+                    "word_count": entry.get("word_count", 0),
+                    "source": "filesystem_scan",
+                }
+            )
 
-                    results.append(
-                        {
-                            "date": entry["date"],
-                            "title": entry.get("title", ""),
-                            "kind": classify_journal_path(journal_file).value,
-                            "display_label": entry.get("display_label") or journal_file.stem,
-                            **path_fields,
-                            "metadata": entry["metadata"],
-                            "word_count": entry.get("word_count", 0),
-                            "source": "filesystem_scan",
-                        }
-                    )
-
-                except (IOError, OSError, ValueError):
-                    continue
+        except (IOError, OSError, ValueError):
+            continue
 
     return results
 

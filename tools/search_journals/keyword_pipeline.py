@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Life Index - Keyword Search Pipeline
-关键词搜索管道: L1 → L2 → L3
+关键词搜索管道: L2 → L3（level 3 的合并结果不再读取 by-topic 索引页）
 
 从 core.py 提取的 pipeline_keyword() 函数。
 """
@@ -27,7 +27,6 @@ from ..lib.search_constants import (
 USER_DATA_DIR = get_user_data_dir()
 JOURNALS_DIR = get_journals_dir()
 
-from .l1_index import search_l1_index
 from .l2_metadata import search_l2_metadata
 from .l3_content import search_l3_content
 from .utils import annotate_kind_and_display_label
@@ -334,6 +333,45 @@ def _compute_min_required_hits(query_tokens: list[str]) -> tuple[int, list[str]]
     return required, non_stop
 
 
+_FTS_MARK_TAGS = ("<mark>", "</mark>")
+
+
+def _literal_query_forms(raw_query: str, segmented_query: str) -> list[str]:
+    """The whole query string in the forms a result can literally contain.
+
+    Both the raw query and the segmented query (the form the FTS query was
+    built from) are compared, so a match is kept whether or not the tokenizer
+    changed the query on its way into FTS.
+    """
+    forms = [raw_query.strip().lower(), segmented_query.strip().lower()]
+    return [form for form in forms if form]
+
+
+def _compact_literal_text(text: str) -> str:
+    """Lower-case text with the snippet's marks and the tokenizer's spaces removed.
+
+    The index stores CJK text as space-separated tokens; dropping those spaces
+    recovers the characters the user wrote, so the raw query can be compared
+    with the raw text regardless of how each side was tokenized.
+    """
+    for tag in _FTS_MARK_TAGS:
+        text = text.replace(tag, "")
+    return "".join(text.lower().split())
+
+
+def _contains_literal_query(item: dict[str, Any], forms: list[str]) -> bool:
+    """Whether the result's title or indexed text literally contains the query."""
+    haystack = f"{item.get('title', '')}\n{item.get('snippet', '')}"
+    text = haystack.lower()
+    compact_text = _compact_literal_text(haystack)
+    for form in forms:
+        if form in text:
+            return True
+        if _compact_literal_text(form) in compact_text:
+            return True
+    return False
+
+
 def run_keyword_pipeline(
     *,
     query: str | None = None,
@@ -416,26 +454,14 @@ def run_keyword_pipeline(
                 filtered.append(item)
         return filtered
 
-    # L1: 索引过滤
-    l1_start = time.time()
+    # Level-3 results are merged results: every entry is admitted through the
+    # L0 candidate set and the query/metadata filters. The legacy by-topic
+    # index page is not consulted here — a page line could only add an entry
+    # that never passed those filters (it has no remaining purpose in a
+    # level-3 search; standalone --level 1 still reports the index pages).
+    perf["l1_time_ms"] = 0.0
     l1_results: list[dict] = []
-    if topic:
-        l1_results.extend(search_l1_index("topic", topic))
-    if project:
-        l1_results.extend(search_l1_index("project", project))
-    if tags:
-        for tag in tags:
-            l1_results.extend(search_l1_index("tag", tag))
-    # 去重
-    seen: set = set()
-    l1_results = [
-        r
-        for r in l1_results
-        if r["path"] not in seen and not seen.add(r["path"])  # type: ignore[func-returns-value]
-    ]
-    l1_results = _filter_candidate_items(l1_results)
-    perf["l1_time_ms"] = round((time.time() - l1_start) * 1000, 2)
-    logger.info(f"[SearchPerf] L1 index: {len(l1_results)} results, {perf['l1_time_ms']}ms")
+    logger.info("[SearchPerf] L1 index: 0 results, 0.0ms")
 
     # L2: 元数据过滤
     l2_start = time.time()
@@ -548,6 +574,7 @@ def run_keyword_pipeline(
                     if was_segmented and l3_results and not date_from and not date_to:
                         query_tokens = segmented_query.split()
                         required_hits, non_stop_tokens = _compute_min_required_hits(query_tokens)
+                        literal_forms = _literal_query_forms(normalized_query, segmented_query)
                         if required_hits > 0 and non_stop_tokens:
                             before_count = len(l3_results)
                             filtered = []
@@ -559,7 +586,12 @@ def run_keyword_pipeline(
                                     ]
                                 ).lower()
                                 hits = _count_distinct_token_hits(searchable, non_stop_tokens)
-                                if hits >= required_hits:
+                                # A candidate whose title or indexed text contains the
+                                # whole query is a literal match: the token-hit floor
+                                # must never drop it (CHARTER §1.11).
+                                if hits >= required_hits or _contains_literal_query(
+                                    item, literal_forms
+                                ):
                                     filtered.append(item)
                                 else:
                                     min_hits_excluded.append(item)

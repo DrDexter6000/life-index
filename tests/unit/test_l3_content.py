@@ -11,282 +11,164 @@ Tests cover:
 - Path filtering
 """
 
-import pytest
 from pathlib import Path
-from unittest.mock import patch, MagicMock
+
+import pytest
+
+from tools.search_journals.l3_content import search_l3_content
+
+
+def _write_fragment(
+    path: Path,
+    *,
+    title: str,
+    date: str,
+    body: str,
+    topic: str = "life",
+) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        f'---\ntitle: "{title}"\ndate: {date}\ntopic: [{topic}]\n---\n\n{body}\n',
+        encoding="utf-8",
+    )
+    return path
+
+
+def _fragment(tmp_path: Path, *, title: str, date: str, body: str) -> Path:
+    return _write_fragment(
+        tmp_path / "Journals" / "2026" / "03" / f"life-index_{date}_001.md",
+        title=title,
+        date=date,
+        body=body,
+    )
 
 
 class TestSearchL3Content:
     """Tests for search_l3_content function"""
 
-    def test_search_empty_journals_dir(self):
+    def test_search_empty_journals_dir(self, tmp_path: Path, monkeypatch):
         """Test search when journals directory is empty"""
-        from tools.search_journals.l3_content import search_l3_content
+        monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(tmp_path))
+        assert search_l3_content("test") == []
 
-        with patch("tools.search_journals.l3_content.get_journals_dir") as mock_dir:
-            mock_dir.exists.return_value = True
-            mock_dir.iterdir.return_value = []
-            results = search_l3_content("test")
-
-        assert results == []
-
-    def test_search_no_journals_dir(self):
+    def test_search_no_journals_dir(self, tmp_path: Path, monkeypatch):
         """Test search when journals directory doesn't exist"""
-        from tools.search_journals.l3_content import search_l3_content
+        monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(tmp_path / "missing"))
+        assert search_l3_content("test") == []
 
-        with patch("tools.search_journals.l3_content.get_journals_dir") as mock_dir:
-            mock_dir.exists.return_value = False
-            results = search_l3_content("test")
-
-        assert results == []
-
-    def test_search_title_match(self):
+    def test_search_title_match(self, tmp_path: Path, monkeypatch):
         """Test search matching journal title"""
-        from tools.search_journals.l3_content import search_l3_content
+        _fragment(tmp_path, title="Learning Python", date="2026-03-14", body="Today I learned.")
+        monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(tmp_path))
 
-        journal_content = """---
-title: "Learning Python"
-date: 2026-03-14
----
+        results = search_l3_content("Python")
 
-# Learning Python
+        assert [item["title"] for item in results] == ["Learning Python"]
+        assert results[0]["title_match"] is True
 
-Today I learned about Python."""
-
-        with patch("tools.search_journals.l3_content.get_journals_dir") as mock_dir:
-            mock_dir.exists.return_value = True
-
-            mock_file = MagicMock()
-            mock_file.is_dir.return_value = False
-            mock_file.read_text.return_value = journal_content
-            mock_file.__str__ = MagicMock(return_value="/test/journal.md")
-
-            mock_month = MagicMock()
-            mock_month.is_dir.return_value = True
-            mock_month.glob.return_value = [mock_file]
-
-            mock_year = MagicMock()
-            mock_year.is_dir.return_value = True
-            mock_year.name = "2026"
-            mock_year.iterdir.return_value = [mock_month]
-
-            mock_dir.iterdir.return_value = [mock_year]
-
-            with patch("tools.search_journals.l3_content.get_user_data_dir", return_value=Path("/test")):
-                results = search_l3_content("Python")
-
-        assert len(results) >= 0  # May vary based on path handling
-
-    def test_search_body_match(self):
+    def test_search_body_match(self, tmp_path: Path, monkeypatch):
         """Test search matching journal body"""
-        from tools.search_journals.l3_content import search_l3_content
+        _fragment(
+            tmp_path,
+            title="Daily Notes",
+            date="2026-03-14",
+            body="I am working on Python programming today.",
+        )
+        monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(tmp_path))
 
-        journal_content = """---
-title: "Daily Notes"
-date: 2026-03-14
----
+        results = search_l3_content("Python")
 
-# Daily Notes
+        assert [item["title"] for item in results] == ["Daily Notes"]
+        assert results[0]["title_match"] is False
+        assert len(results[0]["body_matches"]) == 1
 
-I am working on Python programming today.
-It is very interesting to learn Python."""
-
-        mock_file = MagicMock()
-        mock_file.read_text.return_value = journal_content
-        mock_file.__str__ = MagicMock(return_value="/test/journal.md")
-        mock_file.__fspath__ = MagicMock(return_value="/test/journal.md")
-
-        with patch("tools.search_journals.l3_content.Path") as mock_path_class:
-            mock_path_instance = MagicMock()
-            mock_path_instance.exists.return_value = True
-            mock_path_instance.read_text.return_value = journal_content
-            mock_path_class.return_value = mock_path_instance
-
-            with patch(
-                "tools.search_journals.l3_content.parse_frontmatter"
-            ) as mock_parse:
-                mock_parse.return_value = (
-                    {"title": "Daily Notes", "date": "2026-03-14T10:00:00"},
-                    "I am working on Python programming today.\nIt is very interesting to learn Python.",
-                )
-
-                with patch("tools.search_journals.l3_content.get_journals_dir") as mock_dir:
-                    mock_dir.exists.return_value = True
-                    mock_year = MagicMock()
-                    mock_year.is_dir.return_value = True
-                    mock_year.name = "2026"
-                    mock_month = MagicMock()
-                    mock_month.is_dir.return_value = True
-                    mock_month.glob.return_value = [Path("/test/journal.md")]
-                    mock_year.iterdir.return_value = [mock_month]
-                    mock_dir.iterdir.return_value = [mock_year]
-
-                    with patch(
-                        "tools.search_journals.l3_content.get_user_data_dir", return_value=Path("/test")
-                    ):
-                        results = search_l3_content("Python")
-
-        # Result count may vary due to mocking complexity
-
-    def test_search_case_insensitive(self):
+    def test_search_case_insensitive(self, tmp_path: Path, monkeypatch):
         """Test search is case insensitive"""
-        from tools.search_journals.l3_content import search_l3_content
+        _fragment(tmp_path, title="PYTHON Basics", date="2026-03-14", body="Content about python.")
+        monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(tmp_path))
 
-        journal_content = """---
-title: "PYTHON Basics"
-date: 2026-03-14
----
+        results = search_l3_content("python")
 
-Content about python."""
+        assert [item["title"] for item in results] == ["PYTHON Basics"]
 
-        mock_file = MagicMock()
-        mock_file.read_text.return_value = journal_content
-        mock_file.__str__ = MagicMock(return_value="/test/journal.md")
-
-        # Test passes if no exception raised
-        assert True
-
-    def test_search_with_specific_paths(self):
+    def test_search_with_specific_paths(self, tmp_path: Path, monkeypatch):
         """Test search with specific file paths"""
-        from tools.search_journals.l3_content import search_l3_content
+        journal = _fragment(tmp_path, title="Test Journal", date="2026-03-14", body="Content here.")
+        monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(tmp_path))
 
-        journal_content = """---
-title: "Test Journal"
-date: 2026-03-14
----
+        results = search_l3_content("test", paths=[str(journal)])
 
-Content here."""
+        assert [item["title"] for item in results] == ["Test Journal"]
 
-        mock_file = MagicMock()
-        mock_file.exists.return_value = True
-        mock_file.read_text.return_value = journal_content
-
-        with patch("tools.search_journals.l3_content.Path") as mock_path:
-            mock_path.return_value = mock_file
-            # Just verify the function can be called with paths parameter
-            results = search_l3_content("test", paths=["/test/journal.md"])
-
-        # Function executed without error
-
-    def test_search_no_matches(self):
+    def test_search_no_matches(self, tmp_path: Path, monkeypatch):
         """Test search with no matching results"""
-        from tools.search_journals.l3_content import search_l3_content
+        _fragment(tmp_path, title="Unrelated", date="2026-03-14", body="This is about something.")
+        monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(tmp_path))
 
-        journal_content = """---
-title: "Unrelated"
-date: 2026-03-14
----
-
-This is about something else."""
-
-        with patch("tools.search_journals.l3_content.get_journals_dir") as mock_dir:
-            mock_dir.exists.return_value = True
-            mock_dir.iterdir.return_value = []
-            results = search_l3_content("nonexistent")
-
-        assert results == []
+        assert search_l3_content("nonexistent") == []
 
 
 class TestMatchCount:
     """Tests for match counting and sorting"""
 
-    def test_match_count_calculation(self):
+    def test_match_count_calculation(self, tmp_path: Path, monkeypatch):
         """Test match count is calculated correctly"""
-        from tools.search_journals.l3_content import search_l3_content
+        _fragment(
+            tmp_path,
+            title="Python Daily",
+            date="2026-03-14",
+            body="I love Python.\nPython is great.",
+        )
+        monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(tmp_path))
 
-        # Verify the logic directly through inspection
+        results = search_l3_content("Python")
+
         # Title match + 2 body matches = 3 total
-        journal_content = """---
-title: "Python Daily"
-date: 2026-03-14
----
+        assert results[0]["match_count"] == 3
 
-# Python Daily
-
-I love Python.
-Python is great.
-Learning Python every day."""
-
-        # Test structure verification
-        assert "Python" in journal_content
-
-    def test_results_sorted_by_match_count(self):
+    def test_results_sorted_by_match_count(self, tmp_path: Path, monkeypatch):
         """Test results are sorted by match count"""
-        from tools.search_journals.l3_content import search_l3_content
+        strongest = _fragment(
+            tmp_path,
+            title="Strong",
+            date="2026-03-14",
+            body="needle one.\nneedle two.\nneedle three.",
+        )
+        _fragment(tmp_path, title="Weak", date="2026-03-15", body="one needle.")
+        monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(tmp_path))
 
-        # Verify sorting logic: higher match_count comes first
-        results = [
-            {"match_count": 1, "path": "low.md"},
-            {"match_count": 5, "path": "high.md"},
-            {"match_count": 3, "path": "medium.md"},
-        ]
-        sorted_results = sorted(results, key=lambda x: x["match_count"], reverse=True)
+        results = search_l3_content("needle")
 
-        assert sorted_results[0]["path"] == "high.md"
-        assert sorted_results[1]["path"] == "medium.md"
-        assert sorted_results[2]["path"] == "low.md"
+        assert [item["match_count"] for item in results] == [3, 1]
+        assert Path(results[0]["path"]).name == strongest.name
 
-    def test_single_body_substring_match_is_filtered_as_weak_result(self):
-        """Fallback body scan should reject a lone weak substring hit."""
-        from tools.search_journals.l3_content import search_l3_content
+    def test_single_body_line_literal_match_is_admitted(self, tmp_path: Path, monkeypatch):
+        """Item 1: a body line that literally contains the query is never dropped by a floor."""
+        _fragment(
+            tmp_path,
+            title="Ops Notes",
+            date="2026-03-14",
+            body="今天在现场只提了一句 bridge，其余都是别的安排。",
+        )
+        monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(tmp_path))
 
-        journal_content = """---
-title: "Ops Notes"
-date: 2026-03-14
----
+        results = search_l3_content("bridge")
 
-Today I reviewed the operator manual once.
-No other direct evidence exists here.
-"""
+        assert len(results) == 1
+        assert results[0]["match_count"] == 1
+        assert results[0]["relevance"] > 0
 
-        mock_file = MagicMock()
-        mock_file.read_text.return_value = journal_content
-
-        with patch("tools.search_journals.l3_content.Path") as mock_path:
-            mock_path_instance = MagicMock()
-            mock_path_instance.exists.return_value = True
-            mock_path_instance.read_text.return_value = journal_content
-            mock_path.return_value = mock_path_instance
-
-            with patch(
-                "tools.search_journals.l3_content.parse_frontmatter"
-            ) as mock_parse:
-                mock_parse.return_value = (
-                    {"title": "Ops Notes", "date": "2026-03-14T10:00:00"},
-                    "Today I reviewed the operator manual once.\nNo other direct evidence exists here.",
-                )
-
-                results = search_l3_content("rat", paths=["/test/journal.md"])
-
-        assert results == []
-
-    def test_title_match_survives_with_explicit_relevance_signal(self):
+    def test_title_match_survives_with_explicit_relevance_signal(self, tmp_path: Path, monkeypatch):
         """Strong title match should survive fallback filtering with relevance metadata."""
-        from tools.search_journals.l3_content import search_l3_content
+        _fragment(
+            tmp_path,
+            title="Python Migration",
+            date="2026-03-14",
+            body="We migrated core tooling this week.",
+        )
+        monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(tmp_path))
 
-        journal_content = """---
-title: "Python Migration"
-date: 2026-03-14
----
-
-We migrated core tooling this week.
-"""
-
-        with patch("tools.search_journals.l3_content.Path") as mock_path:
-            mock_path_instance = MagicMock()
-            mock_path_instance.exists.return_value = True
-            mock_path_instance.read_text.return_value = journal_content
-            mock_path.return_value = mock_path_instance
-
-            with patch(
-                "tools.search_journals.l3_content.parse_frontmatter"
-            ) as mock_parse:
-                mock_parse.return_value = (
-                    {"title": "Python Migration", "date": "2026-03-14T10:00:00"},
-                    "We migrated core tooling this week.",
-                )
-
-                results = search_l3_content("python", paths=["/test/journal.md"])
+        results = search_l3_content("python")
 
         assert len(results) == 1
         assert results[0]["title_match"] is True
@@ -296,30 +178,36 @@ We migrated core tooling this week.
 class TestBodyMatches:
     """Tests for body match extraction"""
 
-    def test_body_match_includes_line_number(self):
+    def test_body_match_includes_line_number(self, tmp_path: Path, monkeypatch):
         """Test body match includes line number"""
-        # Verify structure of body_matches
-        body_match = {"line": 5, "context": "some context"}
-        assert "line" in body_match
-        assert isinstance(body_match["line"], int)
+        _fragment(tmp_path, title="Notes", date="2026-03-14", body="first line\nsecond line")
+        monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(tmp_path))
 
-    def test_body_match_includes_context(self):
+        results = search_l3_content("second")
+
+        assert results[0]["body_matches"][0]["line"] == 2
+
+    def test_body_match_includes_context(self, tmp_path: Path, monkeypatch):
         """Test body match includes context"""
-        body_match = {
-            "line": 5,
-            "context": "Line with keyword and surrounding context.",
-        }
-        assert "context" in body_match
-        assert isinstance(body_match["context"], str)
+        _fragment(tmp_path, title="Notes", date="2026-03-14", body="a needle line")
+        monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(tmp_path))
+
+        results = search_l3_content("needle")
+
+        assert results[0]["body_matches"][0]["context"] == "a needle line"
 
 
 class TestResultStructure:
     """Tests for result structure"""
 
-    def test_result_has_required_fields(self):
+    def test_result_has_required_fields(self, tmp_path: Path, monkeypatch):
         """Test search result has all required fields"""
-        # Define expected structure
-        expected_fields = {
+        _fragment(tmp_path, title="Structure", date="2026-03-14", body="content here")
+        monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(tmp_path))
+
+        hit = search_l3_content("content")[0]
+
+        for field in (
             "date",
             "title",
             "path",
@@ -328,113 +216,72 @@ class TestResultStructure:
             "body_matches",
             "match_count",
             "source",
-        }
-        assert "date" in expected_fields
-        assert "source" in expected_fields
+        ):
+            assert field in hit
 
-    def test_title_match_is_boolean(self):
+    def test_title_match_is_boolean(self, tmp_path: Path, monkeypatch):
         """Test title_match field is boolean"""
-        result = {"title_match": True}
-        assert isinstance(result["title_match"], bool)
+        _fragment(tmp_path, title="Boolean", date="2026-03-14", body="body")
+        monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(tmp_path))
 
-    def test_body_matches_is_list(self):
+        assert search_l3_content("boolean")[0]["title_match"] is True
+
+    def test_body_matches_is_list(self, tmp_path: Path, monkeypatch):
         """Test body_matches field is list"""
-        result = {"body_matches": []}
-        assert isinstance(result["body_matches"], list)
+        _fragment(tmp_path, title="List", date="2026-03-14", body="body")
+        monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(tmp_path))
+
+        assert isinstance(search_l3_content("body")[0]["body_matches"], list)
 
 
 class TestPathFiltering:
     """Tests for path filtering"""
 
-    def test_only_existing_paths_searched(self):
+    def test_only_existing_paths_searched(self, tmp_path: Path, monkeypatch):
         """Test only existing paths are searched when paths specified"""
-        from tools.search_journals.l3_content import search_l3_content
+        journal = _fragment(tmp_path, title="Test", date="2026-03-14", body="content")
+        monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(tmp_path))
 
-        mock_existing = MagicMock()
-        mock_existing.exists.return_value = True
-        mock_existing.read_text.return_value = """---
-title: Test
-date: 2026-03-14
----
-Content"""
-        mock_existing.__str__ = MagicMock(return_value="/test/exists.md")
+        results = search_l3_content("content", paths=[str(journal), str(tmp_path / "missing.md")])
 
-        mock_nonexistent = MagicMock()
-        mock_nonexistent.exists.return_value = False
+        assert [item["title"] for item in results] == ["Test"]
 
-        with patch("tools.search_journals.l3_content.Path") as mock_path:
-            mock_path.side_effect = lambda p: (
-                mock_existing if p == "/test/exists.md" else mock_nonexistent
-            )
-            results = search_l3_content(
-                "test", paths=["/test/exists.md", "/test/missing.md"]
-            )
-
-        # Non-existent paths should be filtered out
-
-    def test_empty_paths_list(self):
+    def test_empty_paths_list(self, tmp_path: Path, monkeypatch):
         """Test empty paths list searches all journals"""
-        from tools.search_journals.l3_content import search_l3_content
+        _fragment(tmp_path, title="All", date="2026-03-14", body="content")
+        monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(tmp_path))
 
-        with patch("tools.search_journals.l3_content.JOURNALS_DIR") as mock_dir:
-            mock_dir.exists.return_value = False
-            results = search_l3_content("test", paths=[])
-
-        # Should search all (which is empty in this case)
+        assert [item["title"] for item in search_l3_content("content", paths=[])] == ["All"]
 
 
 class TestErrorHandling:
     """Tests for error handling"""
 
-    def test_ioerror_handled_gracefully(self):
+    def test_ioerror_handled_gracefully(self, tmp_path: Path, monkeypatch):
         """Test IOError during file read is handled gracefully"""
-        from tools.search_journals.l3_content import search_l3_content
+        journal = _fragment(tmp_path, title="Broken", date="2026-03-14", body="content")
+        monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(tmp_path))
 
-        mock_file = MagicMock()
-        mock_file.read_text.side_effect = IOError("Permission denied")
+        with pytest.MonkeyPatch.context() as monkeypatch_context:
 
-        with patch("tools.search_journals.l3_content.JOURNALS_DIR") as mock_dir:
-            mock_dir.exists.return_value = True
+            def failing_read_text(self, *args, **kwargs):
+                raise OSError("Permission denied")
 
-            mock_month = MagicMock()
-            mock_month.is_dir.return_value = True
-            mock_month.glob.return_value = [mock_file]
+            monkeypatch_context.setattr(Path, "read_text", failing_read_text)
+            assert search_l3_content("content", paths=[str(journal)]) == []
 
-            mock_year = MagicMock()
-            mock_year.is_dir.return_value = True
-            mock_year.name = "2026"
-            mock_year.iterdir.return_value = [mock_month]
-
-            mock_dir.iterdir.return_value = [mock_year]
-
-            # Should not raise exception
-            results = search_l3_content("test")
-
-        # Results should be empty or skip the problematic file
-
-    def test_oserror_handled_gracefully(self):
+    def test_oserror_handled_gracefully(self, tmp_path: Path, monkeypatch):
         """Test OSError during file read is handled gracefully"""
-        from tools.search_journals.l3_content import search_l3_content
+        journal = _fragment(tmp_path, title="Broken", date="2026-03-14", body="content")
+        monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(tmp_path))
 
-        mock_file = MagicMock()
-        mock_file.read_text.side_effect = OSError("File not found")
+        with pytest.MonkeyPatch.context() as monkeypatch_context:
 
-        with patch("tools.search_journals.l3_content.JOURNALS_DIR") as mock_dir:
-            mock_dir.exists.return_value = True
+            def failing_read_text(self, *args, **kwargs):
+                raise OSError("File not found")
 
-            mock_month = MagicMock()
-            mock_month.is_dir.return_value = True
-            mock_month.glob.return_value = [mock_file]
-
-            mock_year = MagicMock()
-            mock_year.is_dir.return_value = True
-            mock_year.name = "2026"
-            mock_year.iterdir.return_value = [mock_month]
-
-            mock_dir.iterdir.return_value = [mock_year]
-
-            # Should not raise exception
-            results = search_l3_content("test")
+            monkeypatch_context.setattr(Path, "read_text", failing_read_text)
+            assert search_l3_content("content", paths=[str(journal)]) == []
 
 
 class TestRelativePath:
@@ -442,7 +289,6 @@ class TestRelativePath:
 
     def test_relative_path_calculation(self):
         """Test relative path is calculated correctly"""
-        # Test the relpath logic
         import os
 
         try:
@@ -464,6 +310,53 @@ class TestRelativePath:
             rel = "D:/test/file.md"
 
         assert rel is not None
+
+
+class TestFallbackLiteralMatch:
+    def test_one_body_line_with_the_word_is_admitted(self, tmp_path: Path, monkeypatch):
+        """Item 1: a single body line that literally contains the word is a match."""
+        _fragment(tmp_path, title="工作记录", date="2026-03-08", body="bridge 项目今天推进了一行。")
+        monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(tmp_path))
+
+        results = search_l3_content("bridge")
+
+        assert [item["title"] for item in results] == ["工作记录"]
+        assert results[0]["relevance"] > 0
+
+    def test_a_file_without_the_word_is_not_returned(self, tmp_path: Path, monkeypatch):
+        _fragment(tmp_path, title="工作记录", date="2026-03-08", body="今天推进了一行。")
+        monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(tmp_path))
+
+        assert search_l3_content("bridge") == []
+
+
+class TestFallbackScanDepth:
+    def test_entry_nested_below_the_month_directory_is_scanned(self, tmp_path: Path, monkeypatch):
+        """Item 2: the fallback walks the one journals-tree walker, not year/month."""
+        _write_fragment(
+            tmp_path / "Journals" / "2026" / "03" / "archive" / "life-index_2026-03-05_001.md",
+            title="归档笔记",
+            date="2026-03-05",
+            body="这里提到了 bridge 这个词。",
+        )
+        monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(tmp_path))
+
+        results = search_l3_content("bridge")
+
+        assert [Path(item["path"]).name for item in results] == ["life-index_2026-03-05_001.md"]
+
+    def test_entry_directly_under_the_year_directory_is_scanned(self, tmp_path: Path, monkeypatch):
+        _write_fragment(
+            tmp_path / "Journals" / "2026" / "life-index_2026-03-06_001.md",
+            title="年中笔记",
+            date="2026-03-06",
+            body="这里也提到了 bridge。",
+        )
+        monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(tmp_path))
+
+        results = search_l3_content("bridge")
+
+        assert [Path(item["path"]).name for item in results] == ["life-index_2026-03-06_001.md"]
 
 
 if __name__ == "__main__":

@@ -24,6 +24,7 @@ from .frontmatter import (
     parse_journal_file,
 )
 from .journal_files import (
+    JournalFileScan,
     display_label,
     is_live_fragment_path,
     iter_month_journal_files,
@@ -901,16 +902,14 @@ def _row_signature_map(conn: sqlite3.Connection) -> Dict[str, Tuple[float, int]]
     return {row[0]: (row[1], row[2]) for row in cursor.fetchall()}
 
 
-def _walk_fragment_signatures() -> Dict[Path, Optional[Tuple[float, int]]]:
+def _walk_fragment_signatures() -> JournalFileScan:
     """Stat-only walk of live fragment files (never reads file content).
 
     One shared pass over the Journals tree; the mtime/size facts come from the
-    directory scan instead of a ``Path.stat()`` per file.
+    directory scan instead of a ``Path.stat()`` per file. The scan also names
+    the paths it could not stat or list.
     """
-    return {
-        journal.path: (journal.mtime, journal.size)
-        for journal in scan_journal_files(get_journals_dir())
-    }
+    return scan_journal_files(get_journals_dir())
 
 
 def _row_is_current(
@@ -955,7 +954,10 @@ def reconcile_cache_with_files(
         errors = 0
 
         walked_keys: set = set()
-        for journal_file, signature in _walk_fragment_signatures().items():
+        scan = _walk_fragment_signatures()
+        for journal in scan.stats:
+            journal_file = journal.path
+            signature = (journal.mtime, journal.size)
             keys = _candidate_cache_keys(journal_file)
             walked_keys.update(keys)
             cached_signature = next((rows.get(key) for key in keys if key in rows), None)
@@ -1004,7 +1006,9 @@ def _scan_row_file_freshness() -> Dict[str, int]:
         untracked = 0
 
         walked_keys: set = set()
-        for journal_file, signature in _walk_fragment_signatures().items():
+        for journal in _walk_fragment_signatures().stats:
+            journal_file = journal.path
+            signature = (journal.mtime, journal.size)
             keys = _candidate_cache_keys(journal_file)
             walked_keys.update(keys)
             cached_signature = next((rows.get(key) for key in keys if key in rows), None)

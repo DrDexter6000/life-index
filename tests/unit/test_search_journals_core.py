@@ -646,7 +646,7 @@ class TestHierarchicalSearch:
         from tools.search_journals.core import hierarchical_search
 
         with patch("tools.search_journals.keyword_pipeline.search_l2_metadata") as mock_l2:
-            with patch("tools.search_journals.keyword_pipeline.search_l1_index") as mock_l1:
+            with patch("tools.search_journals.core.search_l2_metadata") as mock_core_l2:
                 with patch("tools.search_journals.keyword_pipeline.search_l3_content") as mock_l3:
                     with patch("tools.search_journals.core.merge_and_rank_results") as mock_rank:
                         mock_l2.return_value = {
@@ -654,7 +654,16 @@ class TestHierarchicalSearch:
                             "truncated": False,
                             "total_available": 1,
                         }
-                        mock_l1.return_value = [{"path": "l1.md", "date": "2026-03-14"}]
+                        # The topic candidate set comes from the entries' own
+                        # metadata (the same L2 filter), not from a by-topic page.
+                        mock_core_l2.return_value = {
+                            "results": [
+                                {"path": "l2.md", "date": "2026-03-14"},
+                                {"path": "scan.md", "date": "2026-03-14"},
+                            ],
+                            "truncated": False,
+                            "total_available": 2,
+                        }
                         mock_l3.return_value = [{"path": "scan.md", "relevance": 77}]
                         mock_rank.return_value = [{"path": "scan.md", "score": 0.77}]
 
@@ -758,20 +767,20 @@ class TestHierarchicalSearch:
             {"path": "meta.md", "score": 1.0, "title_promoted": False}
         ]
 
-    def test_search_level3_keyword_pipeline_project_and_tags(self):
-        """Level 3 keyword pipeline should query project and tag indexes"""
+    def test_search_level3_project_and_tags_filter_through_the_metadata_layer(self):
+        """Level 3 filters project/tags from the entries, not the index pages."""
         from tools.search_journals.core import hierarchical_search
 
-        with patch("tools.search_journals.keyword_pipeline.search_l1_index") as mock_l1:
-            with patch("tools.search_journals.keyword_pipeline.search_l2_metadata") as mock_l2:
+        with patch("tools.search_journals.keyword_pipeline.search_l2_metadata") as mock_l2:
+            with patch("tools.search_journals.core.search_l2_metadata") as mock_core_l2:
                 with patch("tools.search_journals.keyword_pipeline.search_l3_content") as mock_l3:
                     with patch("tools.search_journals.core.merge_and_rank_results") as mock_rank:
-                        mock_l1.side_effect = [
-                            [{"path": "project.md", "date": "2026-03-14"}],
-                            [{"path": "tag1.md", "date": "2026-03-14"}],
-                            [{"path": "tag2.md", "date": "2026-03-14"}],
-                        ]
                         mock_l2.return_value = {
+                            "results": [],
+                            "truncated": False,
+                            "total_available": 0,
+                        }
+                        mock_core_l2.return_value = {
                             "results": [],
                             "truncated": False,
                             "total_available": 0,
@@ -789,9 +798,14 @@ class TestHierarchicalSearch:
                         )
 
         assert result["success"] is True
-        assert mock_l1.call_args_list[0].args == ("project", "Life-Index")
-        assert mock_l1.call_args_list[1].args == ("tag", "python")
-        assert mock_l1.call_args_list[2].args == ("tag", "testing")
+        # The candidate set and the metadata layer both filter on the entry's
+        # own project/tags fields.
+        candidate_filter = mock_core_l2.call_args.kwargs
+        assert candidate_filter["project"] == "Life-Index"
+        assert candidate_filter["tags"] == ["python", "testing"]
+        metadata_filter = mock_l2.call_args.kwargs
+        assert metadata_filter["project"] == "Life-Index"
+        assert metadata_filter["tags"] == ["python", "testing"]
 
     def test_search_level3_fts_single_keyword_keeps_original_query(self):
         """Single keyword query should be passed to FTS unchanged"""

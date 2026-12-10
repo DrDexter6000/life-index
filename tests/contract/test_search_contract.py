@@ -150,18 +150,14 @@ def mock_search_dependencies():
                         },
                     ):
                         with patch(
-                            "tools.search_journals.keyword_pipeline.search_l1_index",
-                            return_value=[],
+                            "tools.lib.index_freshness.check_full_freshness",
+                            return_value=fresh_report,
                         ):
                             with patch(
-                                "tools.lib.index_freshness.check_full_freshness",
-                                return_value=fresh_report,
+                                "tools.lib.pending_writes.has_pending",
+                                return_value=False,
                             ):
-                                with patch(
-                                    "tools.lib.pending_writes.has_pending",
-                                    return_value=False,
-                                ):
-                                    yield
+                                yield
 
 
 class TestSearchResponseShape:
@@ -215,10 +211,6 @@ class TestSearchResponseShape:
             patch(
                 "tools.search_journals.keyword_pipeline.search_l2_metadata",
                 return_value={"results": [], "truncated": False, "total_available": 0},
-            ),
-            patch(
-                "tools.search_journals.keyword_pipeline.search_l1_index",
-                return_value=[],
             ),
             patch(
                 "tools.lib.index_freshness.check_full_freshness",

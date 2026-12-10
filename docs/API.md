@@ -3084,7 +3084,7 @@ child 与正确链接 manifest **同时**为 non-retryable `rollback_failed` 且
 #### Field Semantics
 
 - `success`: retrieval execution success, not "Agent has answered the user". Empty results (`E0303`) are still `success: true`.
-- `merged_results`: primary result list consumers should use; items have `path`, `rel_path`, `title`, `kind`, `display_label`, `date`, `rrf_score`. `title` is exactly what the file says (empty for an untitled fragment); show `display_label` then (rule: `docs/ARCHITECTURE.md`, *条目标签规则*) and read `kind` (e.g. `"fragment"`). Results are capped by `--limit` (default 20) at the presentation layer. The retrieval core always returns the complete ranked candidate set; use `--limit 0` to bypass truncation.
+- `merged_results`: primary result list consumers should use; items have `path`, `rel_path`, `title`, `kind`, `display_label`, `date`, `rrf_score`. `title` is exactly what the file says (empty for an untitled fragment); show `display_label` then (rule: `docs/ARCHITECTURE.md`, *条目标签规则*) and read `kind` (e.g. `"fragment"`). A file with a notes region adds `matched_in` (`"original"`/`"note"`/`"both"`); `"note"` means the matching words are an annotation, not the user's own words. No notes region → no field; the snippet text is unchanged. Results are capped by `--limit` (default 20) at the presentation layer. The retrieval core always returns the complete ranked candidate set; use `--limit 0` to bypass truncation.
 - `total_matches`: complete candidate set size before presentation-layer truncation. Invariant: `total_matches >= total_found` always holds. Per CHARTER §1.11, the retrieval/ranking layer must not silently hard-cap results.
 - `retrieval_coverage` (`retrieval_coverage.v1`): single authority for retrieval completeness as of Phase 1. `total_found` / `total_matches` / `total_available` / `has_more` are **projections** of it (`total_matches`/`total_available` = `observed_total`; `total_found` = `returned`; `has_more` = `next_offset is not None`). Full shape, complete/partial rules, the `partial_reasons` / `limits_applied` vocabulary, and the high-cardinality fail-closed behavior are documented in **`retrieval_coverage` Authority** below.
 - `display_summary`: human-readable count such as "Showing 5 of 56 results" or "Showing all 20 results" (when `--limit 0` or no truncation applied).
@@ -3133,16 +3133,16 @@ python -m tools.search_journals [options]
 | 名称 | 类型 | 必填 | 默认值 | 说明 |
 |------|------|------|--------|------|
 | query | string | ❌ | - | 搜索关键词 |
-| topic | string | ❌ | - | 按主题过滤 |
-| project | string | ❌ | - | 按项目过滤 |
-| tags | string | ❌ | - | 按标签过滤（逗号分隔） |
+| topic | string | ❌ | - | 按主题过滤：匹配条目自身 frontmatter 的 `topic` 字段（不读 `by-topic/` 派生页）；没有任何条目携带该 topic 时返回零结果 |
+| project | string | ❌ | - | 按项目过滤：匹配条目自身 frontmatter 的 `project` 字段（不读派生页） |
+| tags | string | ❌ | - | 按标签过滤（逗号分隔；匹配条目自身 frontmatter 的 `tags` 字段，不读派生页） |
 | date_from | string | ❌ | - | 起始日期 (YYYY-MM-DD) |
 | date_to | string | ❌ | - | 结束日期 (YYYY-MM-DD) |
 | location | string | ❌ | - | 按地点过滤 |
 | weather | string | ❌ | - | 按天气过滤 |
 | mood | string | ❌ | - | 按心情过滤（逗号分隔） |
 | people | string | ❌ | - | 按人物过滤（逗号分隔） |
-| level | int | ❌ | 3 | 搜索层级: 1=索引, 2=元数据, 3=全文 |
+| level | int | ❌ | 3 | 搜索层级: 1=索引, 2=元数据, 3=全文；`--level 1` 的响应只报告索引页（`by-topic/` 等派生页）写下的内容 |
 | --no-index | flag | ❌ | false | 禁用 FTS 索引（默认启用 FTS） |
 | --semantic | flag | ❌ | false | Deprecated compatibility no-op；接受但行为等同关键词 + Entity Graph |
 | --no-semantic | flag | ❌ | false | Deprecated compatibility no-op；接受但行为等同关键词 + Entity Graph |
@@ -3233,7 +3233,7 @@ Shape:
 - `status` is `"complete"` **iff** this single response carries the whole admitted set with no remainder: `returned == observed_total`, `next_offset` is null, and both `partial_reasons` and `limits_applied` are empty. A `partial` status **always** carries ≥1 entry in `partial_reasons` (there is no "partial without a reason"); each reason explains one honest defect. The `partial_reasons` vocabulary is closed and every entry has a real emission path; reasons without a reachable Phase 1 emission path were removed rather than advertised.
 - `unread_page` is recorded whenever this response window does NOT carry the whole admitted set (`returned < observed_total`) — including a nonzero-offset final page where `next_offset` is already null. `next_offset` / `has_more` signal **only** whether the same deterministic query can mechanically continue to a next page; they do not imply completeness, and `next_offset` is emitted only when it strictly advances past the current offset (an empty window never yields `next_offset=0` or a cursor equal to the offset). (The tool holds no snapshot/cursor between pages; if the corpus changes between requests, each page recomputes against the current `observed_total` and stays honest — it never fabricates `complete`.)
 - `index_not_fresh` is recorded when the index is not current at retrieval time: the search preflight's post-repair signature verdict is `false` (`index_status.signature_current: false`, even with `auto_updated: true` — a path whose read fails keeps the index not-current however often the repair retries), or no signature verdict exists and a stale/failed update is reported (`index_stale:` / `index_update_failed:` / `pending_index_update_failed:`).
-- `result_limit:<n>` is recorded in `limits_applied` only when the presentation `limit` truly bound the result window (`offset + limit < observed_total`); a final page whose shortfall comes from the `offset` alone records no `result_limit`, and a `limit` that excluded nothing records nothing. `fts_min_hits:<n>` is recorded when the segmented-query min-hits post-filter dropped ≥1 candidate that no fallback recovered (a fully recovered exclusion records nothing). `l2_source_cap:<n>` (from the existing `l2_total_available` field, which preserves the upstream source total even when an L0 candidate filter narrows the returned window) is recorded only when the L2 metadata source was actually capped (`l2_truncated=true`).
+- `result_limit:<n>` is recorded in `limits_applied` only when the presentation `limit` truly bound the result window (`offset + limit < observed_total`); a final page whose shortfall comes from the `offset` alone records no `result_limit`, and a `limit` that excluded nothing records nothing. `fts_min_hits:<n>` is recorded when the segmented-query min-hits post-filter dropped ≥1 candidate that no fallback recovered (a fully recovered exclusion records nothing). A candidate whose title or indexed text literally contains the whole query is never dropped by that min-hits floor. `l2_source_cap:<n>` (from the existing `l2_total_available` field, which preserves the upstream source total even when an L0 candidate filter narrows the returned window) is recorded only when the L2 metadata source was actually capped (`l2_truncated=true`).
 - Default token-match relevance threshold is `0`: neither the FTS layer nor the merge/ranking layer drops low-relevance token-matches via a dynamic threshold. An explicit nonzero threshold marks `partial` with `threshold_excluded` + `fts_threshold:<n>` **only when it actually excludes ≥1 candidate**; a configured threshold that excludes 0 does not mark partial. `min_relevance=0` is the intentional Phase 1 recall-first default: search passes an explicit zero token-match threshold and thereby bypasses the legacy high-frequency dynamic threshold; this is by design, not an omission.
 - Level 1/2 responses build `retrieval_coverage` from the level's own complete result array (`l1_results` / `l2_results`; `merged_results` stays empty). The presentation layer paginates that array — not the empty `merged_results` — and scopes `returned`/`offset`/`next_offset` to the page window, with the legacy totals projected from the coverage authority.
 - **High-cardinality protection**: if the admitted candidate set exceeds the safety bound (`FTS_MAX_RETRIEVAL_BOUND`), the search **fails closed** rather than returning a truncated subset that could be mistaken for complete. It surfaces a machine-readable resource failure via the standard error envelope: `success:false`, `error.code=E0301`, `error.details.reason="retrieval_resource_bound"` (with `observed` and `bound`), no `merged_results`, and no `retrieval_coverage`. The CLI exits nonzero. Ordinary sets (at/below the bound) remain fully complete.
@@ -5712,9 +5712,12 @@ list 或数字/布尔只影响该字段（按扁平文字入索引），不会�
 *Metadata cache freshness* 一节。它在全量重建和每次被重读时计数，但不会再重试或留在队列中
 （不会触发全库 rebuild）。完全无法读取（`OSError`）的文件不写任何东西并保持
 not-current：增量模式下已有行与签名保持不变；全量重建先清空再写入，该文件此时没有行，
-由之后的扫描重试。这类文件在**增量与全量两种模式**下都计入 additive 的
-`unreadable`（计数）与 `unreadable_paths`（path 列表），`total` 仍然照常计入该文件——
-“重建成功”不再掩盖一个没有被索引的文件。`pending_repaired`
+由之后的扫描重试。扫描本身无法 `stat` 的文件、或无法列出的目录同样保持 not-current：
+增量模式保留这些路径已有的行与签名（不当作已删除），其下路径都受影响；全量重建没有
+可保留的行。两种不可读情形在**增量与全量两种模式**下都计入 additive 的 `unreadable`
+（本次报告这类路径的数量）与 `unreadable_paths`（path 列表；无法列出的目录按其相对路径
+计一项），读取失败的文件仍在 `total` 中照常计入——完整规则见 `docs/ARCHITECTURE.md` 的
+*FTS index freshness* 一节。“重建成功”不会掩盖一个没有被索引的文件。`pending_repaired`
 是本次实际修复的队列 path。全量重建（`--rebuild`）读取全部 live fragment，并清空签名表；
 持锁后发现遗留的 `.rebuilding` marker 会视为创建者已死而删除并继续。一次成功的 archive scan
 （增量或全量）会推进 `index_meta.last_updated`；写穿不会。

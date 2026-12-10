@@ -664,10 +664,10 @@ class TestWriteThroughIndexLock:
         def _paused_scan(journals_dir, *args, **kwargs):
             # Consume the real scan fully, then pause the rebuild between
             # enumeration and the delete/insert phase.
-            files = list(real_scan(journals_dir, *args, **kwargs))
+            scan = real_scan(journals_dir, *args, **kwargs)
             enumeration_done.set()
             assert write_finished.wait(timeout=60), "write never finished during pause"
-            return files
+            return scan
 
         rebuild_errors: list[BaseException] = []
 

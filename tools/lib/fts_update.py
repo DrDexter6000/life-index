@@ -36,7 +36,7 @@ from .frontmatter import (
     parse_frontmatter,
 )
 from .journal_files import (
-    JournalFileStat,
+    JournalFileScan,
     scan_journal_files,
 )
 from .path_contract import build_journal_path_fields, safe_relative_path
@@ -369,14 +369,16 @@ def inspect_fts_index(
     journals_dir: Path,
     user_data_dir: Path,
     pending_paths: Iterable[str] = (),
-    live: list[JournalFileStat] | None = None,
+    live: JournalFileScan | None = None,
 ) -> FtsSignatureReport:
     """Signature check: one directory scan + two indexed reads. Never opens a journal.
 
     A fragment is current only when it has an FTS row *and* a stats row whose
     ``(mtime, size)`` matches the directory listing. A listing/file mismatch
     is confirmed with one real stat of that file before it counts as changed
-    (the metadata cache's ``_row_is_current`` applies the same rule).
+    (the metadata cache's ``_row_is_current`` applies the same rule). A path
+    the scan could not stat or list is never current and never "vanished": its
+    existing row and signature are kept and the report names it.
 
     ``live`` is a ``scan_journal_files(journals_dir)`` result the caller
     already holds; passing it avoids a second walk of the tree.
@@ -394,7 +396,7 @@ def inspect_fts_index(
     current_paths: set[str] = set()
     reasons: list[str] = []
 
-    for item in live:
+    for item in live.stats:
         rel_path = safe_relative_path(item.path, user_data_dir)
         current_paths.add(rel_path)
         if rel_path not in indexed_rows:
@@ -412,7 +414,12 @@ def inspect_fts_index(
             continue
         reasons.append(f"changed: {rel_path}")
 
+    for blocked in live.unreadable_paths:
+        reasons.append(f"unreadable: {safe_relative_path(blocked, user_data_dir)}")
+
     for rel_path in sorted((indexed_rows | set(recorded_stats)) - current_paths):
+        if live.is_unreadable(user_data_dir / rel_path):
+            continue
         reasons.append(f"vanished: {rel_path}")
 
     pending = list(pending_paths)
@@ -422,7 +429,7 @@ def inspect_fts_index(
     return FtsSignatureReport(
         current=not reasons,
         reasons=tuple(reasons),
-        live_files=len(live),
+        live_files=len(live.stats),
         indexed_rows=len(indexed_rows),
         stat_rows=len(recorded_stats),
     )
@@ -433,7 +440,7 @@ def inspect_fts_db(
     journals_dir: Path,
     user_data_dir: Path,
     pending_paths: Iterable[str] = (),
-    live: list[JournalFileStat] | None = None,
+    live: JournalFileScan | None = None,
 ) -> FtsSignatureReport:
     """Open the FTS database read-only and run :func:`inspect_fts_index`."""
     if not fts_db_path.exists():
@@ -601,9 +608,11 @@ def _update_index_locked(
             # stat-only 判定是否变更——未变更的文件不再被读取或哈希）。
             current_files: set[str] = set()
             files_to_update: list[tuple[str, Path, str]] = []
+            scan = JournalFileScan()
 
             if journals_dir.exists():
-                for item in scan_journal_files(journals_dir):
+                scan = scan_journal_files(journals_dir)
+                for item in scan.stats:
                     rel_path = safe_relative_path(item.path, user_data_dir)
                     current_files.add(rel_path)
                     if not incremental:
@@ -632,13 +641,32 @@ def _update_index_locked(
                     action = "update" if row_exists else "add"
                     files_to_update.append((action, item.path, rel_path))
 
+            # A path whose stat failed (or a directory that could not be
+            # listed) is not a vanished file: keep its existing row and
+            # signature and name it, so "build succeeded" cannot hide it.
+            unreadable_scan_paths = [
+                safe_relative_path(blocked, user_data_dir) for blocked in scan.unreadable_paths
+            ]
+            if unreadable_scan_paths:
+                result["unreadable"] = (result["unreadable"] or 0) + len(unreadable_scan_paths)
+                result["unreadable_paths"].extend(unreadable_scan_paths)
+                logger.warning(
+                    "Journal scan could not read %d path(s): %s",
+                    len(unreadable_scan_paths),
+                    ", ".join(unreadable_scan_paths),
+                )
+
             # Pending paths that are not live fragments any more: nothing to
             # read (the deletion pass below removes any stale row/stat).
             for rel_path in sorted(forced - current_files):
                 logger.debug("Pending path is not a live fragment: %s", rel_path)
 
             # 找出需要删除的索引（文件已不存在；含孤儿签名行）
-            files_to_remove = (set(indexed_files.keys()) | set(indexed_stats)) - current_files
+            files_to_remove = {
+                rel_path
+                for rel_path in (set(indexed_files.keys()) | set(indexed_stats)) - current_files
+                if not scan.is_unreadable(user_data_dir / rel_path)
+            }
             repaired: list[str] = sorted(
                 rel_path for rel_path in files_to_remove if rel_path in forced
             )

@@ -573,3 +573,80 @@ class TestPendingAcknowledgement:
         repaired = build_all(incremental=True)
         assert repaired["fts"]["unparsable"] == 0
         assert get_pending() == []
+
+
+class TestUnreadablePathsStayIndexed:
+    """A path the scan cannot read is not a deleted path (D-4)."""
+
+    def _patch_scan(self, monkeypatch, unreadable_paths: list[Path]) -> None:
+        import tools.lib.fts_update as fts_update
+        from tools.lib.journal_files import JournalFileScan, scan_journal_files
+
+        blocked = tuple(Path(path) for path in unreadable_paths)
+        original = scan_journal_files
+
+        def partial_scan(scan_root):
+            scan = original(scan_root)
+            stats = tuple(
+                item for item in scan.stats if not any(item.path == path for path in blocked)
+            )
+            return JournalFileScan(stats=stats, unreadable_paths=blocked)
+
+        monkeypatch.setattr(fts_update, "scan_journal_files", partial_scan)
+
+    def test_stat_failure_keeps_row_and_signature_and_is_reported(
+        self, isolated_data_dir, monkeypatch
+    ):
+        from tools.lib.index_freshness import check_full_freshness
+        from tools.lib.search_index import update_index
+
+        journal = _write_journal(isolated_data_dir, body="keep this row")
+        assert update_index(incremental=False)["success"] is True
+        row_before = _row_content(isolated_data_dir, journal)
+        stats_before = _stats_row(isolated_data_dir, journal)
+        assert row_before is not None and stats_before is not None
+
+        self._patch_scan(monkeypatch, [journal])
+        result = update_index(incremental=True)
+
+        assert result["success"] is True
+        assert result["removed"] == 0
+        assert result["unreadable"] == 1
+        assert result["unreadable_paths"] == [_rel(journal, isolated_data_dir)]
+        assert _row_content(isolated_data_dir, journal) == row_before
+        assert _stats_row(isolated_data_dir, journal) == stats_before
+
+        freshness = check_full_freshness(isolated_data_dir / ".index")
+        assert freshness.fts_fresh is False
+        assert "unreadable" in " ".join(freshness.issues)
+
+    def test_directory_listing_failure_keeps_every_row_under_it(
+        self, isolated_data_dir, monkeypatch
+    ):
+        from tools.lib.index_freshness import check_full_freshness
+        from tools.lib.search_index import update_index
+
+        first = _write_journal(isolated_data_dir, date="2026-03-04", sequence=1)
+        second = _write_journal(isolated_data_dir, date="2026-03-05", sequence=2)
+        assert update_index(incremental=False)["success"] is True
+        row_first = _row_content(isolated_data_dir, first)
+        row_second = _row_content(isolated_data_dir, second)
+
+        month_dir = first.parent
+        self._patch_scan(monkeypatch, [month_dir])
+        result = update_index(incremental=True)
+
+        assert result["success"] is True
+        assert result["removed"] == 0
+        assert result["unreadable"] == 1
+        assert result["unreadable_paths"] == [
+            str(month_dir.relative_to(isolated_data_dir)).replace("\\", "/")
+        ]
+        assert _row_content(isolated_data_dir, first) == row_first
+        assert _row_content(isolated_data_dir, second) == row_second
+        assert _stats_row(isolated_data_dir, first) is not None
+        assert _stats_row(isolated_data_dir, second) is not None
+
+        freshness = check_full_freshness(isolated_data_dir / ".index")
+        assert freshness.fts_fresh is False
+        assert "unreadable" in " ".join(freshness.issues)

@@ -164,3 +164,91 @@ class TestPipelineFTSMinHits:
                         )
 
         assert [item["title"] for item in l3_results] == ["今天有点困", "普通记录"]
+
+
+class TestLiteralMatchSurvivesMinHits:
+    """An entry that literally contains the whole query is never excluded."""
+
+    def _run(self, mock_fts_results: list[dict]) -> list[dict]:
+        from tools.search_journals.keyword_pipeline import run_keyword_pipeline
+
+        with patch("tools.search_journals.keyword_pipeline.search_l2_metadata") as mock_l2:
+            with patch(
+                "tools.search_journals.keyword_pipeline._segment_query_for_fts",
+                return_value=("桥上 拍", True),
+            ):
+                with patch("tools.lib.search_index.search_fts") as mock_fts:
+                    with patch(
+                        "tools.search_journals.keyword_pipeline.search_l3_content"
+                    ) as mock_l3:
+                        mock_l2.return_value = {
+                            "results": [],
+                            "truncated": False,
+                            "total_available": 0,
+                        }
+                        mock_fts.return_value = mock_fts_results
+                        mock_l3.return_value = []
+
+                        _, _, l3_results, _, _, _ = run_keyword_pipeline(
+                            query="桥上拍的", use_index=True
+                        )
+        return l3_results
+
+    def test_cjk_entry_whose_indexed_text_contains_the_raw_query_is_kept(self) -> None:
+        results = self._run(
+            [
+                {
+                    "path": "Journals/2026/03/life-index_2026-03-09_001.md",
+                    "title": "风景",
+                    "date": "2026-03-09",
+                    "snippet": "这 是 桥 上 <mark>拍</mark> 的 照片 水 很 清",
+                    "relevance": 70,
+                }
+            ]
+        )
+
+        assert [item["title"] for item in results] == ["风景"]
+
+    def test_low_hit_entry_without_the_whole_query_is_still_dropped(self) -> None:
+        results = self._run(
+            [
+                {
+                    "path": "Journals/2026/03/life-index_2026-03-10_001.md",
+                    "title": "随想",
+                    "date": "2026-03-10",
+                    "snippet": "只 提 到 桥 上 而已",
+                    "relevance": 60,
+                }
+            ]
+        )
+
+        assert results == []
+
+
+class TestChineseLiteralMatchThroughSearch:
+    def test_the_whole_query_is_not_dropped_by_the_min_hits_threshold(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """CLI entry point: 桥上 finds the entry, and so does 桥上拍的."""
+        from tools.search_journals.__main__ import run_search
+
+        fragment = tmp_path / "Journals" / "2026" / "03" / "life-index_2026-03-09_001.md"
+        fragment.parent.mkdir(parents=True)
+        fragment.write_text(
+            '---\ntitle: "风景"\ndate: 2026-03-09\ntopic: [life]\n---\n'
+            "\n这是桥上拍的照片，水很清。\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(tmp_path))
+
+        short = run_search(query="桥上", limit=0, include_events=False)
+        whole = run_search(query="桥上拍的", limit=0, include_events=False)
+
+        assert short["success"] is True
+        assert short["total_matches"] == 1
+        assert whole["success"] is True
+        assert whole["total_matches"] == 1
+        assert [item["rel_path"] for item in whole["merged_results"]] == [
+            "Journals/2026/03/life-index_2026-03-09_001.md"
+        ]
+        assert "fts_min_hits_excluded" not in whole["performance"]

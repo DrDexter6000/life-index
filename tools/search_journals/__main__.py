@@ -31,6 +31,133 @@ from ..lib.tool_call_log import emit_tool_call_log
 SCHEMA_VERSION = "m16.search.v0"
 
 
+def _result_items_for_level(result: dict) -> list[dict]:
+    """The response window this level carries (same rule as the slicer)."""
+    level = int((result.get("query_params") or {}).get("level") or 3)
+    results_key = {1: "l1_results", 2: "l2_results"}.get(level, "merged_results")
+    items = result.get(results_key)
+    return items if isinstance(items, list) else []
+
+
+def _fts_fold(text: str) -> str:
+    """Fold text the way the FTS table's unicode61 tokenizer does.
+
+    The ``journals`` FTS5 table keeps the default tokenizer (case-folding,
+    Latin diacritics removed), so both sides of the ``matched_in`` comparison
+    are compared after the same fold.
+    """
+    import unicodedata
+
+    decomposed = unicodedata.normalize("NFKD", text.casefold())
+    return "".join(char for char in decomposed if not unicodedata.combining(char))
+
+
+def _query_terms(query: str) -> list[str]:
+    """The query's evidence terms, normalized and folded like the index.
+
+    Terms are the query's tokens after the existing stop-word filter; when the
+    filter removes everything, all tokens are kept. CJK queries are segmented
+    the way search segments them, so a phrase that arrives as one whitespace
+    token can be compared as the tokens the index would store.
+    """
+    from ..lib.chinese_tokenizer import is_cjk, normalize_query, segment_for_fts
+    from .stopwords import filter_stopwords
+
+    normalized = normalize_query(query)
+    tokens = normalized.split()
+    if any(is_cjk(char) for char in normalized):
+        tokens.extend(segment_for_fts(normalized, mode="query").split())
+    tokens = [token for token in tokens if token.strip()]
+    if not tokens:
+        return []
+    non_stop = filter_stopwords(filter_stopwords(tokens, "zh"), "en")
+    selected = non_stop or tokens
+    terms = [_fts_fold(token) for token in selected]
+    return list(dict.fromkeys(term for term in terms if term))
+
+
+def _indexed_terms(text: str) -> tuple[set[str], str]:
+    """The side's index tokens and its folded raw text.
+
+    The tokens come from the same document segmentation the index uses, then
+    split the way the FTS tokenizer splits them (runs of alphanumerics only),
+    so a punctuation-glued word (``"Monday，"``) still compares as its token.
+    """
+    from ..lib.chinese_tokenizer import segment_for_fts
+
+    folded = _fts_fold(segment_for_fts(text, mode="index"))
+    tokens: set[str] = set()
+    current: list[str] = []
+    for char in folded:
+        if char.isalnum():
+            current.append(char)
+        elif current:
+            tokens.add("".join(current))
+            current = []
+    if current:
+        tokens.add("".join(current))
+    return tokens, _fts_fold(text)
+
+
+def _term_is_in_side(term: str, tokens: set[str], folded_text: str) -> bool:
+    """Whether a term is one of the side's tokens (CJK: raw text allowance)."""
+    from ..lib.chinese_tokenizer import is_cjk
+
+    if term in tokens:
+        return True
+    # A short CJK query and a long CJK sentence can segment differently; the
+    # index still matches the characters, so the raw text is the final word.
+    return any(is_cjk(char) for char in term) and term in folded_text
+
+
+def _attach_matched_in(result: dict, query: str | None) -> None:
+    """Add ``matched_in`` to returned results whose file carries notes.
+
+    The value is ``"original"`` when the query's terms occur only in the user's
+    own words, ``"note"`` when they occur only in an annotation, and ``"both"``
+    when they occur in both. Only results in this response window are read,
+    and results whose file has no notes region get no field. A result whose
+    terms are found in neither place matched through the title or metadata —
+    still the user's own words — so it is labelled ``"original"``.
+    """
+    if not query or result.get("success") is False:
+        return
+    terms = _query_terms(query)
+    if not terms:
+        return
+
+    from pathlib import Path
+
+    from ..lib.fragment_notes import split_fragment_notes
+    from ..lib.frontmatter import parse_frontmatter
+
+    for item in _result_items_for_level(result):
+        path = item.get("path")
+        if not path:
+            continue
+        try:
+            content = Path(path).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        metadata, body = parse_frontmatter(content)
+        notes_split = split_fragment_notes(metadata, body)
+        if not notes_split.notes:
+            continue
+        notes_text = "\n".join(note.text for note in notes_split.notes)
+        original_tokens, original_folded = _indexed_terms(notes_split.original_text)
+        notes_tokens, notes_folded = _indexed_terms(notes_text)
+        in_original = any(
+            _term_is_in_side(term, original_tokens, original_folded) for term in terms
+        )
+        in_note = any(_term_is_in_side(term, notes_tokens, notes_folded) for term in terms)
+        if in_original and in_note:
+            item["matched_in"] = "both"
+        elif in_note:
+            item["matched_in"] = "note"
+        else:
+            item["matched_in"] = "original"
+
+
 def _apply_presentation_layer(result: dict, *, limit: int | None, offset: int = 0) -> None:
     """Slice the level's result list for display only. Mutates result in place.
 
@@ -190,6 +317,7 @@ def run_search(
             )
 
     _apply_presentation_layer(result, limit=limit, offset=offset)
+    _attach_matched_in(result, query)
     result["_trace"] = trace.to_dict()
     provenance_envelope = build_provenance_envelope(
         source_data=result,

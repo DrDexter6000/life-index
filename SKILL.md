@@ -442,7 +442,7 @@ Language-assisted evaluation belongs to Host Agent + Life Index Skill. The A5 ca
 条目都带这三个字段。`title` 是文件所写的标题，无标题碎片为空字符串——**展示时
 改用 `display_label`**（唯一的展示标签：标题、否则正文第一行的截断、否则文件
 名）。**绝不把 `display_label` 写回文件当标题**；它只是呈现辅助。`kind`（如
-`"fragment"`）由文件名决定，告诉你这条结果是哪一类条目（碎片还是整理稿）。
+`"fragment"`）由文件名决定，告诉你这条结果是哪一类条目（碎片还是整理稿）。结果文件带 note 区时另有 `matched_in`：值为 `"note"` 表示命中的词是批注，不是用户原话。
 
 **执行约束**：使用 `smart-search` 时检查 `query_plan.sub_queries`、
 `query_plan.strategy` 与检索诊断，消费 `agent_instructions`、`answer_scaffold`、

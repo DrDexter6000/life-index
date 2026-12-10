@@ -98,11 +98,16 @@ class JournalFileStat:
     size: int
 
 
-def _iter_live_markdown_entries(root: Path) -> Iterator[os.DirEntry[str]]:
+def _iter_live_markdown_entries(
+    root: Path, unreadable: list[Path] | None = None
+) -> Iterator[os.DirEntry[str]]:
     """Yield live ``.md`` directory entries under root (dot-directories skipped).
 
     Entries are yielded while their directory handle is still open, so callers
     can take ``entry.stat()`` from the same walk without re-opening the file.
+    ``unreadable`` (when supplied) collects every path the walk could not list
+    (a directory) or inspect (an entry): the caller must not treat those paths
+    as gone.
     """
     root = Path(root)
     if not root.is_dir():
@@ -114,13 +119,19 @@ def _iter_live_markdown_entries(root: Path) -> Iterator[os.DirEntry[str]]:
             with os.scandir(current) as entries:
                 found: list[os.DirEntry[str]] = []
                 for entry in entries:
-                    if entry.is_dir():
-                        if not entry.name.startswith("."):
-                            pending.append(entry.path)
-                    elif entry.name.endswith(".md") and entry.is_file():
-                        found.append(entry)
+                    try:
+                        if entry.is_dir():
+                            if not entry.name.startswith("."):
+                                pending.append(entry.path)
+                        elif entry.name.endswith(".md") and entry.is_file():
+                            found.append(entry)
+                    except OSError:
+                        if unreadable is not None:
+                            unreadable.append(Path(entry.path))
                 yield from found
         except OSError:
+            if unreadable is not None:
+                unreadable.append(Path(current))
             continue
 
 
@@ -134,7 +145,30 @@ def _iter_live_markdown(root: Path) -> Iterator[Path]:
         yield Path(entry.path)
 
 
-def scan_journal_files(journals_dir: Path) -> list[JournalFileStat]:
+@dataclass(frozen=True, slots=True)
+class JournalFileScan:
+    """One journals-tree scan: fragment stat facts plus what it could not read.
+
+    ``unreadable_paths`` names every path the walk could not stat (a file) or
+    list (a directory). A derived store must keep what it already has for those
+    paths instead of treating them as deleted, and a freshness check must not
+    call the index current while such paths exist.
+    """
+
+    stats: tuple[JournalFileStat, ...] = ()
+    unreadable_paths: tuple[Path, ...] = ()
+
+    def is_unreadable(self, path: Path | str) -> bool:
+        """Whether this scan could not read ``path`` or a directory above it."""
+        target = os.path.normcase(os.path.abspath(str(path)))
+        for blocked in self.unreadable_paths:
+            key = os.path.normcase(os.path.abspath(str(blocked)))
+            if target == key or target.startswith(key + os.sep):
+                return True
+        return False
+
+
+def scan_journal_files(journals_dir: Path) -> JournalFileScan:
     """Walk the Journals tree once and return stat facts for live fragments.
 
     Uses the same kind rule and dot-directory rule as ``iter_journal_files``
@@ -142,19 +176,27 @@ def scan_journal_files(journals_dir: Path) -> list[JournalFileStat]:
     ``DirEntry.stat()``: on Windows that costs no extra system call per file;
     elsewhere it is one ``stat``. ``mtime`` compares equal to
     ``Path.stat().st_mtime`` for the same file on the same platform.
+
+    A file whose ``stat`` fails, or a directory that cannot be listed, is not
+    reported as deleted: its path is returned in ``unreadable_paths`` instead.
     """
     stats: list[JournalFileStat] = []
-    for entry in _iter_live_markdown_entries(journals_dir):
+    unreadable: list[Path] = []
+    for entry in _iter_live_markdown_entries(journals_dir, unreadable):
         path = Path(entry.path)
         if classify_journal_path(path) is not JournalFileKind.FRAGMENT:
             continue
         try:
             info = entry.stat()
         except OSError:
+            unreadable.append(path)
             continue
         stats.append(JournalFileStat(path=path, mtime=info.st_mtime, size=info.st_size))
     stats.sort(key=lambda item: item.path)
-    return stats
+    return JournalFileScan(
+        stats=tuple(stats),
+        unreadable_paths=tuple(sorted(unreadable)),
+    )
 
 
 def _normalize_kinds(kinds: Iterable[JournalFileKind]) -> frozenset[JournalFileKind]:

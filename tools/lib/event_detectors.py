@@ -10,7 +10,7 @@ from typing import cast
 
 from tools.lib.events import Event, EventSeverity, register_detector
 from tools.lib.frontmatter import parse_frontmatter
-from tools.lib.journal_files import JournalFileStat, scan_journal_files
+from tools.lib.journal_files import JournalFileScan, scan_journal_files
 
 logger = __import__("logging").getLogger(__name__)
 
@@ -26,7 +26,7 @@ ENTITY_AUDIT_READ_NOTE = "Read-only entity audit/review/check command."
 _JOURNAL_FILE_STAT_SCAN_KEY = "_journal_file_stat_scan"
 
 
-def _fragment_stats(context: dict) -> list[JournalFileStat]:
+def _fragment_stats(context: dict) -> JournalFileScan:
     """Return this call's fragment stat scan, computing it on first use.
 
     ``EventRegistry.detect_all`` hands every detector the same per-call context
@@ -35,18 +35,19 @@ def _fragment_stats(context: dict) -> list[JournalFileStat]:
     """
     cached = context.get(_JOURNAL_FILE_STAT_SCAN_KEY)
     if cached is not None:
-        return cast(list[JournalFileStat], cached)
+        return cast(JournalFileScan, cached)
     journals_dir = context.get("journals_dir")
-    stats = scan_journal_files(Path(journals_dir)) if journals_dir else []
-    context[_JOURNAL_FILE_STAT_SCAN_KEY] = stats
-    return stats
+    scan = scan_journal_files(Path(journals_dir)) if journals_dir else JournalFileScan()
+    context[_JOURNAL_FILE_STAT_SCAN_KEY] = scan
+    return scan
 
 
 def _has_fragment_under(context: dict, directory: Path) -> bool:
     """Whether this call's scan holds a fragment at or below directory."""
     prefix = os.path.normcase(str(directory)) + os.sep
     return any(
-        os.path.normcase(str(item.path)).startswith(prefix) for item in _fragment_stats(context)
+        os.path.normcase(str(item.path)).startswith(prefix)
+        for item in _fragment_stats(context).stats
     )
 
 
@@ -60,7 +61,7 @@ def check_no_journal_streak(context: dict) -> list[Event]:
         return []
 
     # Find the most recent fragment journal by mtime
-    newest_mtime = max((item.mtime for item in _fragment_stats(context)), default=0.0)
+    newest_mtime = max((item.mtime for item in _fragment_stats(context).stats), default=0.0)
 
     if newest_mtime == 0.0:
         return []
@@ -238,7 +239,7 @@ def check_schema_migration_available(context: dict) -> list[Event]:
 
     # Lightweight: check the newest ten fragment files from the shared scan
     count = 0
-    for journal_stat in reversed(_fragment_stats(context)[-10:]):
+    for journal_stat in reversed(_fragment_stats(context).stats[-10:]):
         md_file = journal_stat.path
         try:
             content = md_file.read_text(encoding="utf-8")

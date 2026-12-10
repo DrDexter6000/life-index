@@ -119,8 +119,10 @@ class TestSearchParameterDocsAlignment:
         marker = "## search_journals"
         idx = content.find(marker)
         assert idx != -1, "search_journals section not found in API.md"
-        # Grab a chunk large enough to contain the parameter table
-        chunk = content[idx : idx + 8000]
+        # The whole section, up to the next level-2 heading: the parameter
+        # table must stay documented wherever the preceding prose grows.
+        end = content.find("\n## ", idx + len(marker))
+        chunk = content[idx:end] if end != -1 else content[idx:]
         return chunk
 
     def test_no_semantic_is_documented_not_semantic_flag(self):

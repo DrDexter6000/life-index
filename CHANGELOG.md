@@ -8,6 +8,28 @@ Versioning follows [`docs/VERSIONING.md`](docs/VERSIONING.md). Earlier explorato
 
 ### What users get
 
+- Search now returns what literally matches, filters by what the entries
+  themselves say, and says what it could not read. An entry whose title or text
+  literally contains the query is never dropped by the FTS token-hit floor or
+  by the no-index content scan's relevance floor (for example a Chinese phrase
+  the tokenizer splits differently, or a word on a single body line), and that
+  scan — and every candidate set — now walks the same live-entry set as every
+  other reader instead of only `Journals/<year>/<month>/`. `--topic` /
+  `--project` / `--tags` filter by the entries' own frontmatter fields instead
+  of a derived by-topic-style page: a missing, stale or hand-edited page no
+  longer turns the filter off, a topic no entry has returns zero results
+  instead of an unfiltered list, and a level-3 search is never widened with
+  entries taken from such a page (a `--level 1` response still reports what the
+  index pages say). A file
+  the index scan cannot `stat`, or a directory it cannot list, is no longer
+  treated as deleted: its existing row and signature are kept, it is named in
+  the additive `unreadable` / `unreadable_paths` output, and the index stays
+  honestly not-current. A search result whose fragment carries notes now says
+  `matched_in` (`"original"`, `"note"`, or `"both"`) — when it is `"note"`, the
+  matching words are an annotation, not the user's own words, and the words are
+  compared as index tokens (not substrings), so a stop word, a substring inside
+  a longer word, or an accent does not mislabel a match.
+
 - **Breaking change of the `journal` read payload** (`schema_version` is now
   `m16.journal.v1`): in `journal get`, every `journal batch-get` item and every
   `journal list` item, `id` used to be the entry's file path and is now the

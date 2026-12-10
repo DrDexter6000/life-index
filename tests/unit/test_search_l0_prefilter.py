@@ -194,3 +194,53 @@ def test_search_year_prefilter_restricts_to_matching_year(
 
     matched_paths = [Path(item["path"]).name for item in result["l3_results"]]
     assert matched_paths == ["life-index_2026-03-01_001.md"]
+
+
+def test_date_candidate_set_skips_dot_directory_copies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fix 3: only live fragments become date candidates (no .revisions copies)."""
+    from tools.search_journals.core import build_l0_candidate_set
+
+    _patch_search_roots(monkeypatch, tmp_path)
+    live = tmp_path / "Journals" / "2026" / "03" / "life-index_2026-03-05_001.md"
+    _write_journal(live, title="Live", date="2026-03-05", body="needle")
+    _write_journal(
+        tmp_path / "Journals" / "2026" / "03" / ".revisions" / "life-index_2026-03-05_999.md",
+        title="Revision copy",
+        date="2026-03-05",
+        body="needle",
+    )
+
+    candidates = build_l0_candidate_set(date_from="2026-03-01", date_to="2026-03-31")
+
+    assert candidates is not None
+    assert [Path(path).name for path in candidates] == [live.name]
+
+
+def test_no_index_date_range_does_not_return_dot_directory_copies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fix 3: the fallback scan is never handed a .revisions path as a candidate."""
+    from tools.search_journals.core import hierarchical_search
+
+    _patch_search_roots(monkeypatch, tmp_path)
+    live = tmp_path / "Journals" / "2026" / "03" / "life-index_2026-03-05_001.md"
+    _write_journal(live, title="Live", date="2026-03-05", body="needle")
+    _write_journal(
+        tmp_path / "Journals" / "2026" / "03" / ".revisions" / "life-index_2026-03-05_999.md",
+        title="Revision copy",
+        date="2026-03-05",
+        body="needle",
+    )
+
+    result = hierarchical_search(
+        query="needle",
+        date_from="2026-03-01",
+        date_to="2026-03-31",
+        level=3,
+        semantic=False,
+        use_index=False,
+    )
+
+    assert [Path(item["path"]).name for item in result["merged_results"]] == [live.name]
