@@ -3,12 +3,22 @@
 
 import calendar
 import logging
+import re
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Iterable, Optional
 
 logger = logging.getLogger(__name__)
+
+# The by-topic row shape written by tools/write_journal/index_updater.py
+# (_build_entry): "- [YYYY-MM-DD] [title](Journals/....md)" optionally followed
+# by " — summary". A row is stale only when its own (first) link target is
+# gone; a journal path in its summary text, or in an ordinary prose line, is
+# never a reason to drop anything.
+_BY_TOPIC_ROW_PATTERN = re.compile(
+    r"^- \[\d{4}-\d{2}-\d{2}\] \[[^\]]*\]\((?P<path>Journals/[^)]+\.md)\)(?: — .*)?$"
+)
 
 
 def get_journals_dir() -> Path:
@@ -56,6 +66,11 @@ def __getattr__(name: str) -> Any:
 def _root_entities_section() -> str:
     from .entity_profiles import root_entities_section
 
+    # The generated entity profile index is the only link target of this
+    # section; without it the section would be a broken link, so it is left
+    # out until the profiles have been materialized.
+    if not (_get_user_data_dir() / "Entities" / "index.md").exists():
+        return ""
     return root_entities_section()
 
 
@@ -209,20 +224,32 @@ def _entry_label_fields(metadata: Dict[str, Any], journal_file: Path) -> Dict[st
     }
 
 
+def _count_month_entries(month_dir: Path) -> int:
+    """Number of live entry files in one month directory (shared enumeration)."""
+    from ..lib.journal_files import iter_journal_files
+
+    return sum(1 for _path in iter_journal_files(month_dir))
+
+
 def _read_month_summary(year: int, month_dir: Path) -> tuple[list[Dict[str, Any]], Dict[str, Any]]:
     month = month_dir.name
     index_path = month_dir / f"index_{year}-{month}.md"
     metadata = _parse_index_frontmatter(index_path)
     if metadata:
-        summary = {
-            "month": month,
-            "entries": int(metadata.get("entries", 0) or 0),
-            "moods": _frontmatter_names(metadata.get("moods")),
-            "locations": _frontmatter_names(metadata.get("locations")),
-            "notable_tags": _frontmatter_names(metadata.get("notable_tags")),
-            "relative_path": f"{month}/index_{year}-{month}.md",
-        }
-        return [], summary
+        entries = int(metadata.get("entries", 0) or 0)
+        # A stored count is only trusted while it still matches the month's
+        # entry files; a hand-added or hand-removed entry makes it stale, so
+        # the month is recounted from its files instead.
+        if entries == _count_month_entries(month_dir):
+            summary = {
+                "month": month,
+                "entries": entries,
+                "moods": _frontmatter_names(metadata.get("moods")),
+                "locations": _frontmatter_names(metadata.get("locations")),
+                "notable_tags": _frontmatter_names(metadata.get("notable_tags")),
+                "relative_path": f"{month}/index_{year}-{month}.md",
+            }
+            return [], summary
 
     journals = []
     for journal_file in sorted(month_dir.glob("life-index_*.md")):
@@ -461,14 +488,19 @@ def generate_root_index_content(
         "# Life Index",
         "",
         "> 个人人生日志系统 · 始于 2025",
-        "",
-        _root_entities_section(),
-        "",
-        "## 日志总览",
-        "",
-        "| 年份 | 条目 | 全部地点 | 全部主题 |",
-        "|------|------|---------|---------|",
     ]
+    entities_section = _root_entities_section()
+    if entities_section:
+        lines.extend(["", entities_section])
+    lines.extend(
+        [
+            "",
+            "## 日志总览",
+            "",
+            "| 年份 | 条目 | 全部地点 | 全部主题 |",
+            "|------|------|---------|---------|",
+        ]
+    )
     for summary in sorted(yearly_summaries, key=lambda item: item["year"], reverse=True):
         locations = ", ".join(summary.get("locations", [])) or "—"
         topics = ", ".join(summary.get("topics", [])) or "—"
@@ -689,17 +721,114 @@ def generate_root_index(dry_run: bool = False) -> Dict[str, Any]:
     return result
 
 
+def _prune_stale_by_topic_links(*, dry_run: bool) -> tuple[int, int, list[Dict[str, Any]]]:
+    """Drop stale rows from the derived by-topic pages.
+
+    ``by-topic/*.md`` pages are append-only compatibility views written by the
+    journal writers. Only a line with the exact writer row shape is a
+    candidate, and it is dropped only when that row's own journal link target
+    is gone; every other line is kept byte-for-byte (the page is decoded and
+    split without normalizing its line endings). A rewritten page goes through
+    the shared existing-file replacement primitive (which keeps the page's mode
+    and replaces atomically); a page is never deleted.
+
+    Safety: a page that is itself a symbolic link, or whose resolved path is
+    inside the journals tree or outside the data directory, is never touched —
+    this step may only rewrite real derived pages. Such a page, and a page
+    that cannot be decoded or replaced, is left exactly as it is and reported
+    in the errors; the remaining pages are still processed.
+
+    Returns ``(pages_changed, links_dropped, errors)``.
+    """
+    from ..lib.journal_rewrite import replace_journal_bytes
+
+    data_dir = _get_user_data_dir()
+    by_topic_dir = data_dir / "by-topic"
+    if not by_topic_dir.is_dir():
+        return (0, 0, [])
+
+    resolved_data_dir = data_dir.resolve()
+    resolved_journals_dir = _get_journals_dir().resolve()
+    pages_changed = 0
+    links_dropped = 0
+    errors: list[Dict[str, Any]] = []
+    for page_path in sorted(by_topic_dir.glob("*.md")):
+        rel_path = page_path.relative_to(data_dir).as_posix()
+        if page_path.is_symlink():
+            errors.append(
+                _write_failed_response(
+                    f"by-topic 页面是符号链接，未改动：{rel_path}",
+                    {"path": rel_path},
+                    "by-topic 只能包含派生页面；请检查该链接指向的内容",
+                )
+            )
+            continue
+        resolved_page = page_path.resolve()
+        if resolved_page.is_relative_to(resolved_journals_dir) or not resolved_page.is_relative_to(
+            resolved_data_dir
+        ):
+            errors.append(
+                _write_failed_response(
+                    f"by-topic 页面解析到派生区域之外，未改动：{rel_path}",
+                    {"path": rel_path},
+                    "by-topic 只能包含派生页面；请检查 by-topic 是否链接/接入了 Journals 或其他数据",
+                )
+            )
+            continue
+        try:
+            text = page_path.read_bytes().decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            errors.append(
+                _write_failed_response(
+                    f"by-topic 页面无法读取，未改动：{rel_path}",
+                    {"path": rel_path},
+                    "请检查文件编码与权限；该页面保持原样",
+                )
+            )
+            continue
+        kept_lines: list[str] = []
+        dropped = 0
+        for line in text.splitlines(keepends=True):
+            row = _BY_TOPIC_ROW_PATTERN.match(line.rstrip("\r\n"))
+            if row is None or (data_dir / row.group("path")).exists():
+                kept_lines.append(line)
+            else:
+                dropped += 1
+        if not dropped:
+            continue
+        if not dry_run:
+            try:
+                replace_journal_bytes(page_path, "".join(kept_lines).encode("utf-8"))
+            except OSError:
+                errors.append(
+                    _write_failed_response(
+                        f"by-topic 页面重写失败：{rel_path}",
+                        {"path": rel_path},
+                        "请检查文件权限或磁盘空间；该页面保持原样，其余页面继续处理",
+                    )
+                )
+                continue
+        pages_changed += 1
+        links_dropped += dropped
+    return (pages_changed, links_dropped, errors)
+
+
 def rebuild_index_tree(dry_run: bool = False) -> Dict[str, Any]:
     """Rebuild monthly, yearly, and root indexes from journal files."""
     report: Dict[str, Any] = {
         "monthly_indexes_rebuilt": 0,
         "yearly_indexes_rebuilt": 0,
         "root_index_rebuilt": False,
+        "by_topic_pages_changed": 0,
+        "by_topic_links_dropped": 0,
         "errors": [],
     }
 
     journals_dir = _get_journals_dir()
     if not journals_dir.exists():
+        # A missing journals tree is not evidence that every linked entry is
+        # gone (the data directory may just be unmounted), so the append-only
+        # by-topic pages are left alone here.
         root_result = generate_root_index(dry_run=dry_run)
         report["root_index_rebuilt"] = bool(root_result.get("success"))
         if not root_result.get("success"):
@@ -743,6 +872,11 @@ def rebuild_index_tree(dry_run: bool = False) -> Dict[str, Any]:
     report["root_index_rebuilt"] = bool(root_result.get("success"))
     if not root_result.get("success"):
         report["errors"].append(root_result)
+
+    pages_changed, links_dropped, prune_errors = _prune_stale_by_topic_links(dry_run=dry_run)
+    report["by_topic_pages_changed"] = pages_changed
+    report["by_topic_links_dropped"] = links_dropped
+    report["errors"].extend(prune_errors)
 
     return report
 

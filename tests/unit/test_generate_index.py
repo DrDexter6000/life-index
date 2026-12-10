@@ -3,6 +3,9 @@
 
 from pathlib import Path
 import json
+import os
+import stat
+import subprocess
 import sys
 
 import pytest
@@ -30,6 +33,31 @@ def _write_journal(journals_dir: Path, date: str, content: str = "test") -> Path
     fm = f"---\ndate: {date}\ntitle: Test\n---\n\n# Test\n\n{content}\n"
     path.write_text(fm, encoding="utf-8")
     return path
+
+
+def _symlink_or_skip(target: Path, link: Path) -> None:
+    """Create a file symlink, or skip where the platform refuses one."""
+    try:
+        os.symlink(target, link)
+    except (OSError, NotImplementedError):
+        pytest.skip("file symlinks are not available on this platform")
+
+
+def _directory_alias_or_skip(target: Path, link: Path) -> None:
+    """Create a directory symlink, or a Windows junction where symlink is refused."""
+    try:
+        os.symlink(target, link, target_is_directory=True)
+        return
+    except (OSError, NotImplementedError):
+        pass
+    if os.name == "nt":
+        completed = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+            capture_output=True,
+        )
+        if completed.returncode == 0 and link.is_dir():
+            return
+    pytest.skip("directory symlink/junction is not available on this platform")
 
 
 class TestRebuildIgnoresNonYearDirectories:
@@ -212,3 +240,262 @@ class TestGeneratedIndexDateRule:
         # _read_month_summary's fallback scan (no month index exists yet) must
         # keep all four shape fragments, each dated by the shared rule.
         assert result["journal_count"] == 6
+
+
+class TestRebuildDropsStaleByTopicLinks:
+    def test_rebuild_drops_only_lines_whose_journal_target_is_gone(
+        self, sandbox: Path, monkeypatch
+    ) -> None:
+        _write_journal(sandbox / "Journals", "2026-03-14", "test entry")
+        by_topic = sandbox / "by-topic"
+        by_topic.mkdir()
+        page = by_topic / "\u4e3b\u9898_work.md"
+        header = "# \u4e3b\u9898: work\r\n\r\n"
+        kept_link = (
+            b"- [2026-03-14] [Existing]"
+            b"(Journals/2026/03/life-index_2026-03-14_001.md) \xe2\x80\x94 summary\r\n"
+        )
+        stale_link = b"- [2026-03-13] [Gone](Journals/2026/03/life-index_2026-03-13_001.md)\r\n"
+        other_link = b"- [topic](by-topic/\xe4\xb8\xbb\xe9\xa2\x98_other.md)\r\n"
+        page.write_bytes(header.encode("utf-8") + kept_link + stale_link + other_link + b"tail")
+        untouched = by_topic / "\u4e3b\u9898_life.md"
+        untouched.write_text("# \u4e3b\u9898: life\n\n- no entries\n", encoding="utf-8")
+
+        from tools.lib import journal_rewrite
+
+        rewritten: list[Path] = []
+        original = journal_rewrite.replace_journal_bytes
+
+        def recording_replace(path: Path, new_bytes: bytes) -> None:
+            rewritten.append(path)
+            original(path, new_bytes)
+
+        monkeypatch.setattr(journal_rewrite, "replace_journal_bytes", recording_replace)
+
+        report = rebuild_index_tree()
+
+        assert report["by_topic_pages_changed"] == 1
+        assert report["by_topic_links_dropped"] == 1
+        assert report["errors"] == []
+        assert rewritten == [page]
+        assert page.read_bytes() == header.encode("utf-8") + kept_link + other_link + b"tail"
+        assert untouched.read_text(encoding="utf-8") == "# \u4e3b\u9898: life\n\n- no entries\n"
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX file modes are not meaningful on Windows")
+    def test_rewritten_page_keeps_its_existing_file_mode(self, sandbox: Path) -> None:
+        _write_journal(sandbox / "Journals", "2026-03-14", "test entry")
+        by_topic = sandbox / "by-topic"
+        by_topic.mkdir()
+        page = by_topic / "\u4e3b\u9898_work.md"
+        page.write_text(
+            "- [2026-03-14] [Existing](Journals/2026/03/life-index_2026-03-14_001.md)\n"
+            "- [Gone](Journals/2026/03/life-index_2026-03-13_001.md)\n",
+            encoding="utf-8",
+        )
+        os.chmod(page, 0o644)
+
+        report = rebuild_index_tree()
+
+        assert report["by_topic_pages_changed"] == 1
+        assert stat.S_IMODE(page.stat().st_mode) == 0o644
+
+    def test_unreplaceable_page_is_left_unchanged_and_reported(
+        self, sandbox: Path, monkeypatch
+    ) -> None:
+        _write_journal(sandbox / "Journals", "2026-03-14", "test entry")
+        by_topic = sandbox / "by-topic"
+        by_topic.mkdir()
+        blocked = by_topic / "\u4e3b\u9898_work.md"
+        blocked_text = (
+            "# \u4e3b\u9898: work\n\n"
+            "- [2026-03-13] [Gone](Journals/2026/03/life-index_2026-03-13_001.md)\n"
+        )
+        blocked.write_text(blocked_text, encoding="utf-8")
+        other = by_topic / "\u4e3b\u9898_life.md"
+        other.write_text(
+            "# \u4e3b\u9898: life\n\n"
+            "- [2026-03-12] [Gone](Journals/2026/03/life-index_2026-03-12_001.md)\n",
+            encoding="utf-8",
+        )
+
+        from tools.lib import journal_rewrite
+
+        original = journal_rewrite.replace_journal_bytes
+
+        def refusing_replace(path: Path, new_bytes: bytes) -> None:
+            if path == blocked:
+                raise PermissionError("denied")
+            original(path, new_bytes)
+
+        monkeypatch.setattr(journal_rewrite, "replace_journal_bytes", refusing_replace)
+
+        report = rebuild_index_tree()
+
+        assert blocked.read_text(encoding="utf-8") == blocked_text
+        assert "life-index_2026-03-12_001.md" not in other.read_text(encoding="utf-8")
+        assert report["by_topic_pages_changed"] == 1
+        assert report["by_topic_links_dropped"] == 1
+        assert len(report["errors"]) == 1
+        error = report["errors"][0]
+        assert error["success"] is False
+        assert "by-topic/\u4e3b\u9898_work.md" in json.dumps(error, ensure_ascii=False)
+
+    def test_directory_link_into_the_journals_tree_is_not_rewritten(self, sandbox: Path) -> None:
+        journals_dir = sandbox / "Journals"
+        journal = _write_journal(
+            journals_dir,
+            "2026-03-14",
+            "- [2026-03-14] [Row](Journals/2026/03/life-index_2026-03-13_001.md)",
+        )
+        before = journal.read_bytes()
+        _directory_alias_or_skip(journals_dir / "2026" / "03", sandbox / "by-topic")
+
+        report = rebuild_index_tree()
+
+        assert journal.read_bytes() == before
+        assert report["by_topic_pages_changed"] == 0
+        assert report["by_topic_links_dropped"] == 0
+        assert report["errors"]
+        assert "by-topic/" in json.dumps(report["errors"], ensure_ascii=False)
+
+    def test_directory_link_outside_the_data_dir_is_not_rewritten(self, sandbox: Path) -> None:
+        _write_journal(sandbox / "Journals", "2026-03-14", "test entry")
+        outside = sandbox.parent / "outside-by-topic"
+        outside.mkdir()
+        page = outside / "\u4e3b\u9898_work.md"
+        page.write_text(
+            "# \u4e3b\u9898: work\n\n" "- [Gone](Journals/2026/03/life-index_2026-03-13_001.md)\n",
+            encoding="utf-8",
+        )
+        before = page.read_bytes()
+        _directory_alias_or_skip(outside, sandbox / "by-topic")
+
+        report = rebuild_index_tree()
+
+        assert page.read_bytes() == before
+        assert report["by_topic_pages_changed"] == 0
+        assert report["by_topic_links_dropped"] == 0
+        assert len(report["errors"]) == 1
+        assert "by-topic/\u4e3b\u9898_work.md" in json.dumps(report["errors"], ensure_ascii=False)
+
+    def test_symlinked_page_is_skipped_before_any_rewrite(self, sandbox: Path, monkeypatch) -> None:
+        _write_journal(sandbox / "Journals", "2026-03-14", "test entry")
+        by_topic = sandbox / "by-topic"
+        by_topic.mkdir()
+        target = sandbox / "linked-page.md"
+        target.write_text(
+            "# \u4e3b\u9898: work\n\n" "- [Gone](Journals/2026/03/life-index_2026-03-13_001.md)\n",
+            encoding="utf-8",
+        )
+        before = target.read_bytes()
+        _symlink_or_skip(target, by_topic / "\u4e3b\u9898_work.md")
+
+        from tools.lib import journal_rewrite
+
+        calls: list[Path] = []
+        original = journal_rewrite.replace_journal_bytes
+
+        def recording_replace(path: Path, new_bytes: bytes) -> None:
+            calls.append(path)
+            original(path, new_bytes)
+
+        monkeypatch.setattr(journal_rewrite, "replace_journal_bytes", recording_replace)
+
+        report = rebuild_index_tree()
+
+        assert calls == []
+        assert target.read_bytes() == before
+        assert report["by_topic_pages_changed"] == 0
+        assert report["by_topic_links_dropped"] == 0
+        assert len(report["errors"]) == 1
+        assert "by-topic/\u4e3b\u9898_work.md" in json.dumps(report["errors"], ensure_ascii=False)
+
+    def test_row_with_a_stale_summary_link_is_kept_by_its_own_target(self, sandbox: Path) -> None:
+        _write_journal(sandbox / "Journals", "2026-03-14", "test entry")
+        by_topic = sandbox / "by-topic"
+        by_topic.mkdir()
+        page = by_topic / "\u4e3b\u9898_work.md"
+        row = (
+            "- [2026-03-14] [Existing](Journals/2026/03/life-index_2026-03-14_001.md)"
+            " \u2014 see [old](Journals/2026/03/life-index_2026-03-13_001.md)\n"
+        )
+        page.write_text(row, encoding="utf-8")
+
+        report = rebuild_index_tree()
+
+        assert page.read_text(encoding="utf-8") == row
+        assert report["by_topic_pages_changed"] == 0
+        assert report["by_topic_links_dropped"] == 0
+        assert report["errors"] == []
+
+    def test_prose_line_with_a_deleted_journal_path_is_kept(self, sandbox: Path) -> None:
+        _write_journal(sandbox / "Journals", "2026-03-14", "test entry")
+        by_topic = sandbox / "by-topic"
+        by_topic.mkdir()
+        page = by_topic / "\u4e3b\u9898_work.md"
+        page.write_text(
+            "\u8be6\u89c1 (Journals/2026/03/life-index_2026-03-13_001.md)\u3002\n"
+            "- [note](Journals/2026/03/life-index_2026-03-13_001.md)\n",
+            encoding="utf-8",
+        )
+        before = page.read_bytes()
+
+        report = rebuild_index_tree()
+
+        assert page.read_bytes() == before
+        assert report["by_topic_pages_changed"] == 0
+        assert report["by_topic_links_dropped"] == 0
+        assert report["errors"] == []
+
+    def test_undecodable_page_is_left_untouched_and_reported(self, sandbox: Path) -> None:
+        _write_journal(sandbox / "Journals", "2026-03-14", "test entry")
+        by_topic = sandbox / "by-topic"
+        by_topic.mkdir()
+        page = by_topic / "\u4e3b\u9898_work.md"
+        page.write_bytes(b"\xff\xfe not utf-8")
+
+        report = rebuild_index_tree()
+
+        assert page.read_bytes() == b"\xff\xfe not utf-8"
+        assert report["by_topic_pages_changed"] == 0
+        assert report["by_topic_links_dropped"] == 0
+        assert len(report["errors"]) == 1
+        assert "by-topic/\u4e3b\u9898_work.md" in json.dumps(report["errors"], ensure_ascii=False)
+
+    def test_dry_run_reports_the_would_be_drops_without_writing(self, sandbox: Path) -> None:
+        _write_journal(sandbox / "Journals", "2026-03-14", "test entry")
+        by_topic = sandbox / "by-topic"
+        by_topic.mkdir()
+        page = by_topic / "\u4e3b\u9898_work.md"
+        row = "- [2026-03-13] [Gone](Journals/2026/03/life-index_2026-03-13_001.md)\n"
+        page.write_text(row, encoding="utf-8")
+
+        report = rebuild_index_tree(dry_run=True)
+
+        assert report["by_topic_pages_changed"] == 1
+        assert report["by_topic_links_dropped"] == 1
+        assert page.read_text(encoding="utf-8") == row
+
+
+class TestRootIndexEntitiesLink:
+    def test_root_index_links_entity_profiles_only_when_the_target_exists(
+        self, sandbox: Path
+    ) -> None:
+        _write_journal(sandbox / "Journals", "2026-03-14", "test entry")
+
+        first = generate_root_index()
+
+        assert first["success"] is True
+        output = (sandbox / "INDEX.md").read_text(encoding="utf-8")
+        assert "(Entities/index.md)" not in output
+        assert "## Entities" not in output
+
+        entities = sandbox / "Entities"
+        entities.mkdir()
+        (entities / "index.md").write_text("# Entity Profiles\n", encoding="utf-8")
+
+        second = generate_root_index()
+
+        assert second["success"] is True
+        output = (sandbox / "INDEX.md").read_text(encoding="utf-8")
+        assert "- [Entity Profiles](Entities/index.md)" in output

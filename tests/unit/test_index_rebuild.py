@@ -17,8 +17,15 @@ def _patch_index_roots(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     import tools.generate_index as generate_index_module
 
     monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(tmp_path))
-    monkeypatch.setattr(generate_index_module, "get_journals_dir", lambda _j=tmp_path / "Journals": _j, raising=False)
-    monkeypatch.setattr(generate_index_module, "get_user_data_dir", lambda _t=tmp_path: _t, raising=False)
+    monkeypatch.setattr(
+        generate_index_module,
+        "get_journals_dir",
+        lambda _j=tmp_path / "Journals": _j,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        generate_index_module, "get_user_data_dir", lambda _t=tmp_path: _t, raising=False
+    )
 
 
 def test_rebuild_fixes_stale_counter_in_existing_monthly_index(
@@ -102,5 +109,7 @@ def test_rebuild_returns_report_with_correct_counts(
         "monthly_indexes_rebuilt": 3,
         "yearly_indexes_rebuilt": 2,
         "root_index_rebuilt": True,
+        "by_topic_pages_changed": 0,
+        "by_topic_links_dropped": 0,
         "errors": [],
     }

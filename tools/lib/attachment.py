@@ -8,8 +8,38 @@ Life Index - Attachment Utilities
 """
 
 import mimetypes
+import re
 from pathlib import Path
 from typing import Any, Literal
+
+# A reference carrying a URL scheme (http:, https:, data:, ...) addresses
+# something outside the archive by definition; it is not a file reference.
+_URL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*:")
+
+
+def attachment_reference_paths(raw_path: str, *, entry_dir: Path, data_dir: Path) -> list[Path]:
+    """Candidate on-disk paths for one attachment reference, in order.
+
+    A body image link and a stored frontmatter ``rel_path`` are both written
+    relative to the entry file (``write`` stores
+    ``../../../attachments/YYYY/MM/name``), so the entry file's directory is
+    the first interpretation. The two older interpretations stay as
+    fallbacks: the data-root-relative ``attachments/...`` form, and the
+    attachments-root-relative form. The reference counts as present when any
+    candidate exists.
+
+    A reference carrying a URL scheme (``http:``, ``https:``, ``data:``, ...)
+    is not an attachment reference and has no candidate paths.
+    """
+    normalized = raw_path.strip().replace("\\", "/")
+    if not normalized or _URL_SCHEME_RE.match(normalized):
+        return []
+    candidates = [Path(entry_dir) / normalized]
+    if normalized.startswith("attachments/"):
+        candidates.append(Path(data_dir) / normalized)
+    else:
+        candidates.append(Path(data_dir) / "attachments" / normalized)
+    return candidates
 
 
 def normalize_attachment_entries(

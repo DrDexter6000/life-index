@@ -254,9 +254,7 @@ class TestYearlyIndex:
         assert "> *(由年度报告填写——`generate_index` 不生成此段)*" in content
         assert "*Total: 2 entries*" in content
 
-    def test_generate_yearly_index_uses_monthly_index_and_fallback_scan(
-        self, tmp_path: Path
-    ) -> None:
+    def test_generate_yearly_index_ignores_a_stale_month_summary(self, tmp_path: Path) -> None:
         year_dir = tmp_path / "Journals" / "2026"
         jan_dir = year_dir / "01"
         feb_dir = year_dir / "02"
@@ -284,6 +282,16 @@ class TestYearlyIndex:
             encoding="utf-8",
         )
         _write_journal(
+            jan_dir / "life-index_2026-01-05_001.md",
+            title="一月记录",
+            date="2026-01-05T09:00:00",
+            topic='["work"]',
+            mood='["专注"]',
+            location='"Shenzhen"',
+            people="[]",
+            tags='["重构"]',
+        )
+        _write_journal(
             feb_dir / "life-index_2026-02-15_001.md",
             title="二月记录",
             date="2026-02-15T09:00:00",
@@ -301,13 +309,57 @@ class TestYearlyIndex:
         output = output_path.read_text(encoding="utf-8")
         assert result["success"] is True
         assert result["output_path"] == str(output_path)
-        assert result["journal_count"] == 4
-        assert (
-            "| [01](01/index_2026-01.md) | 3 | 专注, 幸福 | Shenzhen, Chongqing | 重构, 假期 |"
-            in output
-        )
+        # The month index claims 3 entries but only one entry file exists, so
+        # the year index recounts the month from its files instead.
+        assert result["journal_count"] == 2
+        assert "| [01](01/index_2026-01.md) | 1 | 专注 | Shenzhen | 重构 |" in output
         assert "| [02](02/index_2026-02.md) | 1 | 疲惫 | Lagos | 迁移 |" in output
-        assert "Karpathy" in output
+        assert "Chongqing" not in output
+        assert "假期" not in output
+
+    def test_generate_yearly_index_trusts_a_month_summary_that_matches_the_month(
+        self, tmp_path: Path
+    ) -> None:
+        year_dir = tmp_path / "Journals" / "2026"
+        jan_dir = year_dir / "01"
+        jan_dir.mkdir(parents=True)
+
+        (jan_dir / "index_2026-01.md").write_text(
+            "\n".join(
+                [
+                    "---",
+                    "year: 2026",
+                    "month: 1",
+                    "entries: 1",
+                    "moods: [专注]",
+                    "locations: [Chongqing]",
+                    "notable_tags: [假期]",
+                    'date_range: "2026-01-01 — 2026-01-31"',
+                    "---",
+                    "",
+                    "# 2026-01 月度索引",
+                ]
+            ),
+            encoding="utf-8",
+        )
+        _write_journal(
+            jan_dir / "life-index_2026-01-05_001.md",
+            title="一月记录",
+            date="2026-01-05T09:00:00",
+            topic='["work"]',
+            mood='["专注"]',
+            location='"Shenzhen"',
+            people="[]",
+            tags='["重构"]',
+        )
+
+        with patch("tools.generate_index.get_journals_dir", return_value=tmp_path / "Journals"):
+            result = generate_yearly_index(2026)
+
+        output = (year_dir / "index_2026.md").read_text(encoding="utf-8")
+        assert result["success"] is True
+        assert result["journal_count"] == 1
+        assert "| [01](01/index_2026-01.md) | 1 | 专注 | Chongqing | 假期 |" in output
 
 
 class TestRootIndex:

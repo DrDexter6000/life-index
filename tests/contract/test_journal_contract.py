@@ -717,3 +717,47 @@ def test_id_whitespace_rule_is_the_same_in_get_and_batch_get(tmp_path: Path) -> 
     assert batched.returncode == 0, f"stdout: {batched.stdout}\nstderr: {batched.stderr}"
     batch_payload = _payload(batched)
     assert batch_payload["data"]["items"][0]["id"] == _HEX_A
+
+
+# ---------------------------------------------------------------------------
+# Non-UTF-8 journal files: list skips and reports, get returns a normal error
+# ---------------------------------------------------------------------------
+
+_STRAY_REL = "Journals/2026/05/life-index_2026-05-30_001.md"
+
+
+def test_list_recent_skips_a_non_utf8_file_and_reports_it(tmp_path: Path) -> None:
+    data_dir = tmp_path / "Life-Index"
+    journal = _seed_journal(
+        data_dir,
+        date="2026-05-28",
+        title="Readable",
+        body="readable body",
+    )
+    stray = data_dir / _STRAY_REL
+    stray.write_bytes(b"\xff\xfe\xfd not utf-8")
+
+    result = _run_journal(data_dir, "list", "--recent")
+
+    assert result.returncode == 0, f"stdout: {result.stdout}\nstderr: {result.stderr}"
+    data = _payload(result)["data"]
+    assert [item["rel_path"] for item in data["items"]] == [_rel(journal, data_dir)]
+    assert data["total_matches"] == 1
+    assert data["unreadable_paths"] == [_STRAY_REL]
+    assert data["unreadable_count"] == 1
+
+
+def test_get_path_on_a_non_utf8_file_returns_a_json_error(tmp_path: Path) -> None:
+    data_dir = tmp_path / "Life-Index"
+    stray = data_dir / _STRAY_REL
+    stray.parent.mkdir(parents=True)
+    stray.write_bytes(b"\xff\xfe\xfd not utf-8")
+
+    result = _run_journal(data_dir, "get", "--path", _STRAY_REL)
+
+    assert result.returncode != 0
+    assert "Traceback" not in result.stderr
+    payload = _payload(result)
+    assert payload["success"] is False
+    assert payload["data"] is None
+    assert payload["error"]["code"] == "JOURNAL_READ_FAILED"

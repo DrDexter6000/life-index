@@ -9,12 +9,13 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List
 
-from ..lib.paths import get_attachments_dir, get_by_topic_dir, get_journals_dir, get_user_data_dir
+from ..lib.attachment import attachment_reference_paths, normalize_attachment_entries
 from ..lib.entry_id import classify_stored_entry_id
 from ..lib.fragment_notes import split_fragment_notes
 from ..lib.frontmatter import get_required_fields, parse_frontmatter, parse_journal_file
 from ..lib.journal_files import JournalFileKind, classify_journal_path, iter_journal_files
 from ..lib.path_contract import build_journal_path_fields
+from ..lib.paths import get_by_topic_dir, get_journals_dir, get_user_data_dir
 
 
 @dataclass
@@ -27,11 +28,30 @@ class CheckResult:
     issues: List[str] = field(default_factory=list)
 
 
+# A Markdown image link, plus a body reference that is not an image link: a
+# bare ``attachments/...`` path and the entry-relative ``(../)*attachments/...``
+# form the archive stores. The negative lookbehind keeps a URL (or a longer
+# relative path) from being read as a reference.
 ATTACHMENT_REF_PATTERN = re.compile(
-    r"!\[[^\]]*\]\((?P<path>[^)]+)\)|(?P<plain>attachments/[\w\-./]+)",
+    r"!\[[^\]]*\]\((?P<path>[^)]+)\)" r"|(?<![/:])(?P<plain>(?:\.\./)*attachments/[\w\-./]+)",
     re.IGNORECASE,
 )
 TOPIC_LINK_PATTERN = re.compile(r"\((?P<path>Journals/[^)]+\.md)\)")
+
+# One repair sentence per failing check. A check without an entry is reported
+# as needing a human look; no command repairs bad frontmatter or a missing
+# attachment file.
+_CHECK_SUGGESTIONS = {
+    "fts_consistency": "Run 'life-index index --rebuild' to rebuild the search index.",
+    "topic_consistency": (
+        "Run 'life-index generate-index --rebuild' to rebuild the generated indexes."
+    ),
+    "entry_ids": (
+        "Run 'life-index migrate' to assign missing entry ids; malformed or duplicate "
+        "entry ids need a look by the user or host agent."
+    ),
+}
+_LOOK_SUGGESTION = "The {name} issues need a look by the user or host agent."
 
 
 def _collect_journal_files() -> List[Path]:
@@ -172,11 +192,21 @@ def _load_fts_paths() -> set[str]:
         conn.close()
 
 
-def _resolve_attachment_path(raw_path: str) -> Path:
-    normalized = raw_path.strip().replace("\\", "/")
-    if normalized.startswith("attachments/"):
-        return get_user_data_dir() / normalized
-    return get_attachments_dir() / normalized
+def _attachment_candidates(raw_path: str, entry_file: Path) -> List[Path]:
+    return attachment_reference_paths(
+        raw_path, entry_dir=entry_file.parent, data_dir=get_user_data_dir()
+    )
+
+
+def _record_attachment_ref(check: CheckResult, raw_path: str, entry_file: Path) -> None:
+    """Count one attachment reference and report it when no interpretation exists."""
+    candidates = _attachment_candidates(raw_path, entry_file)
+    if not candidates:
+        return
+    check.count += 1
+    if not any(candidate.exists() for candidate in candidates):
+        check.status = "warning"
+        check.issues.append(f"{entry_file.name}: missing attachment {candidates[0].name}")
 
 
 def _collect_topic_links() -> list[str]:
@@ -284,7 +314,7 @@ def run_verify() -> Dict[str, Any]:
 
     result["checks"].append(asdict(fts_check))
 
-    # Check 3: Attachment references in body
+    # Check 3: Attachment references in the body and in frontmatter attachments
     attachment_check = CheckResult(name="attachment_refs", status="ok", count=0)
 
     for journal_file in journal_files:
@@ -293,15 +323,14 @@ def run_verify() -> Dict[str, Any]:
             body = str(metadata.get("_body", ""))
             for match in ATTACHMENT_REF_PATTERN.finditer(body):
                 raw_path = match.group("path") or match.group("plain") or ""
-                if not raw_path:
-                    continue
-                attachment_check.count += 1
-                resolved = _resolve_attachment_path(raw_path)
-                if not resolved.exists():
-                    attachment_check.status = "warning"
-                    attachment_check.issues.append(
-                        f"{journal_file.name}: missing attachment {resolved.name}"
-                    )
+                if raw_path:
+                    _record_attachment_ref(attachment_check, raw_path, journal_file)
+            for attachment in normalize_attachment_entries(
+                metadata.get("attachments"), mode="stored_metadata"
+            ):
+                raw_path = str(attachment.get("path") or "")
+                if raw_path:
+                    _record_attachment_ref(attachment_check, raw_path, journal_file)
         except Exception:
             pass
 
@@ -328,8 +357,12 @@ def run_verify() -> Dict[str, Any]:
     # Set success
     result["success"] = total_issues == 0
 
-    # Suggestion
-    if total_issues > 0:
-        result["suggestion"] = "Run 'life-index index --rebuild' to fix index inconsistencies."
+    # Suggestion: one sentence per failing check naming what repairs it.
+    failing_checks = [check for check in result["checks"] if check.get("status") != "ok"]
+    if failing_checks:
+        result["suggestion"] = " ".join(
+            _CHECK_SUGGESTIONS.get(check["name"], _LOOK_SUGGESTION.format(name=check["name"]))
+            for check in failing_checks
+        )
 
     return result

@@ -1601,7 +1601,9 @@ python -m tools journal list --recent
     "limit": 20,
     "offset": 0,
     "has_more": false,
-    "sort": "date_desc"
+    "sort": "date_desc",
+    "unreadable_paths": [],
+    "unreadable_count": 0
   },
   "error": null
 }
@@ -1609,7 +1611,10 @@ python -m tools journal list --recent
 
 列表项不返回 `content`，用于目录、最近日志列表和后续 `journal get` 导航。
 `total_matches` 是分页前匹配总数，`total_found` 是本次返回条数。每项的 `id`
-取自该文件自己读到的 frontmatter（无合法 id 时为 `null`）。
+取自该文件自己读到的 frontmatter（无合法 id 时为 `null`）。`unreadable_paths`
+与 `unreadable_count` 是 additive 字段：不是合法 UTF-8 的文件无法读取，它被
+跳过并以相对 `LIFE_INDEX_DATA_DIR` 的路径列在 `unreadable_paths` 中，也不计入
+`total_matches`。
 
 `title` 是文件所写的标题，无标题 fragment 为空字符串（不是占位符）；展示时
 用 `display_label`（规则见 `docs/ARCHITECTURE.md` 的*条目标签规则*一节），`kind` 是文件名
@@ -1646,7 +1651,7 @@ python -m tools journal list --recent
 | `JOURNAL_LOOKUP_INCOMPLETE` | 无文件携带该 id 且扫描不完整；`details.unread_paths` 给出未能读取的路径数 |
 | `JOURNAL_ARGUMENT_INVALID` | 参数无效：负数 `--limit` / `--offset`、既不是合法 id 也不以 `Journals/` 开头的 `--id` 值等 |
 | `JOURNAL_BATCH_TOO_LARGE` | `batch-get` 请求超过单次批量读取上限 |
-| `JOURNAL_READ_FAILED` | 读取 journal 时发生 OS 错误 |
+| `JOURNAL_READ_FAILED` | 读取 journal 时发生 OS 错误，或文件不是合法 UTF-8 |
 
 ### schema_version Policy
 
@@ -4846,6 +4851,17 @@ All evidence paths are relative to `LIFE_INDEX_DATA_DIR`. Public output must not
 include absolute local paths or raw secret values. Detector failures are reported
 per domain as `status: "error"` and do not truncate unrelated detector output.
 
+Detector rules relevant to tool-written data: the `frontmatter` detector reports
+one `invalid_yaml` finding for a file whose frontmatter cannot be parsed
+(including an impossible date such as `date: 2026-02-30`) and keeps auditing the
+remaining files; the `links` detector accepts a Markdown link target that exists
+under the page's directory or under the data root; the `attachments` detector
+resolves body image links and frontmatter `attachments` entries through the
+same candidate rule `verify` uses (a reference is present when any candidate
+exists), so a data-root-relative body image and an entry-file-relative
+frontmatter attachment both count as references and a frontmatter-only
+attachment is not an orphan candidate.
+
 ### Data Doctor Plan Envelope
 
 Schema: `m33.maintenance_plan.v0`
@@ -5492,6 +5508,8 @@ python -m tools.query_weather --location "<location>" [options]
 | `monthly_indexes_rebuilt` | int | conditional | Rebuild mode: count of monthly indexes rebuilt |
 | `yearly_indexes_rebuilt` | int | conditional | Rebuild mode: count of yearly indexes rebuilt |
 | `root_index_rebuilt` | bool | conditional | Rebuild mode: whether root was rebuilt |
+| `by_topic_pages_changed` | int | conditional | Rebuild mode: count of `by-topic/*.md` pages rewritten |
+| `by_topic_links_dropped` | int | conditional | Rebuild mode: count of stale journal link lines dropped |
 | `errors` | array | conditional | Rebuild mode: failed result objects |
 | `profile_count` | int | conditional | Entity profile materialization: number of profile docs generated |
 | `profile_paths` | array<string> | conditional | Entity profile materialization: generated profile doc paths relative to data root |
@@ -5503,6 +5521,24 @@ python -m tools.query_weather --location "<location>" [options]
 - `success: true` on an element means that specific index generation succeeded.
 - Error objects from internal functions (`create_error_response`) are appended to the results array, not emitted as a separate top-level error envelope.
 - `journal_count`: number of journals covered by the generated index.
+- A yearly index only reuses a month summary whose `entries` equals the
+  month's live entry-file count; otherwise the month is recounted from its
+  files. `generate-index --rebuild` refreshes month → year → root in that
+  order, so the root count follows the same rule and a hand-added or
+  hand-removed entry never leaves a stale count in the generated indexes.
+- `generate-index --rebuild` drops a `by-topic/*.md` row only when the row has
+  the writer shape (`- [YYYY-MM-DD] [title](Journals/....md)`, optionally
+  followed by `— summary`) and that row's own link target no longer exists
+  under the data directory; every other line is kept byte-for-byte, a page is
+  rewritten only when such a row was dropped, and a page is never deleted.
+  A page that resolves outside the derived area (inside `Journals/`, outside
+  the data directory, or a symbolic link), cannot be decoded, or cannot be
+  rewritten is left exactly as it is, reported in `errors` by its
+  data-root-relative path, and does not stop the remaining pages.
+  `by_topic_pages_changed` / `by_topic_links_dropped` report how many pages
+  and rows this step changed.
+- The root `INDEX.md` carries the `Entities/index.md` link only while that
+  generated profile index exists.
 - `generate-index --all-months` and `generate-index --rebuild` append an additive
   `type: "index-b"` element that refreshes `.life-index/index-b/` navigation docs
   and manifest. Legacy generated indexes remain compatibility artifacts; Index B
@@ -5539,7 +5575,7 @@ life-index generate-index [options]
 | month | string | ❌ | - | 生成月度索引 (YYYY-MM)，输出 `index_YYYY-MM.md` |
 | year | int | ❌ | - | 生成年度索引 (YYYY)，输出 `index_YYYY.md` |
 | all-months | flag | ❌ | false | 批量生成所有有日志月份的月度索引，并同步刷新 Index B；与 `year` 一起使用时仅生成该年月份 |
-| rebuild | flag | ❌ | false | 全量重建 legacy 三层索引树（月→年→根），并同步刷新 Index B |
+| rebuild | flag | ❌ | false | 全量重建 legacy 三层索引树（月→年→根）并清理 stale `by-topic` 链接行，同时刷新 Index B |
 | entities | flag | ❌ | false | 物化 confirmed 实体档案，输出 `Entities/index.md` 与 `Entities/<entity_id>.md`，并在根 `INDEX.md` 加入口 |
 | id | string | ❌ | - | 与 `entities` 一起使用时，仅物化指定实体 ID 的档案 |
 | dry-run | flag | ❌ | false | 预览模式 |
@@ -5568,6 +5604,8 @@ life-index generate-index [options]
   "monthly_indexes_rebuilt": 12,
   "yearly_indexes_rebuilt": 1,
   "root_index_rebuilt": true,
+  "by_topic_pages_changed": 1,
+  "by_topic_links_dropped": 2,
   "errors": []
 }
 ```
@@ -6085,7 +6123,7 @@ python -m tools verify [--json]
 | `frontmatter_valid` | 每篇日志的 YAML frontmatter 是否可正常解析；frontmatter 里声明的 `kind` 不是已知值、或与文件名种类不一致时，记一条 warning（文件名决定种类，声明值不改变任何读取行为） |
 | `required_fields` | 按文件种类的必填字段（fragment 只有 `date`；规则见 `docs/ARCHITECTURE.md` 的*每种类的必需字段*一节）是否完整 |
 | `fts_consistency` | FTS 索引条目与实际日志文件的一致性（缺失 / 孤儿） |
-| `attachment_refs` | 正文中引用的附件文件是否存在 |
+| `attachment_refs` | 正文附件引用与 frontmatter `attachments` 条目引用的附件文件是否存在：正文引用包括图片链接，以及不在图片链接里的 `(../)*attachments/...` / `attachments/...` 写法；链接相对条目文件所在目录解析，以 `attachments/` 开头和相对 attachments 根的两种旧写法保留为回退；带 URL scheme 的链接不是附件引用，不计入。同一文件被正文与 frontmatter 同时引用时计两次（不去重） |
 | `topic_consistency` | `by-topic/` 索引中链接的日志路径是否有效 |
 | `entry_ids` | 条目身份（只看 live entry 文件；规则见 `docs/ARCHITECTURE.md` 的 *Entry identity* 一节）：没有 id 的条目不是完整性缺陷（档案只是还没迁移）：记在该检查的 `without_id`（数量）与 `note`（修复命令为 `migrate`）里，不计入 issue，不使 `verify` 失败；畸形 id 逐文件记 issue；跨文件重复的 id 每个记一条 issue、点名每个携带它的文件。本检查只报告，绝不修改 |
 
@@ -6095,7 +6133,12 @@ python -m tools verify [--json]
 
 - **只读**：不创建、修改或删除任何文件。
 - `success` 为 `true` 当且仅当 `issues_count == 0`。
-- 存在问题时，`suggestion` 包含修复建议（如 `life-index index --rebuild`）。
+- 存在问题时，`suggestion` 按每个失败检查给出修复方式：`fts_consistency`
+  → `life-index index --rebuild`；`topic_consistency` →
+  `life-index generate-index --rebuild`；`entry_ids` →
+  `life-index migrate`（畸形/重复 id 需要人工查看）；frontmatter、必填字段与
+  附件问题没有可自动修复的命令，说明需要用户或 host agent 查看。各句用空格
+  连接成一个字符串。
 - `date` 形状检查（警告级）：仅形状检查，不做日历校验；接受的形状见
   `docs/ARCHITECTURE.md` 的*每种类的必需字段*一节。
 

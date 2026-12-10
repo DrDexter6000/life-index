@@ -224,6 +224,8 @@ class TestSourceScan:
         "search_journals/l1_index.py": {'"*.md"'},
         # by-topic/ index freshness verification: sibling directory.
         "verify/core.py": {'"*.md"'},
+        # by-topic/ stale-link pruning on rebuild: sibling directory.
+        "generate_index/__init__.py": {'"*.md"'},
         # Entities/ derived entity profiles: sibling directory.
         "generate_index/entity_profiles.py": {'"*.md"'},
         # Whole-data-dir file audits (encoding / links / portability / privacy):

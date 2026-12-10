@@ -309,7 +309,7 @@ def run_journal_get(*, path: str | None = None, id: str | None = None) -> dict[s
         return _json_success(_entry_from_id_lookup(lookup, selector))
     except JournalContractError as exc:
         return _json_error(exc.code, exc.message, exc.details)
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         return _json_error("JOURNAL_READ_FAILED", str(exc))
 
 
@@ -480,7 +480,20 @@ def _handle_list(args: argparse.Namespace) -> dict[str, Any]:
             "Journal list limit and offset must be non-negative.",
         )
 
-    all_items = [_journal_summary(path) for path in _journal_paths_recent()]
+    all_items: list[dict[str, Any]] = []
+    unreadable_paths: list[str] = []
+    for path in _journal_paths_recent():
+        try:
+            all_items.append(_journal_summary(path))
+        except UnicodeDecodeError:
+            # A file that is not valid UTF-8 cannot be served; it is skipped
+            # and named instead of failing the whole listing.
+            path_fields = build_journal_path_fields(
+                path,
+                journals_dir=get_journals_dir(),
+                user_data_dir=get_user_data_dir(),
+            )
+            unreadable_paths.append(path_fields["rel_path"])
     total_matches = len(all_items)
     window = all_items[args.offset :]
     if args.limit > 0:
@@ -496,6 +509,8 @@ def _handle_list(args: argparse.Namespace) -> dict[str, Any]:
             "offset": args.offset,
             "has_more": has_more,
             "sort": "date_desc",
+            "unreadable_paths": unreadable_paths,
+            "unreadable_count": len(unreadable_paths),
         }
     )
 
@@ -564,7 +579,7 @@ def main(argv: list[str] | None = None) -> None:
         _log_journal_call(args, payload, (time.perf_counter() - started) * 1000.0)
         _print_json(payload)
         sys.exit(1)
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         payload = _json_error("JOURNAL_READ_FAILED", str(exc))
         _log_journal_call(args, payload, (time.perf_counter() - started) * 1000.0)
         _print_json(payload)

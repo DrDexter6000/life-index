@@ -16,6 +16,7 @@ from typing import Any, Callable
 
 import yaml
 
+from tools.lib.attachment import attachment_reference_paths, normalize_attachment_entries
 from tools.lib.fragment_notes import boundary_of, find_notes_region
 from tools.lib.journal_files import classify_journal_path, has_journal_files, iter_journal_files
 from tools.lib.schema import get_required_fields
@@ -214,7 +215,10 @@ def _detect_frontmatter(data_dir: Path) -> list[Issue]:
         rel = _rel_path(data_dir, path)
         try:
             metadata = _parse_frontmatter(text)
-        except yaml.YAMLError:
+        except (yaml.YAMLError, ValueError):
+            # PyYAML raises a plain ValueError (not a YAMLError) for an
+            # impossible timestamp such as ``date: 2026-02-30``: that file is
+            # one finding, and the domain keeps auditing the other files.
             issues.append(
                 _issue(
                     domain="frontmatter",
@@ -329,6 +333,28 @@ def _clean_link_target(target: str) -> str:
     return target.split("#", 1)[0].split("?", 1)[0].strip()
 
 
+def _link_target_exists(path: Path, raw_target: str, data_dir: Path) -> bool | None:
+    """Whether a Markdown link target exists under the page dir or the data root.
+
+    Entry bodies write links relative to the entry file; generated
+    ``by-topic/*.md`` pages write them relative to the data root. Both bases
+    are accepted. ``None`` means no candidate stays inside the data directory,
+    so there is no resolved target to judge and the link is not a finding.
+    """
+    root = data_dir.resolve()
+    checked = False
+    for base in (path.parent, data_dir):
+        target_path = (base / raw_target).resolve()
+        try:
+            target_path.relative_to(root)
+        except ValueError:
+            continue
+        checked = True
+        if target_path.exists():
+            return True
+    return False if checked else None
+
+
 def _detect_links(data_dir: Path) -> list[Issue]:
     issues: list[Issue] = []
     for path in _iter_markdown(data_dir):
@@ -345,12 +371,7 @@ def _detect_links(data_dir: Path) -> list[Issue]:
                 or raw_target.startswith("../../../attachments/")
             ):
                 continue
-            target_path = (path.parent / raw_target).resolve()
-            try:
-                target_path.relative_to(data_dir.resolve())
-            except ValueError:
-                continue
-            if not target_path.exists():
+            if _link_target_exists(path, raw_target, data_dir) is False:
                 issues.append(
                     _issue(
                         domain="links",
@@ -366,23 +387,65 @@ def _detect_links(data_dir: Path) -> list[Issue]:
     return issues
 
 
+def _add_attachment_refs(refs: set[str], raw_path: str, *, entry_dir: Path, data_dir: Path) -> None:
+    """Register the data-relative file(s) one attachment reference resolves to.
+
+    Resolution is the one shared rule
+    (:func:`tools.lib.attachment.attachment_reference_paths`): a reference is
+    present when any of its candidate paths exists, and only the existing
+    candidates count as references then (so a reference beside the entry file
+    and a data-root-relative one both mark the real file referenced). When no
+    candidate exists, every candidate inside the data directory is kept so the
+    missing-attachment check can still name the reference.
+    """
+    root = data_dir.resolve()
+    candidates: list[tuple[Path, str]] = []
+    for candidate in attachment_reference_paths(raw_path, entry_dir=entry_dir, data_dir=data_dir):
+        resolved = candidate.resolve()
+        try:
+            candidates.append((resolved, resolved.relative_to(root).as_posix()))
+        except ValueError:
+            continue
+    if not candidates:
+        return
+    present = [(resolved, rel) for resolved, rel in candidates if resolved.exists()]
+    for _resolved, rel in present or candidates:
+        refs.add(rel)
+
+
+def _collect_frontmatter_attachment_refs(
+    path: Path, text: str, data_dir: Path, refs: set[str]
+) -> None:
+    """Add every frontmatter ``attachments`` entry to the data-relative refs.
+
+    The stored ``rel_path`` is written relative to the entry file (``write``
+    stores ``../../../attachments/...``); it is resolved with the same shared
+    rule as every body image link.
+    """
+    from tools.lib.frontmatter import parse_frontmatter
+
+    metadata, _body = parse_frontmatter(text)
+    entries = normalize_attachment_entries(metadata.get("attachments"), mode="stored_metadata")
+    for entry in entries:
+        _add_attachment_refs(
+            refs, str(entry.get("path") or ""), entry_dir=path.parent, data_dir=data_dir
+        )
+
+
 def _attachment_refs(data_dir: Path) -> set[str]:
     refs: set[str] = set()
     for path in _iter_markdown(data_dir):
         text = _read_utf8(path)
         if text is None:
             continue
+        _collect_frontmatter_attachment_refs(path, text, data_dir, refs)
         text = _text_without_notes(text)
         for match in _MARKDOWN_LINK_RE.finditer(text):
             full = match.group(0)
             target = _clean_link_target(match.group(1))
             if not full.startswith("!") or _is_external_link(target):
                 continue
-            resolved = (path.parent / target).resolve()
-            try:
-                refs.add(resolved.relative_to(data_dir.resolve()).as_posix())
-            except ValueError:
-                continue
+            _add_attachment_refs(refs, target, entry_dir=path.parent, data_dir=data_dir)
     return refs
 
 

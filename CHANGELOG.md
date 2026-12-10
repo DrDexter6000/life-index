@@ -164,6 +164,23 @@ Versioning follows [`docs/VERSIONING.md`](docs/VERSIONING.md). Earlier explorato
 - `write` journals contain no `\r` on any platform: the file is written as
   UTF-8 LF bytes, and CRLF or lone CR in the supplied content is normalized to
   LF. Existing files are left alone.
+- Health checks and generated indexes stop reporting and writing wrong things.
+  `verify` resolves a body attachment reference relative to the entry file (the
+  `../../../attachments/...` form `write` stores is no longer reported
+  missing), checks frontmatter `attachments` entries too, does not count links
+  with a URL scheme, and its `suggestion` names what repairs each failing
+  check (`index --rebuild`, `generate-index --rebuild`, `migrate`) or says the
+  issue needs a look by the user or host agent. `generate-index` no longer
+  trusts a month summary whose entry count disagrees with the month's files,
+  `--rebuild` drops stale `by-topic` writer rows, refuses to touch pages that
+  resolve outside the derived area, and reports how many pages and rows changed
+  and which pages it skipped, the root `INDEX.md` links `Entities/index.md`
+  only while it exists, and `journal list --recent` skips a file that is not
+  valid UTF-8 (reported in `unreadable_paths` / `unreadable_count`) while
+  `journal get --path` returns the normal `JOURNAL_READ_FAILED` envelope
+  instead of a traceback. `health --data-audit` resolves attachment references
+  the same way `verify` does, resolves `by-topic` links from the data root, and
+  keeps the frontmatter domain alive when one entry has an impossible date.
 
 ### Included in this release
 

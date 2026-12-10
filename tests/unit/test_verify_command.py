@@ -80,7 +80,6 @@ def verify_paths(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, P
     monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(tmp_path))
     monkeypatch.setattr("tools.verify.core.get_journals_dir", lambda: journals_dir)
     monkeypatch.setattr("tools.verify.core.get_by_topic_dir", lambda: by_topic_dir)
-    monkeypatch.setattr("tools.verify.core.get_attachments_dir", lambda: attachments_dir)
     monkeypatch.setattr("tools.verify.core.get_user_data_dir", lambda: tmp_path, raising=False)
     return {
         "base_dir": tmp_path,
@@ -316,11 +315,9 @@ class TestVerifyCommand:
         base_dir = tmp_path / ".revisions" / "synthetic-data"
         journals_dir = base_dir / "Journals"
         by_topic_dir = base_dir / "by-topic"
-        attachments_dir = base_dir / "attachments"
         monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(base_dir))
         monkeypatch.setattr("tools.verify.core.get_journals_dir", lambda: journals_dir)
         monkeypatch.setattr("tools.verify.core.get_by_topic_dir", lambda: by_topic_dir)
-        monkeypatch.setattr("tools.verify.core.get_attachments_dir", lambda: attachments_dir)
         monkeypatch.setattr("tools.verify.core.get_user_data_dir", lambda: base_dir)
         journal = _write_journal(
             journals_dir,
@@ -415,6 +412,315 @@ class TestVerifyCommand:
         assert frontmatter_check["status"] == "warning"
         assert any(
             "unknown frontmatter kind 'notebook'" in issue for issue in frontmatter_check["issues"]
+        )
+
+
+class TestAttachmentRefs:
+    """Attachment references from the body and from frontmatter attachments."""
+
+    def test_body_link_relative_to_the_entry_file_resolves(
+        self, verify_paths: dict[str, Path]
+    ) -> None:
+        attachment = verify_paths["attachments_dir"] / "2026" / "09" / "x.png"
+        attachment.parent.mkdir(parents=True)
+        attachment.write_bytes(b"png")
+        _write_journal(
+            verify_paths["journals_dir"],
+            year="2026",
+            month="09",
+            filename="life-index_2026-09-01_001.md",
+            frontmatter='title: "A"\ndate: 2026-09-01',
+            body="![x](../../../attachments/2026/09/x.png)",
+        )
+
+        result = run_verify()
+        attachment_check = _check(result, "attachment_refs")
+
+        assert attachment_check["count"] == 1
+        assert attachment_check["issues"] == []
+
+    def test_data_root_relative_body_link_still_resolves(
+        self, verify_paths: dict[str, Path]
+    ) -> None:
+        attachment = verify_paths["attachments_dir"] / "2026" / "09" / "x.png"
+        attachment.parent.mkdir(parents=True)
+        attachment.write_bytes(b"png")
+        _write_journal(
+            verify_paths["journals_dir"],
+            year="2026",
+            month="09",
+            filename="life-index_2026-09-01_001.md",
+            frontmatter='title: "A"\ndate: 2026-09-01',
+            body="![](attachments/2026/09/x.png)",
+        )
+
+        result = run_verify()
+        attachment_check = _check(result, "attachment_refs")
+
+        assert attachment_check["count"] == 1
+        assert attachment_check["issues"] == []
+
+    def test_url_image_link_is_not_an_attachment_reference(
+        self, verify_paths: dict[str, Path]
+    ) -> None:
+        _write_journal(
+            verify_paths["journals_dir"],
+            year="2026",
+            month="09",
+            filename="life-index_2026-09-01_001.md",
+            frontmatter='title: "A"\ndate: 2026-09-01',
+            body=("![web](https://example.com/a.png)\n\n" "![inline](data:image/png;base64,AAAA)"),
+        )
+
+        result = run_verify()
+        attachment_check = _check(result, "attachment_refs")
+
+        assert attachment_check["count"] == 0
+        assert attachment_check["issues"] == []
+
+    def test_url_mention_in_body_text_is_not_an_attachment_reference(
+        self, verify_paths: dict[str, Path]
+    ) -> None:
+        _write_journal(
+            verify_paths["journals_dir"],
+            year="2026",
+            month="09",
+            filename="life-index_2026-09-01_001.md",
+            frontmatter='title: "A"\ndate: 2026-09-01',
+            body="See https://example.com/attachments/2026/09/x.png for context.",
+        )
+
+        result = run_verify()
+        attachment_check = _check(result, "attachment_refs")
+
+        assert attachment_check["count"] == 0
+        assert attachment_check["issues"] == []
+
+    def test_non_image_link_relative_to_the_entry_file_is_counted(
+        self, verify_paths: dict[str, Path]
+    ) -> None:
+        attachment = verify_paths["attachments_dir"] / "2026" / "09" / "report.pdf"
+        attachment.parent.mkdir(parents=True)
+        attachment.write_bytes(b"pdf")
+        _write_journal(
+            verify_paths["journals_dir"],
+            year="2026",
+            month="09",
+            filename="life-index_2026-09-01_001.md",
+            frontmatter='title: "A"\ndate: 2026-09-01',
+            body="[report](../../../attachments/2026/09/report.pdf)",
+        )
+
+        result = run_verify()
+        attachment_check = _check(result, "attachment_refs")
+
+        assert attachment_check["count"] == 1
+        assert attachment_check["issues"] == []
+
+    def test_missing_non_image_link_relative_to_the_entry_file_is_reported(
+        self, verify_paths: dict[str, Path]
+    ) -> None:
+        _write_journal(
+            verify_paths["journals_dir"],
+            year="2026",
+            month="09",
+            filename="life-index_2026-09-01_001.md",
+            frontmatter='title: "A"\ndate: 2026-09-01',
+            body="[report](../../../attachments/2026/09/report.pdf)",
+        )
+
+        result = run_verify()
+        attachment_check = _check(result, "attachment_refs")
+
+        assert attachment_check["count"] == 1
+        assert attachment_check["issues"] == [
+            "life-index_2026-09-01_001.md: missing attachment report.pdf"
+        ]
+
+    def test_bare_entry_relative_attachment_path_in_body_is_counted(
+        self, verify_paths: dict[str, Path]
+    ) -> None:
+        attachment = verify_paths["attachments_dir"] / "2026" / "09" / "report.pdf"
+        attachment.parent.mkdir(parents=True)
+        attachment.write_bytes(b"pdf")
+        _write_journal(
+            verify_paths["journals_dir"],
+            year="2026",
+            month="09",
+            filename="life-index_2026-09-01_001.md",
+            frontmatter='title: "A"\ndate: 2026-09-01',
+            body="see ../../../attachments/2026/09/report.pdf for details",
+        )
+
+        result = run_verify()
+        attachment_check = _check(result, "attachment_refs")
+
+        assert attachment_check["count"] == 1
+        assert attachment_check["issues"] == []
+
+    def test_present_frontmatter_attachment_is_counted_and_not_an_issue(
+        self, verify_paths: dict[str, Path]
+    ) -> None:
+        attachment = verify_paths["attachments_dir"] / "2026" / "09" / "x.png"
+        attachment.parent.mkdir(parents=True)
+        attachment.write_bytes(b"png")
+        _write_journal(
+            verify_paths["journals_dir"],
+            year="2026",
+            month="09",
+            filename="life-index_2026-09-01_001.md",
+            frontmatter=(
+                'title: "A"\ndate: 2026-09-01\nattachments: '
+                '[{"rel_path": "../../../attachments/2026/09/x.png", "filename": "x.png"}]'
+            ),
+            body="No body image.",
+        )
+
+        result = run_verify()
+        attachment_check = _check(result, "attachment_refs")
+
+        assert attachment_check["count"] == 1
+        assert attachment_check["issues"] == []
+
+    def test_missing_frontmatter_attachment_is_reported(
+        self, verify_paths: dict[str, Path]
+    ) -> None:
+        _write_journal(
+            verify_paths["journals_dir"],
+            year="2026",
+            month="09",
+            filename="life-index_2026-09-01_001.md",
+            frontmatter=(
+                'title: "A"\ndate: 2026-09-01\nattachments: '
+                '[{"rel_path": "../../../attachments/2026/09/x.png", "filename": "x.png"}]'
+            ),
+            body="No body image.",
+        )
+
+        result = run_verify()
+        attachment_check = _check(result, "attachment_refs")
+
+        assert attachment_check["count"] == 1
+        assert attachment_check["issues"] == [
+            "life-index_2026-09-01_001.md: missing attachment x.png"
+        ]
+
+    def test_file_referenced_from_body_and_frontmatter_is_counted_twice(
+        self, verify_paths: dict[str, Path]
+    ) -> None:
+        attachment = verify_paths["attachments_dir"] / "2026" / "09" / "x.png"
+        attachment.parent.mkdir(parents=True)
+        attachment.write_bytes(b"png")
+        _write_journal(
+            verify_paths["journals_dir"],
+            year="2026",
+            month="09",
+            filename="life-index_2026-09-01_001.md",
+            frontmatter=(
+                'title: "A"\ndate: 2026-09-01\nattachments: '
+                '[{"rel_path": "../../../attachments/2026/09/x.png", "filename": "x.png"}]'
+            ),
+            body="![x](../../../attachments/2026/09/x.png)",
+        )
+
+        result = run_verify()
+        attachment_check = _check(result, "attachment_refs")
+
+        assert attachment_check["count"] == 2
+        assert attachment_check["issues"] == []
+
+
+class TestVerifySuggestion:
+    """The suggestion names what actually repairs each failing check."""
+
+    def _journal(
+        self, verify_paths: dict[str, Path], *, body: str = "Body", indexed: bool = True
+    ) -> Path:
+        journal = _write_journal(
+            verify_paths["journals_dir"],
+            year="2026",
+            month="09",
+            filename="life-index_2026-09-01_001.md",
+            frontmatter='title: "A"\ndate: 2026-09-01',
+            body=body,
+        )
+        if indexed:
+            _create_fts_db(
+                verify_paths["base_dir"],
+                [_rel_path(verify_paths["base_dir"], journal)],
+            )
+        return journal
+
+    def test_fts_issue_suggests_index_rebuild(self, verify_paths: dict[str, Path]) -> None:
+        self._journal(verify_paths, indexed=False)
+
+        result = run_verify()
+
+        assert "life-index index --rebuild" in result["suggestion"]
+        assert "generate-index" not in result["suggestion"]
+
+    def test_topic_issue_suggests_generate_index_rebuild(
+        self, verify_paths: dict[str, Path]
+    ) -> None:
+        self._journal(verify_paths)
+        _create_topic_index(
+            verify_paths["by_topic_dir"],
+            ["Journals/2026/09/life-index_2026-09-09_001.md"],
+        )
+
+        result = run_verify()
+
+        assert "life-index generate-index --rebuild" in result["suggestion"]
+
+    def test_unrepairable_issue_asks_for_a_look(self, verify_paths: dict[str, Path]) -> None:
+        self._journal(verify_paths, body="![missing](attachments/2026/09/missing.png)")
+
+        result = run_verify()
+
+        assert "look by the user or host agent" in result["suggestion"]
+        assert "rebuild" not in result["suggestion"]
+
+    def test_entry_id_issue_suggests_migrate_and_a_look(
+        self, verify_paths: dict[str, Path]
+    ) -> None:
+        journal = _write_journal(
+            verify_paths["journals_dir"],
+            year="2026",
+            month="09",
+            filename="life-index_2026-09-01_001.md",
+            frontmatter='title: "A"\ndate: 2026-09-01\nid: "not-an-id"',
+            body="Body",
+        )
+        _create_fts_db(
+            verify_paths["base_dir"],
+            [_rel_path(verify_paths["base_dir"], journal)],
+        )
+
+        result = run_verify()
+
+        assert "life-index migrate" in result["suggestion"]
+        assert "look by the user or host agent" in result["suggestion"]
+
+    def test_suggestion_joins_the_sentence_of_every_failing_check(
+        self, verify_paths: dict[str, Path]
+    ) -> None:
+        _write_journal(
+            verify_paths["journals_dir"],
+            year="2026",
+            month="09",
+            filename="life-index_2026-09-01_001.md",
+            frontmatter='title: "A"',
+            body="![missing](attachments/2026/09/missing.png)",
+        )
+
+        result = run_verify()
+
+        assert "life-index index --rebuild" in result["suggestion"]
+        assert "The frontmatter_valid issues need a look by the user or host agent." in (
+            result["suggestion"]
+        )
+        assert "The attachment_refs issues need a look by the user or host agent." in (
+            result["suggestion"]
         )
 
 
