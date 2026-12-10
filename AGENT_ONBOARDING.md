@@ -35,6 +35,11 @@ checkouts, package metadata, and dependencies are disposable program state;
 replace them with a fresh dedicated install when required.
 Leave shared/global Python environments and existing developer- or user-owned checkouts untouched. Never uninstall from, repair, or delete them automatically.
 
+Life Index strongly recommends against mirroring or syncing the data directory
+unencrypted to a third-party cloud service: prefer offline media, and encrypt it
+locally first if it must go to a cloud. A local model is recommended where
+conditions allow (`CHARTER.md` §1.1 owns this rule).
+
 ## 3. Bootstrap And Lifecycle Boundaries
 
 Use `life-index bootstrap --json` when an installed command works. From an

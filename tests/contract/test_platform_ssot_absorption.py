@@ -30,10 +30,30 @@ RATIFIED_CORE_DOMAINS = (
     ("C8", "User-owned standing documents"),
 )
 EXPECTED_CHARTER_METADATA = {
-    "版本": "v1.14.0",
-    "批准日期": "2026-11-12",
-    "修订次数": "14",
+    "版本": "v1.15.0",
+    "批准日期": "2026-12-10",
+    "修订次数": "15",
 }
+EXPECTED_CHARTER_DATA_SOVEREIGNTY_RULE_BLOCK = "\n".join(
+    (
+        "**明确禁止**：",
+        "- ❌ 将用户原始日志内容、附件上传至任何云端服务",
+        '- ❌ 引入任何"必须联网才能读取用户数据"的依赖',
+        "- ❌ 在用户数据目录外创建第二个持久化写入点（数据库服务、在线缓存等）",
+        "",
+        "**明确允许**：",
+        "- ✅ 用户自行决定如何备份自己的数据，产品不设阻拦",
+        "- ✅ 在调用 LLM 服务时传输**必要的、最小化的**上下文片段（非全量上传）；"
+        "是否使用云端模型由用户自愿决定",
+        "- ✅ 本地机器间通过用户主动操作做迁移",
+        "",
+        "**产品立场与提醒义务**：",
+        "- ⚠️ Life Index **强烈不建议**把 `~/Documents/Life-Index/` 未加密地镜像或同步到任何第三方云服务。"
+        "建议的做法是离线介质备份；确需放到云端时，先在本地加密",
+        "- ⚠️ Life Index 建议在条件允许时使用本地模型",
+        "- ⚠️ 安装与备份文档必须写明上述两点",
+    )
+)
 STRUCTURED_INPUT_AUTHORITY_RULE = "\n".join(
     (
         "#### Structured Input Authority（结构化输入权威）",
@@ -612,9 +632,24 @@ def test_charter_header_records_latest_owner_ratification() -> None:
         assert actual == expected
 
     latest_revision = _charter_metadata_value(charter, "最近修订")
-    assert latest_revision.startswith("2026-11-12")
-    assert "single-source pointers" in latest_revision
+    assert latest_revision.startswith("2026-12-10")
+    assert "§1.1" in latest_revision
+    assert "cloud mirroring" in latest_revision
     assert "owner" in latest_revision.casefold()
+    previous_revisions = _charter_metadata_value(charter, "此前修订")
+    assert previous_revisions.startswith("2026-11-12 — Owner directed single-source pointers")
+
+
+def test_charter_section_1_1_states_the_data_backup_position() -> None:
+    charter = AUTHORITY_PATHS["charter"].read_text(encoding="utf-8")
+    section = _charter_section(
+        charter,
+        "### §1.1 数据主权（Data Sovereignty）",
+        "### §1.2 纯文本永久性（Plain Text Forever）",
+    )
+
+    assert section.count(EXPECTED_CHARTER_DATA_SOVEREIGNTY_RULE_BLOCK) == 1
+    assert "用户自行选择云盘" not in charter
 
 
 def test_charter_records_structured_input_authority_and_substantive_gate() -> None:
@@ -641,6 +676,7 @@ def test_charter_records_structured_input_authority_and_substantive_gate() -> No
     assert "*修订 12：2026-07-21" in charter
     assert "*修订 13：2026-11-12" in charter
     assert "*修订 14：2026-11-12" in charter
+    assert "*修订 15：2026-12-10" in charter
 
 
 def test_admission_block_records_c8_and_journal_kinds_gate_record() -> None:

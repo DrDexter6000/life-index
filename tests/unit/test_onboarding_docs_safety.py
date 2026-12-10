@@ -14,7 +14,7 @@ def _read(path: str) -> str:
 def test_onboarding_is_bootstrap_driven_one_page() -> None:
     onboarding = _read("AGENT_ONBOARDING.md")
 
-    assert len(onboarding.splitlines()) <= 140
+    assert len(onboarding.splitlines()) <= 145
     assert "life-index bootstrap --json" in onboarding
     assert "safe_next_steps" in onboarding
     assert "needs_human" in onboarding
@@ -37,6 +37,29 @@ def test_onboarding_data_safety_rule_stays_visible() -> None:
     assert "Never delete" in onboarding
     assert "~/Documents/Life-Index" in onboarding
     assert "fresh install" in onboarding
+
+
+def test_onboarding_states_charter_backup_and_local_model_position() -> None:
+    onboarding = " ".join(_read("AGENT_ONBOARDING.md").split())
+
+    assert "strongly recommends against mirroring or syncing the data directory" in onboarding
+    assert "third-party cloud service" in onboarding
+    assert "offline media" in onboarding
+    assert "encrypt it locally first" in onboarding
+    assert "A local model is recommended" in onboarding
+    assert "`CHARTER.md` §1.1 owns this rule" in onboarding
+
+
+def test_api_backup_section_states_charter_backup_and_local_model_position() -> None:
+    api = _read("docs/API.md")
+    backup = api.split("\n## backup\n", 1)[1].split("\n## ", 1)[0]
+
+    assert "强烈不建议" in backup
+    assert "第三方云服务" in backup
+    assert "离线介质备份" in backup
+    assert "本地加密" in backup
+    assert "本地模型" in backup
+    assert "[`CHARTER.md` §1.1](../CHARTER.md)" in backup
 
 
 def test_clean_replacement_validation_uses_exact_new_venv_entries() -> None:

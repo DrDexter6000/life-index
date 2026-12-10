@@ -6018,6 +6018,9 @@ python -m tools.backup [options]
 ### 说明
 
 - `backup` 属于数据安全与 operator 工具，不改变 journal/frontmatter 契约
+- 备份去向：Life Index 强烈不建议把数据目录未加密地镜像或同步到任何第三方云服务；
+  优先使用离线介质备份，确需放到云端时先在本地加密。条件允许时建议使用本地模型。
+  该规则由 [`CHARTER.md` §1.1](../CHARTER.md) 拥有。
 - `files_excluded` 是 additive 计数：被内置排除规则（任一相对路径组件为
   `.cache`、文件名为 `.life-index-backup-manifest.json`）或 caller
   `exclude_patterns` 跳过的源文件数。排除规则只匹配源根相对路径，绝不匹配

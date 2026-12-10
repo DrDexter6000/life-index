@@ -8,6 +8,18 @@ Versioning follows [`docs/VERSIONING.md`](docs/VERSIONING.md). Earlier explorato
 
 ### What users get
 
+- **The docs now state where Life Index stands on cloud backups.** Mirroring the
+  data directory to a cloud drive is no longer listed under `CHARTER.md` §1.1
+  "explicitly allowed": the charter now states the user's freedom to decide how
+  to back up their own data (mirroring is not forbidden), Life Index's position
+  (strongly against unencrypted mirroring or syncing to any third-party cloud
+  service; prefer offline media and encrypt locally first; a local model is
+  recommended where conditions allow), and the obligation that the install and
+  backup documents say so. `AGENT_ONBOARDING.md` and the `backup` section of
+  `docs/API.md` now carry the two points. Charter v1.14.0 → v1.15.0
+  (revision 15), Owner-approved 2026-12-10; no runtime, CLI, data, or route
+  change.
+
 - The installed Skill records in one step by default: when you want something kept,
   the host agent stores your own words verbatim with `fragment add` — no title, no
   summary, no topic/mood/tags, no location default, no weather lookup, and no

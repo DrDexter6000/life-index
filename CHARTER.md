@@ -1,12 +1,12 @@
 # Life Index Charter | 生命索引宪章
 
-> **版本**：v1.14.0
-> **批准日期**：2026-11-12
+> **版本**：v1.15.0
+> **批准日期**：2026-12-10
 > **批准人**：Life Index Developer
 > **下次评审**：2026-07-23（每季度一次）
-> **修订次数**：14
-> **最近修订**：2026-11-12 — Owner directed single-source pointers: the public-route count and the admission-domain range are stated only in their owning documents
-> **此前修订**：2026-11-12 — Owner substantively approved journal kinds (fragment / digest), user-owned standing documents, and Core admission domain C8；2026-07-21 — Owner substantively approved the Structured Input Authority invariant；2026-07-11 — Owner substantively approved the future advanced Addon dual-channel boundary（D0 amendment）；2026-06-19 — 新增 APEX 第 6 点「评估即咨询，非闸门（Evaluation is Advisory, not a Gate）」，收紧 APEX §1/§5（RFC-2026-06-19-evaluation-advisory-not-gate；owner 亲签）；2026-06-18 — 新增「北极星（Agent-Native 最高不变量 · APEX）」最高实质原则，收编旧 §1.9 中"Life Index 自建 L3 智能模块"措辞（RFC-2026-06-18-agent-native-north-star-apex；owner 亲签）；2026-06-14 — 新增 §1.12 运行时/平台可移植性（Runtime & Platform Portability）+ §4.1 镜像反模式（RFC-2026-06-14-runtime-platform-portability）；2026-05-23 — 新增 §1.11 Recall-First Retrieval Truthfulness Model + §3.2 amendment note（RFC-2026-05-23-l2-recall-first-truthfulness-model；§1.11 加入 §5.3 不可弱化清单；起源于 v1.2.0 cycle2 absorption 暴露的 semantic noise / truncation 两个 loophole）；2026-05-20 — §5 修订流程改为 substantive gate（废除 24h cooldown 与三方评审覆盖机制；过程记录已归档到本地私有治理层）
+> **修订次数**：15
+> **最近修订**：2026-12-10 — Owner approved the §1.1 data-backup position: cloud mirroring is no longer listed as endorsed, the product states its position, and the install and backup documents must say so
+> **此前修订**：2026-11-12 — Owner directed single-source pointers: the public-route count and the admission-domain range are stated only in their owning documents；2026-11-12 — Owner substantively approved journal kinds (fragment / digest), user-owned standing documents, and Core admission domain C8；2026-07-21 — Owner substantively approved the Structured Input Authority invariant；2026-07-11 — Owner substantively approved the future advanced Addon dual-channel boundary（D0 amendment）；2026-06-19 — 新增 APEX 第 6 点「评估即咨询，非闸门（Evaluation is Advisory, not a Gate）」，收紧 APEX §1/§5（RFC-2026-06-19-evaluation-advisory-not-gate；owner 亲签）；2026-06-18 — 新增「北极星（Agent-Native 最高不变量 · APEX）」最高实质原则，收编旧 §1.9 中"Life Index 自建 L3 智能模块"措辞（RFC-2026-06-18-agent-native-north-star-apex；owner 亲签）；2026-06-14 — 新增 §1.12 运行时/平台可移植性（Runtime & Platform Portability）+ §4.1 镜像反模式（RFC-2026-06-14-runtime-platform-portability）；2026-05-23 — 新增 §1.11 Recall-First Retrieval Truthfulness Model + §3.2 amendment note（RFC-2026-05-23-l2-recall-first-truthfulness-model；§1.11 加入 §5.3 不可弱化清单；起源于 v1.2.0 cycle2 absorption 暴露的 semantic noise / truncation 两个 loophole）；2026-05-20 — §5 修订流程改为 substantive gate（废除 24h cooldown 与三方评审覆盖机制；过程记录已归档到本地私有治理层）
 
 ---
 
@@ -71,9 +71,14 @@ Life Index 不是一个 side project。它承载着**一位父亲写给女儿的
 - ❌ 在用户数据目录外创建第二个持久化写入点（数据库服务、在线缓存等）
 
 **明确允许**：
-- ✅ 用户自行选择云盘对 `~/Documents/Life-Index/` 做镜像备份
-- ✅ 在调用 LLM 服务时传输**必要的、最小化的**上下文片段（非全量上传）
+- ✅ 用户自行决定如何备份自己的数据，产品不设阻拦
+- ✅ 在调用 LLM 服务时传输**必要的、最小化的**上下文片段（非全量上传）；是否使用云端模型由用户自愿决定
 - ✅ 本地机器间通过用户主动操作做迁移
+
+**产品立场与提醒义务**：
+- ⚠️ Life Index **强烈不建议**把 `~/Documents/Life-Index/` 未加密地镜像或同步到任何第三方云服务。建议的做法是离线介质备份；确需放到云端时，先在本地加密
+- ⚠️ Life Index 建议在条件允许时使用本地模型
+- ⚠️ 安装与备份文档必须写明上述两点
 
 ### §1.2 纯文本永久性（Plain Text Forever）
 
@@ -876,4 +881,5 @@ CHARTER.md（本文件，最高权威）
 *修订 12：2026-07-21 — Owner 批准 Structured Input Authority；结构化地点/天气为权威，正文 marker 行保持普通原文*
 *修订 13：2026-11-12 — Owner 批准日志分碎片与整理稿两个种类、用户拥有的常设文档属于用户数据、Core 准入域新增 C8；本修订仅落条文，不授权任何实现*
 *修订 14：2026-11-12 — 路由数量与准入域范围只在其归属文档中陈述，其余文档改用指针；不改变任何规则、路由或分类*
+*修订 15：2026-12-10 — §1.1 把云盘镜像从「明确允许」改为用户自行决定（数据归用户，镜像未被禁止；原表述读作背书），新增产品立场与提醒义务，安装与备份文档须写明；方向更严：新增产品义务，未移除禁止*
 *下一次强制性评审：2026-07-23*
