@@ -59,9 +59,11 @@ from ..lib.metadata_cache import (
     upsert_journal_cache_row,
 )
 from ..lib.search_index import upsert_fts_row
+from ..lib.workflow_signals import SideEffectExecutionStatus, derive_write_statuses
 from ..lib.revisions import save_revision_bytes
 from ..lib.pending_writes import mark_pending
 from ..write_journal.attachments import process_attachments
+from ..write_journal.core import _record_side_effect
 from ..write_journal.index_updater import refresh_index_b
 
 logger = get_logger(__name__)
@@ -652,7 +654,7 @@ def _apply_edit_updates(  # noqa: C901
     return old_frontmatter, new_frontmatter, new_body, result
 
 
-def edit_journal(
+def edit_journal(  # noqa: C901 - flat commit + post-commit ladder
     journal_path: Path,
     frontmatter_updates: Dict[str, Any],
     append_content: Optional[str] = None,
@@ -848,41 +850,94 @@ def edit_journal(
                     replace_journal_bytes(journal_path, new_file_bytes)
                     logger.info(f"已写入文件：{journal_path.name}")
 
+                # 走到这里 journal 的最终状态已经落盘：要么新字节已替换，要么
+                # 本来就没有需要重写的变更，这次 edit 已经提交。其后的派生步骤
+                # 各自独立守护——一个失败既不中止后面的步骤，也不把 edit 变成
+                # 失败；失败按 write 的 side_effects 词表降级上报。
+                result["side_effects"] = []
+                _record_side_effect(
+                    result,
+                    name="journal_commit",
+                    phase="commit",
+                    status=SideEffectExecutionStatus.COMPLETE,
+                    blocking=True,
+                )
+
                 if "related_entries" in new_frontmatter or "related_entries" in result["changes"]:
-                    metadata_conn = init_metadata_cache()
                     try:
+                        metadata_conn = init_metadata_cache()
                         try:
-                            source_rel_path = os.path.relpath(
-                                journal_path, get_user_data_dir()
-                            ).replace("\\", "/")
-                        except ValueError:
-                            source_rel_path = None
-                        if source_rel_path:
-                            # The shared rule turns whatever the file holds in
-                            # this field into ``list[str]``; a malformed value
-                            # must not raise after the file is written.
-                            indexable = (
-                                normalize_indexable_metadata(new_frontmatter)
-                                or empty_indexable_metadata()
-                            )
-                            replace_entry_relations(
-                                metadata_conn,
-                                source_rel_path,
-                                indexable["related_entries"],
-                            )
-                    finally:
-                        metadata_conn.close()
+                            try:
+                                source_rel_path = os.path.relpath(
+                                    journal_path, get_user_data_dir()
+                                ).replace("\\", "/")
+                            except ValueError:
+                                source_rel_path = None
+                            if source_rel_path:
+                                # The shared rule turns whatever the file holds in
+                                # this field into ``list[str]``; a malformed value
+                                # must not raise after the file is written.
+                                indexable = (
+                                    normalize_indexable_metadata(new_frontmatter)
+                                    or empty_indexable_metadata()
+                                )
+                                replace_entry_relations(
+                                    metadata_conn,
+                                    source_rel_path,
+                                    indexable["related_entries"],
+                                )
+                        finally:
+                            metadata_conn.close()
+                    except Exception as e:  # noqa: BLE001 - 提交后的派生步骤失败只降级
+                        logger.warning(f"元数据关系更新失败（不影响已提交的编辑）：{e}")
+                        _record_side_effect(
+                            result,
+                            name="metadata_relations",
+                            phase="post_commit",
+                            status=SideEffectExecutionStatus.FAILED,
+                            blocking=False,
+                            error=str(e),
+                            recovery_strategy="life-index index --rebuild",
+                        )
+                    else:
+                        _record_side_effect(
+                            result,
+                            name="metadata_relations",
+                            phase="post_commit",
+                            status=SideEffectExecutionStatus.COMPLETE,
+                            blocking=False,
+                        )
 
                 # 更新索引（如果相关字段变更）
                 if any(k in result["changes"] for k in ["topic", "project", "tags"]):
                     logger.info("检测到索引相关字段变更，更新索引...")
-                    # 条目方括号标签取原文（带 note 的文件不把 note 区当正文）。
-                    label_body = split_fragment_notes(new_frontmatter, new_body).original_text
-                    updated = update_indices_for_change(
-                        journal_path, old_frontmatter, new_frontmatter, label_body
-                    )
-                    result["indices_updated"] = updated
-                    logger.info(f"已更新 {len(updated)} 个索引文件")
+                    try:
+                        # 条目方括号标签取原文（带 note 的文件不把 note 区当正文）。
+                        label_body = split_fragment_notes(new_frontmatter, new_body).original_text
+                        updated = update_indices_for_change(
+                            journal_path, old_frontmatter, new_frontmatter, label_body
+                        )
+                    except Exception as e:  # noqa: BLE001 - 提交后的派生步骤失败只降级
+                        logger.warning(f"索引更新失败（不影响已提交的编辑）：{e}")
+                        _record_side_effect(
+                            result,
+                            name="legacy_indices",
+                            phase="post_commit",
+                            status=SideEffectExecutionStatus.FAILED,
+                            blocking=False,
+                            error=str(e),
+                            recovery_strategy="life-index generate-index --rebuild",
+                        )
+                    else:
+                        result["indices_updated"] = updated
+                        logger.info(f"已更新 {len(updated)} 个索引文件")
+                        _record_side_effect(
+                            result,
+                            name="legacy_indices",
+                            phase="post_commit",
+                            status=SideEffectExecutionStatus.COMPLETE,
+                            blocking=False,
+                        )
 
                 # 编辑提交后即时写穿该日志的 FTS 行（file → row 与全量重建
                 # 同一路径；非阻塞）。写穿成功时不入 pending queue；失败时回退
@@ -914,6 +969,24 @@ def edit_journal(
                                 "reason": f"{reason}; pending_queue_failed: {pending_e}",
                                 "recovery": "life-index index --rebuild",
                             }
+                            _record_side_effect(
+                                result,
+                                name="fts_row",
+                                phase="post_commit",
+                                status=SideEffectExecutionStatus.FAILED,
+                                blocking=False,
+                                error=f"{reason}; pending_queue_failed: {pending_e}",
+                                recovery_strategy="life-index index --rebuild",
+                            )
+                            _record_side_effect(
+                                result,
+                                name="mark_pending",
+                                phase="post_commit",
+                                status=SideEffectExecutionStatus.FAILED,
+                                blocking=False,
+                                error=str(pending_e),
+                                recovery_strategy="life-index index --rebuild",
+                            )
                         else:
                             result["pending_marked"] = True
                             result["fts_row"] = {
@@ -921,6 +994,22 @@ def edit_journal(
                                 "reason": reason,
                                 "recovery": "life-index index",
                             }
+                            _record_side_effect(
+                                result,
+                                name="fts_row",
+                                phase="post_commit",
+                                status=SideEffectExecutionStatus.FAILED,
+                                blocking=False,
+                                error=reason,
+                                recovery_strategy="life-index index",
+                            )
+                            _record_side_effect(
+                                result,
+                                name="mark_pending",
+                                phase="post_commit",
+                                status=SideEffectExecutionStatus.QUEUED,
+                                blocking=False,
+                            )
 
                     try:
                         upserted_fts_row = upsert_fts_row(journal_path, get_journals_dir())
@@ -950,6 +1039,35 @@ def edit_journal(
                                     "reason": None,
                                     "recovery": None,
                                 }
+                            _record_side_effect(
+                                result,
+                                name="fts_row",
+                                phase="post_commit",
+                                status=SideEffectExecutionStatus.COMPLETE,
+                                blocking=False,
+                            )
+                            _record_side_effect(
+                                result,
+                                name="mark_pending",
+                                phase="post_commit",
+                                status=SideEffectExecutionStatus.SKIPPED,
+                                blocking=False,
+                            )
+                else:
+                    _record_side_effect(
+                        result,
+                        name="fts_row",
+                        phase="post_commit",
+                        status=SideEffectExecutionStatus.SKIPPED,
+                        blocking=False,
+                    )
+                    _record_side_effect(
+                        result,
+                        name="mark_pending",
+                        phase="post_commit",
+                        status=SideEffectExecutionStatus.SKIPPED,
+                        blocking=False,
+                    )
 
                 # 编辑提交后即时更新该日志的元数据缓存行（非阻塞；失败时
                 # 由下次搜索的 reconcile 或 index --rebuild 恢复）。缓存只覆盖
@@ -963,14 +1081,78 @@ def edit_journal(
                     except Exception as e:
                         result["metadata_cache_updated"] = False
                         logger.warning(f"元数据缓存行更新失败（不影响编辑）：{e}")
+                        _record_side_effect(
+                            result,
+                            name="metadata_cache_row",
+                            phase="post_commit",
+                            status=SideEffectExecutionStatus.FAILED,
+                            blocking=False,
+                            error=str(e),
+                            recovery_strategy="life-index index --rebuild",
+                        )
+                    else:
+                        _record_side_effect(
+                            result,
+                            name="metadata_cache_row",
+                            phase="post_commit",
+                            status=SideEffectExecutionStatus.COMPLETE,
+                            blocking=False,
+                        )
+                else:
+                    _record_side_effect(
+                        result,
+                        name="metadata_cache_row",
+                        phase="post_commit",
+                        status=SideEffectExecutionStatus.SKIPPED,
+                        blocking=False,
+                    )
 
-                index_b_result = refresh_index_b(False)
+                try:
+                    index_b_result = refresh_index_b(False)
+                except Exception as e:  # noqa: BLE001 - 提交后的派生步骤失败只降级
+                    index_b_result = {"success": False, "error": str(e)}
                 result["index_b_updated"] = index_b_result
                 if not index_b_result.get("success"):
                     logger.warning(
                         "Index B refresh failed after edit: %s",
                         index_b_result.get("error") or index_b_result,
                     )
+                    _record_side_effect(
+                        result,
+                        name="index_b",
+                        phase="post_commit",
+                        status=SideEffectExecutionStatus.FAILED,
+                        blocking=False,
+                        error=str(index_b_result.get("error") or "Index B refresh failed"),
+                        recovery_strategy="life-index index-tree ensure --json",
+                    )
+                else:
+                    _record_side_effect(
+                        result,
+                        name="index_b",
+                        phase="post_commit",
+                        status=SideEffectExecutionStatus.COMPLETE,
+                        blocking=False,
+                    )
+
+                degraded = any(
+                    record["status"]
+                    in {
+                        SideEffectExecutionStatus.FAILED,
+                        SideEffectExecutionStatus.QUEUED,
+                        SideEffectExecutionStatus.COMPENSATED,
+                    }
+                    for record in result["side_effects"]
+                )
+                if degraded:
+                    result.update(
+                        derive_write_statuses(result["side_effects"], needs_confirmation=False)
+                    )
+                    logger.warning("编辑已提交，但派生步骤失败（success_degraded）")
+                else:
+                    # 成功 envelope 保持既有形状：write_outcome / index_status /
+                    # side_effects_status / side_effects 只在降级结果里出现。
+                    result.pop("side_effects", None)
 
         except LockTimeoutError as e:
             # 锁超时，返回结构化错误

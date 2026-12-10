@@ -180,6 +180,14 @@ Versioning follows [`docs/VERSIONING.md`](docs/VERSIONING.md). Earlier explorato
   and the target's bytes stay exactly as they were, and no revision or temp
   file is left behind. Read-only journals are likewise refused before any
   revision copy is taken.
+- A committed `edit` (or `confirm`) no longer reports a failed edit when a
+  derived step fails after the journal file has been replaced. The command
+  answers `success: true`; if a later step (by-topic page, search row,
+  metadata cache, index tree) fails, the result is the same `success_degraded`
+  outcome `write` uses — the failed step, its error and the repair command are
+  named in `side_effects`, and nothing suggests retrying the edit. A failure
+  before the file is replaced still returns the existing error envelope, and
+  the journal's content is unchanged by this fix.
 - `migrate --apply` now runs under the journals lock, so a journal change
   committed while a migration is running can no longer be silently overwritten
   by it; per-file rewrites keep each file's body bytes verbatim.

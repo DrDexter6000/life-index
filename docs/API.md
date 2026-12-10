@@ -882,6 +882,7 @@ python -m tools.write_journal confirm --journal "Journals/2026/03/life-index_202
 - 可通过重复 `--reject-related` 参数显式标记拒绝的候选关联日志
 - 内部统一委托到 `edit_journal`，不另起一套写入逻辑
 - 确认会原地更新指定 canonical journal，不会创建第二篇 canonical journal；既有 `edit_journal` 修订快照与派生索引副作用仍按其契约执行
+- 派生步骤失败不会把确认变成失败：`confirm` 继承 `edit` 的降级成功（`success: true`，`write_outcome` / `side_effects` 等字段与修复命令见 *重写的字节保证*）；`confirm_status` 仍只按请求字段是否已写回推导
 
 ### confirm 返回值
 
@@ -5303,8 +5304,15 @@ python -m tools.edit_journal --journal "<path>" [options]
   `E0001` 拒绝（note 区不可伪造）
 - 失败时机不同，结果不同：**替换之前**的任何失败（含当前用户无权写入该文件、或该路径
   是符号链接，返回 `E0200`）原文件字节不变、目录里没有残留的临时文件、也没有新 revision；
-  **替换之后**文件已是新字节，其后的派生存储（FTS / 元数据缓存 / 索引）失败按既有契约
-  非阻塞上报，不回滚文件
+  **替换之后**（或本次编辑本来就不需要重写文件）编辑已经提交：其后的派生步骤各自独立
+  守护，一个步骤失败既不中止后续步骤，也不把这次编辑变成失败——结果是 `success: true`
+  的**降级成功**，携带与 `write` 相同的 side-effect 词表（`write_outcome: "success_degraded"`、
+  `index_status`、`side_effects_status`、`side_effects`；字段值、状态集合与投影规则见
+  *write_outcome 值定义* 与 *写入结果解读*，此处不重复）。`side_effects` 中的
+  `journal_commit: complete` 是编辑已提交的执行事实；失败记录带 `error` 与
+  `recovery_strategy`，给出修复该派生步骤的命令（搜索索引用 `life-index index`，by-topic
+  页面用 `life-index generate-index --rebuild`，具体条目以记录为准），绝不建议重试编辑；
+  文件不回滚
 - 每次提交前，重写结果会先用公共 reader 读回核验（frontmatter 与意图一致、仅改元数据时
   后缀与读到的正文不变、改正文时正文与计算结果一致）；核验不过即拒绝（`E0202`
   `not_round_trippable`），字节不变
@@ -5381,7 +5389,6 @@ envelope：
 ```json
 {
   "success": true,
-  "write_outcome": "success_pending_confirmation",
   "journal_path": "C:/Users/.../Documents/Life-Index/Journals/2026/03/life-index_2026-03-10_001.md",
   "changes": {
     "location": {"old": "Chongqing, China", "new": "Beijing, China"},
@@ -5400,6 +5407,10 @@ envelope：
   "error": null
 }
 ```
+
+普通成功没有 `write_outcome` / `index_status` / `side_effects_status` / `side_effects`
+（与既有字段形状一致）；提交后派生步骤失败时是 *重写的字节保证* 描述的降级成功，结果
+在此基础上叠加这四个字段（`write_outcome` 为 `"success_degraded"`）。
 
 `fts_row_updated` 表示编辑提交后已即时写穿该日志的 FTS 行（additive，布尔值；行由提交后
 的文件经与全量重建同一条 "file → FTS row" 路径重建，旧词即刻不再命中、新词即刻可检索）。
@@ -5428,6 +5439,7 @@ queue，由下次搜索 preflight 或 `life-index index` 修复；`skipped` 不�
 | E0504 | 修改地点时缺少天气（legacy journal；新形态 fragment 不适用） | ask_user |
 | E0505 | 碎片原话不可编辑：新形态 fragment 的 `--replace-content` / `--append-content` 与 `id` / `kind` / `ingested_at` / `schema_version` / `content` / `notes_boundary` 更新被拒绝，更正以 `fragment note` 补记 | ask_user |
 | E0202 | frontmatter 无法在不丢失内容的前提下重写（`details.reason` 为 `unreadable` / `content_key_in_frontmatter` / `not_round_trippable` / `no_frontmatter_block`） | fail |
+| E0200 | **文件被替换之前**的写入失败（文件不可替换：符号链接、当前用户无权写入，或替换过程中的 IO 错误），`details.path` 为日志路径；替换之后的派生步骤失败不再返回此码，而是降级成功（见 *重写的字节保证*） | fail |
 | E0001 | `frontmatter_updates` 尝试更新 `content` 键（普通 journal）；`notes_boundary` / `id` 键在任何非新形态 fragment 的文件上同款拒绝 | ask_user |
 
 ---

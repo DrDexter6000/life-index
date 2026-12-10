@@ -1159,5 +1159,141 @@ class TestEditJournal:
         assert tmp_path / "标签_newtag.md" in [Path(u) for u in updated]
 
 
+class TestEditJournalCommittedDegradedOutcome:
+    """A committed edit answers success even when a derived step fails.
+
+    The journal file has already been replaced at that point, so the answer
+    must not look like a failed edit (a host agent could otherwise retry and
+    duplicate an appended paragraph).  The degraded answer uses the same
+    outcome vocabulary as ``write``.
+    """
+
+    def _journal(self, data_dir: Path) -> Path:
+        journal = data_dir / "Journals" / "2026" / "03" / "life-index_2026-03-04_001.md"
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        journal.write_text(
+            '---\ntitle: "Work entry"\ndate: 2026-03-04\ntopic: [work]\n---\n\nBody words.\n',
+            encoding="utf-8",
+        )
+        return journal
+
+    def test_failed_by_topic_update_after_replace_is_degraded_success(self, isolated_data_dir):
+        from tools.edit_journal import edit_journal
+
+        journal = self._journal(isolated_data_dir)
+        index_b = {"success": True, "updated": True, "artifact": "index-b"}
+
+        with (
+            patch(
+                "tools.edit_journal.update_indices_for_change",
+                side_effect=OSError("synthetic by-topic page failure"),
+            ),
+            patch("tools.edit_journal.refresh_index_b", return_value=index_b),
+        ):
+            result = edit_journal(journal_path=journal, frontmatter_updates={"topic": ["life"]})
+
+        assert result["success"] is True, result.get("error")
+        assert result["write_outcome"] == "success_degraded"
+        assert result["index_status"] == "degraded"
+        assert result["side_effects_status"] == "degraded"
+        assert result["error"] is None
+
+        failed = [record for record in result["side_effects"] if record["status"] == "failed"]
+        assert [record["name"] for record in failed] == ["legacy_indices"]
+        assert "synthetic by-topic page failure" in failed[0]["error"]
+        assert failed[0]["recovery_strategy"] == "life-index generate-index --rebuild"
+        assert "retry" not in failed[0]["recovery_strategy"].lower()
+        assert "journal_commit" in [record["name"] for record in result["side_effects"]]
+
+        # The edit itself is committed: the file carries the new topic.
+        assert 'topic: ["life"]' in journal.read_text(encoding="utf-8")
+
+        # A failing step does not stop the steps after it.
+        assert result["fts_row_updated"] is True
+        assert result["fts_row"]["status"] == "complete"
+        assert result["metadata_cache_updated"] is True
+        assert result["index_b_updated"] == index_b
+
+    def test_confirm_inherits_degraded_success_after_replace(self, isolated_data_dir):
+        from tools.write_journal.core import apply_confirmation_updates
+
+        journal = isolated_data_dir / "Journals" / "2026" / "03" / "life-index_2026-03-04_001.md"
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        journal.write_text(
+            "---\n"
+            'title: "Work entry"\n'
+            "date: 2026-03-04\n"
+            'location: "Lagos, Nigeria"\n'
+            'weather: "Sunny 32°C"\n'
+            "---\n\n"
+            "Body words.\n",
+            encoding="utf-8",
+        )
+
+        with patch(
+            "tools.edit_journal.refresh_index_b",
+            side_effect=OSError("synthetic index-b failure"),
+        ):
+            result = apply_confirmation_updates(
+                journal_path=str(journal),
+                location="Beijing, China",
+                weather="Cloudy 15°C",
+            )
+
+        assert result["success"] is True, result.get("error")
+        assert result["confirm_status"] == "complete"
+        assert result["write_outcome"] == "success_degraded"
+        failed = [record for record in result["side_effects"] if record["status"] == "failed"]
+        assert [record["name"] for record in failed] == ["index_b"]
+        assert "synthetic index-b failure" in failed[0]["error"]
+        assert "Beijing, China" in journal.read_text(encoding="utf-8")
+
+    def test_pre_replace_failure_still_returns_the_write_error(self, isolated_data_dir):
+        from tools.edit_journal import edit_journal
+
+        journal = self._journal(isolated_data_dir)
+        original = journal.read_text(encoding="utf-8")
+
+        with patch(
+            "tools.edit_journal.save_revision_bytes",
+            side_effect=OSError("synthetic revision failure"),
+        ):
+            result = edit_journal(journal_path=journal, frontmatter_updates={"weather": "sunny"})
+
+        assert result["success"] is False
+        assert result["error"]["code"] == "E0200"
+        assert journal.read_text(encoding="utf-8") == original
+        assert "side_effects" not in result
+
+    def test_cli_exits_zero_for_a_degraded_committed_edit(self, isolated_data_dir, monkeypatch):
+        import sys
+
+        import tools.edit_journal.__main__ as cli
+
+        journal = self._journal(isolated_data_dir)
+        emitted: dict = {}
+        monkeypatch.setattr(cli, "_emit_json", lambda payload: emitted.update(payload))
+        monkeypatch.setattr(cli, "ensure_dirs", lambda: None)
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["edit_journal", "--journal", str(journal), "--set-topic", "life"],
+        )
+
+        with (
+            patch(
+                "tools.edit_journal.update_indices_for_change",
+                side_effect=OSError("synthetic by-topic page failure"),
+            ),
+            patch("tools.edit_journal.refresh_index_b", return_value={"success": True}),
+            pytest.raises(SystemExit) as exc_info,
+        ):
+            cli.main()
+
+        assert exc_info.value.code == 0
+        assert emitted["success"] is True
+        assert emitted["write_outcome"] == "success_degraded"
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
