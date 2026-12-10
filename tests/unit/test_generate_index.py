@@ -289,7 +289,7 @@ class TestRebuildDropsStaleByTopicLinks:
         page = by_topic / "\u4e3b\u9898_work.md"
         page.write_text(
             "- [2026-03-14] [Existing](Journals/2026/03/life-index_2026-03-14_001.md)\n"
-            "- [Gone](Journals/2026/03/life-index_2026-03-13_001.md)\n",
+            "- [2026-03-13] [Gone](Journals/2026/03/life-index_2026-03-13_001.md)\n",
             encoding="utf-8",
         )
         os.chmod(page, 0o644)
