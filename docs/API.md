@@ -1035,7 +1035,7 @@ python -m tools fragment add --data '<json>'
 | location | string | 否 | 一行文字。**永不施加任何默认值** |
 | place | object | 否 | `lat`、`lon`（范围内数字）、`from` ∈ `device\|stated\|carried` 必填；可选 `observed_at`（带 offset 的 date-time）、`carried_from`（来源碎片的非空字符串 id；只校验形状，不检查该碎片是否存在） |
 | weather | string | 否 | 一行文字。永不查询 |
-| reply_to | array | 否 | `{id}`（非空字符串）对象列表，可选 `version`（整数或非空字符串）、`quote`（字符串）；只校验形状，不检查指向的条目是否存在 |
+| reply_to | array | 否 | 对象列表，每条二选一：`{id}`（非空字符串，可选 `version` 整数或非空字符串、`quote` 字符串）或 `{prompt}`（问题原文，非空字符串；换行允许，行尾统一 LF、去首尾空白，其余原样；可选 `by` 单行非空字符串，标明谁问的）。同时给 `id` 与 `prompt`、两者都不给、`version`/`quote` 配 `prompt`、或 `by` 配 `id` 都按错误拒绝并点名条目；只校验形状，不检查指向的条目是否存在 |
 | attachments | array | 否 | `{source_path, description?}` 对象列表；仅本地文件，含 `source_url` 的条目直接拒绝（本命令永不联网）。**不**从 text 中扫描文件路径 |
 
 未知顶层键一律拒绝并点名；`title`、`topic`、`people`、`mood`、`tags`、
@@ -1062,13 +1062,16 @@ fragment 文件，按 channel + message_id 双相等匹配。仅当 message_id �
 序列化时始终原样写出的 ASCII 字母、数字、`.`、`_`、`-` 组成时使用文本预筛；
 其他 id 解析窗口内每个可读文件，不会因 YAML 转义而绕过去重：
 
-- 一个匹配且存储正文与新 text 经同样的行尾、首尾空白规范化后相等：返回成功，
-  `deduplicated: true`，携带存储的 `id`、`journal_path`、`rel_path`、
-  `expressed_at`、`ingested_at`，以及 frontmatter 中已存附件的 `rel_path` 列表
-  `attachments`（与首次写入返回一致）；不写任何文件；side effects 描述**本次**
-  调用（`journal_commit: skipped`，reason `already stored`）。
-- 一个匹配但正文不同：错误 `FRAGMENT_KEY_CONFLICT`（E0206），零写入，
-  envelope 的 `details.existing` 携带已存的 `id` 与 `rel_path`。
+- 一个匹配且存储正文与新 text 经同样的行尾、首尾空白规范化后相等、`reply_to`
+  也相同（省略即无）：返回成功，`deduplicated: true`，携带存储的 `id`、
+  `journal_path`、`rel_path`、`expressed_at`、`ingested_at`，以及 frontmatter
+  中已存附件的 `rel_path` 列表 `attachments`（与首次写入返回一致）；不写任何
+  文件；side effects 描述**本次**调用（`journal_commit: skipped`，reason
+  `already stored`）。
+- 一个匹配但正文不同，或正文相同而 `reply_to` 不同（含新增、删除或换用另一
+  种形式）：错误 `FRAGMENT_KEY_CONFLICT`（E0206），零写入，envelope 的
+  `details.existing` 携带已存的 `id` 与 `rel_path`，`details.reason` 为
+  `text`（正文不同，缺省）或 `reply_to`。
 - 匹配文件缺少非空 `id`：同一错误，message 点名该文件的 `rel_path` 并说明存储文件
   没有 fragment id；零写入，绝不返回空 id 的去重成功。
 - 多个匹配：同一错误，逐一列出。
@@ -5293,6 +5296,9 @@ python -m tools.edit_journal --journal "<path>" [options]
 
 ### 编辑规则
 
+- 目标必须是 fragment：文件名按碎片规则分类（`life-index_YYYY-MM-DD_NNN.md`）且不在
+  `.revisions/` 等点开头目录下。digest、派生索引与其他文件一律拒绝（`E0001`，
+  `details.kind` 指明种类），文件字节不变、不创建 revision、不写任何派生状态。
 - 只要修改 `location`，就必须同时提交新的 `weather`；**新形态 fragment 例外**（见下文
   *碎片原话与身份字段*）：文件名按碎片规则分类、且锁内读到的 frontmatter 带
   `kind: fragment` 与非空 `id` 的文件，`location` 修改不再要求同步 `weather`
@@ -5452,7 +5458,7 @@ queue，由下次搜索 preflight 或 `life-index index` 修复；`skipped` 不�
 | E0505 | 碎片原话不可编辑：新形态 fragment 的 `--replace-content` / `--append-content` 与 `id` / `kind` / `ingested_at` / `schema_version` / `content` / `notes_boundary` 更新被拒绝，更正以 `fragment note` 补记 | ask_user |
 | E0202 | frontmatter 无法在不丢失内容的前提下重写（`details.reason` 为 `unreadable` / `content_key_in_frontmatter` / `not_round_trippable` / `no_frontmatter_block`） | fail |
 | E0200 | **文件被替换之前**的写入失败（文件不可替换：符号链接、当前用户无权写入，或替换过程中的 IO 错误），`details.path` 为日志路径；替换之后的派生步骤失败不再返回此码，而是降级成功（见 *重写的字节保证*） | fail |
-| E0001 | `frontmatter_updates` 尝试更新 `content` 键（普通 journal）；`notes_boundary` / `id` 键在任何非新形态 fragment 的文件上同款拒绝 | ask_user |
+| E0001 | 目标不是 fragment（`details.kind` 为 `digest` / `derived_index` / `unknown`，含 `.revisions/` 内的文件；字节不变、无 revision）；`frontmatter_updates` 尝试更新 `content` 键（普通 journal）；`notes_boundary` / `id` 键在任何非新形态 fragment 的文件上同款拒绝 | ask_user |
 
 ---
 

@@ -217,7 +217,7 @@ def test_edit_journal_remove_related_entry(tmp_path: Path) -> None:
 
 
 def test_edit_journal_updates_relation_table_incrementally(tmp_path: Path) -> None:
-    journal_path = tmp_path / "Journals" / "2026" / "03" / "source.md"
+    journal_path = tmp_path / "Journals" / "2026" / "03" / "life-index_2026-03-25_001.md"
     journal_path.parent.mkdir(parents=True, exist_ok=True)
     journal_path.write_text(
         "---\n"
@@ -243,7 +243,7 @@ def test_edit_journal_updates_relation_table_incrementally(tmp_path: Path) -> No
         try:
             mc.add_entry_relations(
                 conn,
-                "Journals/2026/03/source.md",
+                "Journals/2026/03/life-index_2026-03-25_001.md",
                 ["Journals/2026/03/a.md"],
             )
         finally:
@@ -262,8 +262,8 @@ def test_edit_journal_updates_relation_table_incrementally(tmp_path: Path) -> No
             conn.close()
 
     assert result["success"] is True
-    assert backlinks_a == ["Journals/2026/03/source.md"]
-    assert backlinks_b == ["Journals/2026/03/source.md"]
+    assert backlinks_a == ["Journals/2026/03/life-index_2026-03-25_001.md"]
+    assert backlinks_b == ["Journals/2026/03/life-index_2026-03-25_001.md"]
 
 
 def test_edit_journal_cli_parses_add_related_entry(monkeypatch, tmp_path: Path) -> None:

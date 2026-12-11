@@ -36,6 +36,14 @@ Do not use `write` unless the user explicitly asks for a titled journal entry.
    journal）仍是 `write`，命令与流程见 `SKILL.md` 工作流1B。分不清"存原话"还是
    "写标题日志"时，**录碎片**，不要问用户。
 
+## 回答对话里的问题（reply_to 的 prompt 形式）
+
+用户回答的是**宿主 agent 在聊天里问过的问题**、而这个问题没有存成条目时，在
+`reply_to` 里用 `{"prompt": "<问题原文>", "by": "<谁问的，可选>"}` 把问题一起记下：
+`prompt` 原样保存（换行统一为 LF、去首尾空白），以后读回这条碎片就知道答案在回答
+什么。问题和答案一起存储，但问题本身不是用户的原话条目，不要另用 `fragment add`
+存一条；被回答的东西是本档案里已存的条目时，仍用 `{"id": ...}` 形式。
+
 ## 更正（fragment note）
 
 用户确认某条碎片里的话**说错了**（"是周二，不是周一"）时，不改原话——用

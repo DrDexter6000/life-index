@@ -4,6 +4,7 @@ Life Index - Search Journals Tool - L3 Content
 三级内容搜索模块（全文搜索）
 """
 
+import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -15,7 +16,12 @@ from ..lib.frontmatter import (
     indexable_date,
     normalize_indexable_metadata,
 )
-from ..lib.journal_files import classify_journal_path, display_label, iter_journal_files
+from ..lib.journal_files import (
+    classify_journal_path,
+    display_label,
+    is_live_fragment_path,
+    iter_journal_files,
+)
 from ..lib.path_contract import build_journal_path_fields
 from ..lib.search_constants import (
     L3_TITLE_MATCH_BONUS,
@@ -59,13 +65,29 @@ def search_l3_content(query: str, paths: Optional[List[str]] = None) -> List[Dic
     results = []
     query_lower = query.lower()
 
+    journals_dir = Path(os.path.normpath(get_journals_dir()))
     if paths:
-        files_to_search = [Path(p) for p in paths if Path(p).exists()]
+        # A caller-supplied path list is still admitted by the one shared rule:
+        # a digest, a derived index or a dot-directory copy is never scanned.
+        # The admission check resolves both sides (the candidate set other
+        # callers pass is already resolved) while the scanned path keeps the
+        # caller's form, so result path fields are unchanged.
+        admission_root = journals_dir.resolve()
+        files_to_search = []
+        for raw_path in paths:
+            candidate = Path(raw_path)
+            if not candidate.is_absolute():
+                candidate = get_user_data_dir() / candidate
+            candidate = Path(os.path.normpath(candidate))
+            if not candidate.exists():
+                continue
+            if is_live_fragment_path(candidate.resolve(), admission_root):
+                files_to_search.append(candidate)
     else:
         # The one journals-tree walker: an entry file at any depth is a live
         # fragment, so the fallback scan sees the same set every other reader
         # sees (the month layout is not a rule of its own).
-        files_to_search = list(iter_journal_files(get_journals_dir()))
+        files_to_search = list(iter_journal_files(journals_dir))
 
     for journal_file in files_to_search:
         try:

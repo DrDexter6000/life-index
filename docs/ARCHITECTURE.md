@@ -1054,8 +1054,9 @@ described above. The fragment-specific dedupe rule is:
   the candidate month and its two calendar neighbours (bytes prefilter, then
   frontmatter parse) — never the metadata cache, which a concurrent
   `index --rebuild` may empty under only the index lock. Same key + same text
-  returns the stored fragment (`deduplicated: true`, nothing written); same
-  key + different text fails with `FRAGMENT_KEY_CONFLICT`. Files are written
+  and same `reply_to` returns the stored fragment (`deduplicated: true`, nothing
+  written); same key + different text or `reply_to` fails with
+  `FRAGMENT_KEY_CONFLICT`. Files are written
   as bytes (UTF-8, LF, no BOM) on every platform, and `date` is
   `expressed_at`'s own wall clock (the offset is removed, no zone conversion).
 

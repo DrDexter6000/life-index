@@ -134,6 +134,22 @@ class TestStoredBytes:
         assert metadata["place"]["from"] == "device"
         assert metadata["reply_to"][0]["id"] == "abc"
 
+    def test_reply_to_prompt_form_is_stored_verbatim(self, data_dir):
+        prompt = "  那天你说，为什么想搬到江边住？\r\n能再说一遍吗？  "
+        result = add_fragment(
+            {
+                "text": "因为想在早上看到水。",
+                "expressed_at": EXPRESSED,
+                "reply_to": [{"prompt": prompt, "by": " host-agent "}],
+            }
+        )
+        assert result["success"] is True
+        metadata, _body = _read_stored(result)
+        # LF line endings, boundary whitespace removed, nothing else touched.
+        assert metadata["reply_to"] == [
+            {"prompt": "那天你说，为什么想搬到江边住？\n能再说一遍吗？", "by": "host-agent"}
+        ]
+
 
 # ---------------------------------------------------------------------------
 # 2. Round trip through journal get
@@ -169,6 +185,40 @@ class TestRoundTripThroughJournalGet:
         _metadata, body = parse_frontmatter(raw)
         got = run_journal_get(path=result["rel_path"])
         assert body == got["data"]["content"] == text
+
+    def test_prompt_form_reply_to_reads_back_unchanged(self, data_dir):
+        from tools.journal.__main__ import _handle_batch_get, _parse_args, run_journal_get
+
+        prompt = "上次你问：周末想去哪里？"
+        reply_to = [
+            {"id": "stored-entry", "version": 2, "quote": "原话"},
+            {"prompt": prompt, "by": "host-agent"},
+        ]
+        result = add_fragment(
+            {"text": "想去江边。", "expressed_at": EXPRESSED, "reply_to": reply_to}
+        )
+        assert result["success"] is True
+
+        got = run_journal_get(path=result["rel_path"])
+        assert got["data"]["metadata"]["reply_to"] == reply_to
+
+        batch = _handle_batch_get(_parse_args(["batch-get", "--path", result["rel_path"]]))
+        assert batch["success"] is True
+        assert batch["data"]["items"][0]["metadata"]["reply_to"] == reply_to
+
+    def test_prompt_form_reply_to_without_by_reads_back_unchanged(self, data_dir):
+        from tools.journal.__main__ import run_journal_get
+
+        result = add_fragment(
+            {
+                "text": "答案",
+                "expressed_at": EXPRESSED,
+                "reply_to": [{"prompt": "问题？"}],
+            }
+        )
+        assert result["success"] is True
+        got = run_journal_get(path=result["rel_path"])
+        assert got["data"]["metadata"]["reply_to"] == [{"prompt": "问题？"}]
 
 
 # ---------------------------------------------------------------------------
@@ -355,17 +405,51 @@ class TestValidation:
     def test_weather_blank_rejected(self, data_dir):
         assert "weather" in _error_of({"text": "x", "weather": ""})["message"]
 
-    def test_reply_to_requires_id(self, data_dir):
+    def test_reply_to_requires_id_or_prompt(self, data_dir):
         error = _error_of({"text": "x", "reply_to": [{"version": 1}]})
-        assert "reply_to[0].id" in error["message"]
+        assert "reply_to[0]" in error["message"]
+        assert error["details"]["field"] == "reply_to[0]"
+
+    def test_reply_to_both_id_and_prompt_refused(self, data_dir):
+        error = _error_of({"text": "x", "reply_to": [{"id": "a", "prompt": "问题?"}]})
+        assert "reply_to[0]" in error["message"]
+        assert error["details"]["field"] == "reply_to[0]"
+
+    def test_reply_to_neither_id_nor_prompt_refused(self, data_dir):
+        error = _error_of({"text": "x", "reply_to": [{"quote": "原文"}]})
+        assert "reply_to[0]" in error["message"]
+        assert error["details"]["field"] == "reply_to[0]"
 
     def test_reply_to_blank_id_rejected(self, data_dir):
         error = _error_of({"text": "x", "reply_to": [{"id": " "}]})
         assert "reply_to[0].id" in error["message"]
 
+    def test_reply_to_prompt_blank_after_trim_rejected(self, data_dir):
+        error = _error_of({"text": "x", "reply_to": [{"prompt": " \r\n\t "}]})
+        assert "reply_to[0].prompt" in error["message"]
+
+    def test_reply_to_prompt_must_be_a_string(self, data_dir):
+        error = _error_of({"text": "x", "reply_to": [{"prompt": 42}]})
+        assert "reply_to[0].prompt" in error["message"]
+
+    def test_reply_to_by_must_be_one_non_blank_line(self, data_dir):
+        for by in ("  ", "第一行\n第二行", 42):
+            error = _error_of({"text": "x", "reply_to": [{"prompt": "问题?", "by": by}]})
+            assert "reply_to[0].by" in error["message"]
+
     def test_reply_to_bad_version_type(self, data_dir):
         error = _error_of({"text": "x", "reply_to": [{"id": "a", "version": 1.5}]})
         assert "reply_to[0].version" in error["message"]
+
+    def test_reply_to_version_and_quote_require_id(self, data_dir):
+        version_error = _error_of({"text": "x", "reply_to": [{"prompt": "问题?", "version": 1}]})
+        assert "reply_to[0].version" in version_error["message"]
+        quote_error = _error_of({"text": "x", "reply_to": [{"prompt": "问题?", "quote": "原文"}]})
+        assert "reply_to[0].quote" in quote_error["message"]
+
+    def test_reply_to_by_requires_prompt(self, data_dir):
+        error = _error_of({"text": "x", "reply_to": [{"id": "a", "by": "host-agent"}]})
+        assert "reply_to[0].by" in error["message"]
 
     def test_reply_to_unknown_key(self, data_dir):
         error = _error_of({"text": "x", "reply_to": [{"id": "a", "note": "n"}]})
@@ -612,6 +696,76 @@ class TestDedupe:
         assert result["error"]["code"] == "E0206"
         existing = result["error"]["details"]["existing"]
         assert existing == [{"id": first["id"], "rel_path": first["rel_path"]}]
+        assert len(_fragments_on_disk(data_dir)) == 1
+
+    def test_prompt_reply_to_same_request_replayed_deduplicates(self, data_dir):
+        payload = {
+            "text": "因为想在早上看到水。",
+            "expressed_at": EXPRESSED,
+            "source": {"channel": "chat", "message_id": "answer-1"},
+            "reply_to": [{"prompt": "为什么想搬到江边住？", "by": "host-agent"}],
+        }
+        first = add_fragment(payload)
+        assert first["success"] is True
+        before = _fragments_on_disk(data_dir)
+
+        second = add_fragment(payload)
+
+        assert second["success"] is True
+        assert second["deduplicated"] is True
+        assert second["id"] == first["id"]
+        assert _fragments_on_disk(data_dir) == before
+
+    def test_prompt_reply_to_different_prompt_same_key_conflicts(self, data_dir):
+        first = add_fragment(
+            {
+                "text": "因为想在早上看到水。",
+                "expressed_at": EXPRESSED,
+                "source": {"channel": "chat", "message_id": "answer-1"},
+                "reply_to": [{"prompt": "为什么想搬到江边住？"}],
+            }
+        )
+        assert first["success"] is True
+
+        second = add_fragment(
+            {
+                "text": "因为想在早上看到水。",
+                "expressed_at": EXPRESSED,
+                "source": {"channel": "chat", "message_id": "answer-1"},
+                "reply_to": [{"prompt": "另一个问题？"}],
+            }
+        )
+
+        assert second["success"] is False
+        assert second["error"]["code"] == "E0206"
+        assert second["error"]["details"]["existing"] == [
+            {"id": first["id"], "rel_path": first["rel_path"]}
+        ]
+        assert second["error"]["details"]["reason"] == "reply_to"
+        assert len(_fragments_on_disk(data_dir)) == 1
+
+    def test_prompt_reply_to_form_switch_same_key_conflicts(self, data_dir):
+        first = add_fragment(
+            {
+                "text": "同一句话",
+                "expressed_at": EXPRESSED,
+                "source": {"channel": "chat", "message_id": "answer-2"},
+                "reply_to": [{"id": "stored-entry"}],
+            }
+        )
+        assert first["success"] is True
+
+        second = add_fragment(
+            {
+                "text": "同一句话",
+                "expressed_at": EXPRESSED,
+                "source": {"channel": "chat", "message_id": "answer-2"},
+                "reply_to": [{"prompt": "同一个问题的另一种记录？"}],
+            }
+        )
+
+        assert second["success"] is False
+        assert second["error"]["code"] == "E0206"
         assert len(_fragments_on_disk(data_dir)) == 1
 
     def test_same_key_stored_file_without_id_conflicts_instead_of_deduplicating(self, data_dir):

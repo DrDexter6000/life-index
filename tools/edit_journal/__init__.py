@@ -300,6 +300,42 @@ _FRAGMENT_IDENTITY_FIELDS = (
 _FRAGMENT_NOTE_HINT = "a fragment's words are not edited; add a correction with `fragment note`"
 
 
+def _journal_target_kind(journal_path: Path) -> JournalFileKind:
+    """The kind that decides whether ``edit`` may rewrite this path.
+
+    The one shared classifier decides by file name. Inside the journals tree
+    the shared live-admission predicate also applies: a file in a dot-directory
+    (``.revisions/``) is never a live fragment of any kind, so it is reported
+    as ``unknown``. Paths outside the journals tree keep the classifier's
+    answer (legacy callers pass fragment-named files outside it).
+    """
+    kind = classify_journal_path(journal_path)
+    target = Path(journal_path)
+    if not target.is_absolute():
+        target = get_user_data_dir() / target
+    target = Path(os.path.normpath(target))
+    journals_dir = Path(os.path.normpath(get_journals_dir()))
+    try:
+        target.relative_to(journals_dir)
+    except ValueError:
+        return kind
+    if is_live_fragment_path(target, journals_dir):
+        return JournalFileKind.FRAGMENT
+    return JournalFileKind.UNKNOWN if kind is JournalFileKind.FRAGMENT else kind
+
+
+def _not_a_fragment_refusal(journal_path: Path, kind: JournalFileKind) -> Dict[str, Any]:
+    """The E0001 envelope when the edit target is not a live fragment."""
+    logger.warning(f"编辑目标不是 fragment（{kind.value}），拒绝编辑：{journal_path}")
+    return create_error_response(
+        ErrorCode.INVALID_INPUT,
+        f"Only a fragment (life-index_YYYY-MM-DD_NNN.md) can be edited;"
+        f" this target is {kind.value}: {journal_path.name}",
+        {"path": str(journal_path), "kind": kind.value},
+        "Edit only a live fragment; digests, derived indexes and revisions" " are never edited",
+    )
+
+
 def _is_new_form_fragment(journal_path: Path, frontmatter: Dict[str, Any]) -> bool:
     """New-form fragment: fragment by the filename kind rule AND the frontmatter,
     as read inside the lock before the edit, carries ``kind: fragment`` with a
@@ -727,6 +763,11 @@ def edit_journal(  # noqa: C901 - flat commit + post-commit ladder
         try:
             with lock:
                 logger.debug("获取文件锁成功")
+                # 目标种类判定在所有写入之前：digest、派生索引、.revisions/
+                # 副本与其他文件一律拒绝，字节不变、无 revision。
+                target_kind = _journal_target_kind(journal_path)
+                if target_kind is not JournalFileKind.FRAGMENT:
+                    return _not_a_fragment_refusal(journal_path, target_kind)
                 raw_bytes = journal_path.read_bytes()
                 split = split_journal_bytes(raw_bytes)
                 if split is None:

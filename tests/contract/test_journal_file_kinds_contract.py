@@ -312,6 +312,22 @@ class TestConsumersSeeOnlyFragments:
                 f"---\ntitle: {self.WORD} {name}\ndate: 2026-03-07\ntopic: [life]\n---\n\n"
                 f"{self.WORD} {self.WORD} {self.WORD}\n",
             )
+        # A by-topic page (the L1 compatibility view) that still points at the
+        # non-fragment files: level 1 must drop those pointers.
+        by_topic = data_dir / "by-topic"
+        by_topic.mkdir()
+        pointers = (
+            f"Journals/2026/03/{self.FRAGMENT}",
+            "Journals/2026/03/digest_2026-03-07.md",
+            "Journals/2026/03/index_2026-03.md",
+            "Journals/2026/03/notes.md",
+            "Journals/2026/03/.revisions/life-index_2026-03-07_001_20260308_101500_000000.md",
+        )
+        (by_topic / "主题_life.md").write_text(
+            "\n".join(f"- [2026-03-07] [{Path(pointer).name}]({pointer})" for pointer in pointers)
+            + "\n",
+            encoding="utf-8",
+        )
 
     def test_content_search_fallback_returns_only_the_fragment(self, isolated_data_dir: Path):
         from tools.search_journals.l3_content import search_l3_content
@@ -331,3 +347,56 @@ class TestConsumersSeeOnlyFragments:
         finally:
             conn.close()
         assert sorted(Path(row[0]).name for row in rows) == [self.FRAGMENT]
+
+    def test_every_search_surface_returns_only_the_fragment(self, isolated_data_dir: Path):
+        """Default, L1, L2, L3 and --no-index search all hide non-fragments."""
+        import sqlite3
+
+        from tools.build_index import build_all
+        from tools.journal.__main__ import _handle_list, _parse_args
+        from tools.search_journals.core import hierarchical_search
+
+        data_dir = isolated_data_dir
+        self._populate(data_dir)
+        assert build_all(incremental=False)["success"] is True
+
+        def _names(items: list[dict]) -> list[str]:
+            return sorted(Path(item["path"]).name for item in items)
+
+        assert _names(hierarchical_search(query=self.WORD)["merged_results"]) == [self.FRAGMENT]
+        assert _names(hierarchical_search(level=1)["l1_results"]) == [self.FRAGMENT]
+        assert _names(hierarchical_search(topic="life", level=1)["l1_results"]) == [self.FRAGMENT]
+        assert _names(hierarchical_search(query=self.WORD, level=2)["l2_results"]) == [
+            self.FRAGMENT
+        ]
+        assert _names(hierarchical_search(query=self.WORD, level=3)["merged_results"]) == [
+            self.FRAGMENT
+        ]
+        assert _names(hierarchical_search(query=self.WORD, use_index=False)["merged_results"]) == [
+            self.FRAGMENT
+        ]
+
+        conn = sqlite3.connect(str(data_dir / ".cache" / "metadata_cache.db"))
+        try:
+            cache_names = sorted(
+                Path(row[0]).name
+                for row in conn.execute("SELECT file_path FROM metadata_cache").fetchall()
+            )
+        finally:
+            conn.close()
+        assert cache_names == [self.FRAGMENT]
+
+        conn = sqlite3.connect(str(data_dir / ".index" / "journals_fts.db"))
+        try:
+            fts_names = sorted(
+                Path(row[0]).name for row in conn.execute("SELECT path FROM journals").fetchall()
+            )
+        finally:
+            conn.close()
+        assert fts_names == [self.FRAGMENT]
+
+        listed = _handle_list(_parse_args(["list", "--recent"]))
+        assert listed["success"] is True
+        assert sorted(Path(item["rel_path"]).name for item in listed["data"]["items"]) == [
+            self.FRAGMENT
+        ]

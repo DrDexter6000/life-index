@@ -161,11 +161,8 @@ def _reject_unknown_keys(obj: Dict[str, Any], allowed: frozenset[str], field: st
         )
 
 
-def _one_line_text(data: Dict[str, Any], field: str) -> str:
-    """location / weather: one line of text; blank is rejected, never defaulted."""
-    value = data.get(field)
-    if value is None:
-        return ""
+def _one_line_string(value: Any, field: str) -> str:
+    """One line of text; blank is rejected, never defaulted."""
     if not isinstance(value, str):
         raise _InvalidFragment(f"{field} must be a string", {"field": field})
     normalized = value.replace("\r\n", "\n").replace("\r", "\n").strip()
@@ -178,6 +175,14 @@ def _one_line_text(data: Dict[str, Any], field: str) -> str:
     if "\n" in normalized:
         raise _InvalidFragment(f"{field} must be one line of text", {"field": field})
     return normalized
+
+
+def _one_line_text(data: Dict[str, Any], field: str) -> str:
+    """location / weather: one line of text; blank is rejected, never defaulted."""
+    value = data.get(field)
+    if value is None:
+        return ""
+    return _one_line_string(value, field)
 
 
 def _parse_offset_datetime(value: Any, field: str) -> datetime:
@@ -303,17 +308,56 @@ def _validate_place(value: Any) -> Dict[str, Any]:
     return normalized
 
 
+_REPLY_TO_KEYS = frozenset({"id", "version", "quote", "prompt", "by"})
+
+
 def _validate_reply_to(value: Any) -> List[Dict[str, Any]]:
+    """Reply entries: ``{id, version?, quote?}`` or ``{prompt, by?}``, never both.
+
+    Shape only: an ``id`` is never looked up, and a ``prompt`` is the question
+    as asked in conversation (line breaks kept, normalized to LF).
+    """
     if not isinstance(value, list):
         raise _InvalidFragment("reply_to must be a list of objects", {"field": "reply_to"})
     entries: List[Dict[str, Any]] = []
     for index, item in enumerate(value):
         field = f"reply_to[{index}]"
         obj = _require_object(item, field)
-        _reject_unknown_keys(obj, frozenset({"id", "version", "quote"}), field)
-        if "id" not in obj:
-            raise _InvalidFragment(f"{field}.id is required", {"field": f"{field}.id"})
-        entry: Dict[str, Any] = {"id": _validate_nonempty_string(obj["id"], f"{field}.id")}
+        _reject_unknown_keys(obj, _REPLY_TO_KEYS, field)
+        if ("id" in obj) == ("prompt" in obj):
+            raise _InvalidFragment(
+                f"{field} must have exactly one of id or prompt",
+                {"field": field},
+            )
+        if "prompt" in obj:
+            for key in ("version", "quote"):
+                if key in obj:
+                    raise _InvalidFragment(
+                        f"{field}.{key} is only valid with id",
+                        {"field": f"{field}.{key}"},
+                    )
+            prompt = obj["prompt"]
+            if not isinstance(prompt, str):
+                raise _InvalidFragment(
+                    f"{field}.prompt must be a string", {"field": f"{field}.prompt"}
+                )
+            normalized_prompt = _normalize_text_form(prompt)
+            if not normalized_prompt:
+                raise _InvalidFragment(
+                    f"{field}.prompt must be a non-empty string; "
+                    "blank strings are rejected, not treated as absent",
+                    {"field": f"{field}.prompt"},
+                )
+            entry: Dict[str, Any] = {"prompt": normalized_prompt}
+            if "by" in obj:
+                entry["by"] = _one_line_string(obj["by"], f"{field}.by")
+            entries.append(entry)
+            continue
+        if "by" in obj:
+            raise _InvalidFragment(
+                f"{field}.by is only valid with prompt", {"field": f"{field}.by"}
+            )
+        entry = {"id": _validate_nonempty_string(obj["id"], f"{field}.id")}
         if "version" in obj:
             version = obj["version"]
             if isinstance(version, bool) or not isinstance(version, (int, str)):
@@ -593,13 +637,14 @@ def _candidate_matches(
                     "expressed_at": str(metadata.get("expressed_at") or ""),
                     "ingested_at": str(metadata.get("ingested_at") or ""),
                     "body": _normalize_text_form(body),
+                    "reply_to": metadata.get("reply_to"),
                     "attachments": attachment_paths,
                 }
             )
     return matches, unreadable
 
 
-def _conflict_error(matches: List[Dict[str, Any]]) -> Dict[str, Any]:
+def _conflict_error(matches: List[Dict[str, Any]], *, different: str = "text") -> Dict[str, Any]:
     existing = [{"id": match["id"], "rel_path": match["rel_path"]} for match in matches]
     missing_identity = next((match for match in matches if not match["id"]), None)
     if missing_identity is not None:
@@ -608,19 +653,23 @@ def _conflict_error(matches: List[Dict[str, Any]]) -> Dict[str, Any]:
             f"{missing_identity['rel_path']}"
         )
         recovery = "restore a non-empty fragment id in the named file, or use a distinct message_id"
+        details: Dict[str, Any] = {"existing": existing}
     else:
         if len(matches) > 1:
             detail = (
                 f"{len(matches)} fragments already carry this source "
-                "channel/message_id with different text"
+                f"channel/message_id with different {different}"
             )
         else:
-            detail = "this source channel/message_id is already stored with different text"
+            detail = (
+                "this source channel/message_id is already stored with " f"different {different}"
+            )
         recovery = "reuse the stored fragment, or give this message a distinct message_id"
+        details = {"existing": existing, "reason": different}
     return create_error_response(
         ErrorCode.FRAGMENT_KEY_CONFLICT,
         detail,
-        {"existing": existing},
+        details,
         recovery,
     )
 
@@ -1004,6 +1053,8 @@ def add_fragment(data: Dict[str, Any]) -> Dict[str, Any]:
                 if matches:
                     if matches[0]["body"] != text:
                         return _conflict_error(matches)
+                    if matches[0]["reply_to"] != normalized.get("reply_to"):
+                        return _conflict_error(matches, different="reply_to")
                     return _deduplicated_envelope(result, matches[0], result["dedupe_check"], timer)
 
             staging = _stage_fragment_attachments(result, attachments, date_str, timer)

@@ -61,7 +61,7 @@ def _parse_frontmatter_from_text(text: str) -> dict[str, str]:
 
 def test_edit_journal_preserves_prior_content_in_history(tmp_path: Path) -> None:
     """After edit, the original content must be recoverable from revision files."""
-    journal_path = _write_journal(tmp_path / "journal.md")
+    journal_path = _write_journal(tmp_path / "life-index_2026-03-14_001.md")
 
     with patch("tools.edit_journal.mark_pending"):
         result = edit_journal(
@@ -91,7 +91,7 @@ def test_edit_journal_preserves_prior_content_in_history(tmp_path: Path) -> None
 
 def test_edit_journal_does_not_silently_overwrite_body(tmp_path: Path) -> None:
     """Replace-content must save the prior body in a revision file."""
-    journal_path = _write_journal(tmp_path / "journal.md")
+    journal_path = _write_journal(tmp_path / "life-index_2026-03-14_001.md")
 
     with patch("tools.edit_journal.mark_pending"):
         result = edit_journal(
@@ -124,7 +124,7 @@ def test_edit_journal_does_not_silently_overwrite_body(tmp_path: Path) -> None:
 
 def test_edit_journal_does_not_silently_overwrite_frontmatter(tmp_path: Path) -> None:
     """Frontmatter changes must save the prior frontmatter in a revision file."""
-    journal_path = _write_journal(tmp_path / "journal.md")
+    journal_path = _write_journal(tmp_path / "life-index_2026-03-14_001.md")
 
     with patch("tools.edit_journal.mark_pending"):
         result = edit_journal(
@@ -159,7 +159,7 @@ def test_edit_journal_does_not_silently_overwrite_frontmatter(tmp_path: Path) ->
 
 def test_revision_storage_is_human_readable_markdown(tmp_path: Path) -> None:
     """Revision files must be valid Markdown readable by any text editor."""
-    journal_path = _write_journal(tmp_path / "journal.md")
+    journal_path = _write_journal(tmp_path / "life-index_2026-03-14_001.md")
 
     with patch("tools.edit_journal.mark_pending"):
         result = edit_journal(
@@ -205,7 +205,7 @@ def test_edit_journal_append_content_snapshots_prior_body(tmp_path: Path) -> Non
     append_content). All 3 must snapshot prior content via save_revision_bytes().
     This test covers the append_content path.
     """
-    journal_path = _write_journal(tmp_path / "journal.md")
+    journal_path = _write_journal(tmp_path / "life-index_2026-03-14_001.md")
 
     with patch("tools.edit_journal.mark_pending"):
         result = edit_journal(
@@ -247,7 +247,7 @@ def test_revision_storage_can_be_deleted_without_corruption(tmp_path: Path) -> N
     solely for historical recovery. If deleted, the user loses revision
     history but never loses the current journal state.
     """
-    journal_path = _write_journal(tmp_path / "journal.md")
+    journal_path = _write_journal(tmp_path / "life-index_2026-03-14_001.md")
 
     with patch("tools.edit_journal.mark_pending"):
         result = edit_journal(

@@ -253,6 +253,37 @@ class TestPathFiltering:
 
         assert [item["title"] for item in search_l3_content("content", paths=[])] == ["All"]
 
+    def test_explicit_paths_drop_non_fragments(self, tmp_path: Path, monkeypatch):
+        """A caller-supplied path list is filtered by the one shared kind rule."""
+        fragment = _fragment(tmp_path, title="Fragment", date="2026-03-14", body="needle")
+        month = tmp_path / "Journals" / "2026" / "03"
+        digest = _write_fragment(
+            month / "digest_2026-03-14.md",
+            title="Digest",
+            date="2026-03-14",
+            body="needle",
+        )
+        derived = _write_fragment(
+            month / "index_2026-03.md",
+            title="Index",
+            date="2026-03-14",
+            body="needle",
+        )
+        revision = _write_fragment(
+            month / ".revisions" / "life-index_2026-03-14_001.md",
+            title="Revision",
+            date="2026-03-14",
+            body="needle",
+        )
+        monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(tmp_path))
+
+        results = search_l3_content(
+            "needle",
+            paths=[str(fragment), str(digest), str(derived), str(revision)],
+        )
+
+        assert [item["title"] for item in results] == ["Fragment"]
+
 
 class TestErrorHandling:
     """Tests for error handling"""

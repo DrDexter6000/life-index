@@ -36,7 +36,7 @@ def _index_b_refresh_fixture() -> dict:
 
 
 def test_edit_response_has_all_required_fields(tmp_path: Path) -> None:
-    journal_path = tmp_path / "journal.md"
+    journal_path = tmp_path / "life-index_2026-03-14_001.md"
     journal_path.write_text(
         '---\ntitle: "Original"\ndate: 2026-03-14\n---\n\n\nBody\n',
         encoding="utf-8",
@@ -56,7 +56,7 @@ def test_edit_response_has_all_required_fields(tmp_path: Path) -> None:
 
 
 def test_edit_result_matches_golden_snapshot(tmp_path: Path) -> None:
-    journal_path = tmp_path / "journal.md"
+    journal_path = tmp_path / "life-index_2026-03-14_001.md"
     journal_path.write_text(
         '---\ntitle: "Original"\ndate: 2026-03-14\n---\n\n\nBody\n',
         encoding="utf-8",

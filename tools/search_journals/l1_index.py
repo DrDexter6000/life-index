@@ -4,12 +4,17 @@ Life Index - Search Journals Tool - L1 Index
 一级索引搜索模块（by-topic索引）
 """
 
+import os
 import re
 from pathlib import Path
 from typing import Any, Dict, List
 
 # 导入配置 (relative imports from tools/lib)
 from ..lib.paths import get_user_data_dir, get_journals_dir, get_by_topic_dir
+from ..lib.journal_files import (
+    JournalFileKind,
+    is_live_fragment_path,
+)
 from ..lib.path_contract import merge_journal_path_fields
 from ..write_journal.index_updater import build_index_filename
 from .utils import annotate_kind_and_display_label
@@ -18,6 +23,26 @@ from .utils import annotate_kind_and_display_label
 BY_TOPIC_DIR = get_by_topic_dir()
 USER_DATA_DIR = get_user_data_dir()
 JOURNALS_DIR = get_journals_dir()
+
+
+def _fragment_pointers(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Drop index-pointer results whose target is not a live fragment.
+
+    ``kind`` is the one shared file-name kind attached by
+    :func:`annotate_kind_and_display_label`; the shared live-admission rule
+    (the same predicate the derived stores use) additionally rejects a pointer
+    into a dot-directory such as ``.revisions/``, even when its file name looks
+    like a fragment's.
+    """
+    journals_dir = Path(os.path.normpath(get_journals_dir())).resolve()
+    admitted: List[Dict[str, Any]] = []
+    for item in items:
+        if item.get("kind") != JournalFileKind.FRAGMENT.value:
+            continue
+        target = Path(str(item.get("path") or "")).resolve()
+        if is_live_fragment_path(target, journals_dir):
+            admitted.append(item)
+    return admitted
 
 
 def scan_all_indices() -> List[Dict[str, Any]]:
@@ -63,8 +88,8 @@ def scan_all_indices() -> List[Dict[str, Any]]:
 
     # An index line is a pointer: kind comes from the file name and the label
     # from the metadata cache by path (file-name fallback), never from opening
-    # the journal.
-    return annotate_kind_and_display_label(results)
+    # the journal. A pointer whose target is not a fragment is not a result.
+    return _fragment_pointers(annotate_kind_and_display_label(results))
 
 
 def search_l1_index(query_type: str, query_value: str) -> List[Dict[str, Any]]:
@@ -109,5 +134,5 @@ def search_l1_index(query_type: str, query_value: str) -> List[Dict[str, Any]]:
         )
 
     # Same pointer rule as scan_all_indices: file-name kind, cache label with
-    # file-name fallback.
-    return annotate_kind_and_display_label(results)
+    # file-name fallback, and only fragment targets are results.
+    return _fragment_pointers(annotate_kind_and_display_label(results))

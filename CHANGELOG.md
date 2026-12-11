@@ -8,6 +8,20 @@ Versioning follows [`docs/VERSIONING.md`](docs/VERSIONING.md). Earlier explorato
 
 ### What users get
 
+- **Fragments can record the question they answer, and digest-era guards are in
+  place.** `fragment add` accepts a second `reply_to` entry form,
+  `{"prompt": "<question as asked>", "by": "<who asked>"}`, for an answer to a
+  question the host agent asked in conversation that has no stored entry; the
+  existing `{"id": ...}` form and the shape-only rule are unchanged, and both
+  forms are read back verbatim (`journal get` / `batch-get`). A retry under the
+  same `source.channel` + `source.message_id` must carry the same `reply_to`,
+  otherwise it is the same key conflict as different text. `edit` now refuses
+  any target that is not a live fragment — a digest, a derived index, a
+  `.revisions/` copy or any other file — with `E0001` and `details.kind`,
+  writing nothing and creating no revision. Search (default, levels 1–3,
+  `--no-index`, the metadata cache and FTS rows, `journal list --recent`) never
+  returns a non-fragment, including when an explicit candidate path list or a
+  stale by-topic page points at one.
 - **The charter now separates structural checks from evaluation.** APEX §6
   ("Evaluation is Advisory, not a Gate") gains a scope note: structural
   validation on writes to authoritative data — a user quote must exist verbatim

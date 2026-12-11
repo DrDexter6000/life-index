@@ -285,14 +285,17 @@ class TestR3QueuedPathIsAlwaysReread:
 
 class TestR5R6EditAdmissionAndReport:
     @pytest.mark.parametrize(
-        "rel_path",
+        ("rel_path", "kind"),
         [
-            "Journals/2026/03/digest_2026-03-04.md",
-            "Journals/2026/03/index_2026-03.md",
-            "Journals/2026/03/.revisions/life-index_2026-03-04_001_20260305_101500_000000.md",
+            ("Journals/2026/03/digest_2026-03-04.md", "digest"),
+            ("Journals/2026/03/index_2026-03.md", "derived_index"),
+            (
+                "Journals/2026/03/.revisions/life-index_2026-03-04_001_20260305_101500_000000.md",
+                "unknown",
+            ),
         ],
     )
-    def test_edit_skips_non_fragment_files(self, isolated_data_dir, rel_path):
+    def test_edit_refuses_non_fragment_files(self, isolated_data_dir, rel_path, kind):
         from tools.edit_journal import edit_journal
         from tools.lib.metadata_cache import init_metadata_cache
         from tools.lib.paths import get_fts_db_path
@@ -303,18 +306,22 @@ class TestR5R6EditAdmissionAndReport:
             '---\ntitle: "derived"\ndate: "2026-03-04"\ntopic: [life]\n---\n\nbody\n',
             encoding="utf-8",
         )
+        before = path.read_bytes()
+        journals_dir = isolated_data_dir / "Journals"
+        tree_before = sorted(
+            p.relative_to(journals_dir).as_posix() for p in journals_dir.rglob("*")
+        )
 
         result = edit_journal(journal_path=path, frontmatter_updates={"title": "edited"})
 
-        assert result["success"] is True, result.get("error")
-        assert result["error"] is None
-        assert result["fts_row_updated"] is False
-        assert result["pending_marked"] is False
-        assert result["fts_row"] == {
-            "status": "skipped",
-            "reason": "not_a_live_fragment",
-            "recovery": None,
-        }
+        assert result["success"] is False
+        assert result["error"]["code"] == "E0001"
+        assert result["error"]["details"] == {"path": str(path), "kind": kind}
+        assert path.read_bytes() == before, "a non-fragment target is never rewritten"
+        assert (
+            sorted(p.relative_to(journals_dir).as_posix() for p in journals_dir.rglob("*"))
+            == tree_before
+        ), "no revision or derived file is created"
         assert _pending() == []
 
         rel_db_path = str(path.relative_to(isolated_data_dir)).replace("\\", "/")
