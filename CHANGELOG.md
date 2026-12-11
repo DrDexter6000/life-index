@@ -8,6 +8,17 @@ Versioning follows [`docs/VERSIONING.md`](docs/VERSIONING.md). Earlier explorato
 
 ### What users get
 
+- **The charter now separates structural checks from evaluation.** APEX §6
+  ("Evaluation is Advisory, not a Gate") gains a scope note: structural
+  validation on writes to authoritative data — a user quote must exist verbatim
+  in the cited fragment, a cited id must exist, and a file must match the format
+  of its kind — is not an evaluation of agent output and may refuse a write;
+  every other gate still falls under §6. `CHARTER.md` §4.2 now also states that
+  the `.revisions/` directory keeping a C8 document's old versions is an
+  addition, not a top-level structure change. Charter v1.15.0 → v1.16.0
+  (revision 16), Owner-approved 2026-12-11; no runtime, CLI, data, route, or
+  implementation change.
+
 - **A search no longer walks the whole metadata cache.** The cached L2 layer now
   narrows candidates in SQL (date range, `query` substring over title/abstract/
   tags/location, and the topic/project/tags/mood/people/location/weather

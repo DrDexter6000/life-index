@@ -30,9 +30,9 @@ RATIFIED_CORE_DOMAINS = (
     ("C8", "User-owned standing documents"),
 )
 EXPECTED_CHARTER_METADATA = {
-    "版本": "v1.15.0",
-    "批准日期": "2026-12-10",
-    "修订次数": "15",
+    "版本": "v1.16.0",
+    "批准日期": "2026-12-11",
+    "修订次数": "16",
 }
 EXPECTED_CHARTER_DATA_SOVEREIGNTY_RULE_BLOCK = "\n".join(
     (
@@ -53,6 +53,21 @@ EXPECTED_CHARTER_DATA_SOVEREIGNTY_RULE_BLOCK = "\n".join(
         "- ⚠️ Life Index 建议在条件允许时使用本地模型",
         "- ⚠️ 安装与备份文档必须写明上述两点",
     )
+)
+EXPECTED_CHARTER_APEX_SIX_SCOPE_NOTE = (
+    "   - **范围**：本条所说的评估，是对 agent 产出质量的判断。"
+    "向权威数据写入时的结构校验不在其列："
+    "标明出自某条碎片的用户原话必须逐字存在于该碎片的原文中，"
+    "所引的编号必须存在，文件必须合乎其种类的格式；"
+    "校验不通过的写入可以被拒绝。"
+    "这类校验的判据不随模型能力变化"
+    "（一句话是否逐字出现在原文里，与写它的模型强弱无关），"
+    '因此不属于"以当下能力标定的闸门"。'
+    "除此之外的任何把关，仍适用本条。"
+)
+EXPECTED_CHARTER_SECTION_4_2_STRUCTURE_RULE = (
+    "- ❌ `~/Documents/Life-Index/` 目录顶层结构变更（经 §5.2 实质门槛列入 §1.10 C8 "
+    "清单的常设文档，及保存其旧版的 `.revisions/` 目录，属于增补，不改变既有结构，不在此列）"
 )
 STRUCTURED_INPUT_AUTHORITY_RULE = "\n".join(
     (
@@ -632,12 +647,28 @@ def test_charter_header_records_latest_owner_ratification() -> None:
         assert actual == expected
 
     latest_revision = _charter_metadata_value(charter, "最近修订")
-    assert latest_revision.startswith("2026-12-10")
-    assert "§1.1" in latest_revision
-    assert "cloud mirroring" in latest_revision
+    assert latest_revision.startswith("2026-12-11")
+    assert "APEX §6" in latest_revision
+    assert "structural validation" in latest_revision
     assert "owner" in latest_revision.casefold()
     previous_revisions = _charter_metadata_value(charter, "此前修订")
-    assert previous_revisions.startswith("2026-11-12 — Owner directed single-source pointers")
+    assert previous_revisions.startswith(
+        "2026-12-10 — Owner approved the §1.1 data-backup position"
+    )
+
+
+def test_charter_amendment_16_scope_and_revision_directory_notes() -> None:
+    charter = AUTHORITY_PATHS["charter"].read_text(encoding="utf-8")
+    apex = _charter_section(
+        charter,
+        "## 北极星（Agent-Native 最高不变量 · APEX）",
+        "## 第一章：不变量（Invariants）",
+    )
+    assert apex.count(EXPECTED_CHARTER_APEX_SIX_SCOPE_NOTE) == 1
+
+    section_4_2 = _charter_section(charter, "### §4.2 数据违宪", "### §4.3 治理违宪")
+    assert section_4_2.count(EXPECTED_CHARTER_SECTION_4_2_STRUCTURE_RULE) == 1
+    assert "C8 清单的常设文档属于增补" not in charter
 
 
 def test_charter_section_1_1_states_the_data_backup_position() -> None:
@@ -677,6 +708,7 @@ def test_charter_records_structured_input_authority_and_substantive_gate() -> No
     assert "*修订 13：2026-11-12" in charter
     assert "*修订 14：2026-11-12" in charter
     assert "*修订 15：2026-12-10" in charter
+    assert "*修订 16：2026-12-11" in charter
 
 
 def test_admission_block_records_c8_and_journal_kinds_gate_record() -> None:
