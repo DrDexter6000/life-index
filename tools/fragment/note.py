@@ -49,6 +49,7 @@ from ..lib.journal_rewrite import (
 )
 from ..lib.logger import get_logger
 from ..lib.paths import get_journals_dir
+from ..lib.quote_check import quote_in_original
 from ..lib.timing import Timer
 from ..lib.workflow_signals import SideEffectExecutionStatus, derive_write_statuses
 from ..write_journal.core import _record_side_effect
@@ -346,7 +347,7 @@ def _basis_records(
                 )
             )
         quote = basis["quote"]
-        if quote not in normalize_lf(original):
+        if not quote_in_original(quote, metadata, body):
             raise _NoteRefused(
                 _mismatch_response(
                     f"{field}.quote does not occur verbatim in the original text of" f" {rel_path}",

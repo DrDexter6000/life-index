@@ -42,6 +42,7 @@ EXPECTED_CORE_REFS = {
     "attachment": ("C3",),
     "backup": ("C6",),
     "confirm": ("C1", "C2"),
+    "digest": ("C1", "C2"),
     "edit": ("C1", "C2"),
     "entity": ("C5",),
     "entity-graph-eval": ("C5", "C7"),

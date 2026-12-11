@@ -12,6 +12,7 @@ from typing import Any, Dict
 from ..lib.config import ensure_dirs
 from ..lib.errors import ErrorCode, create_error_response
 from ..lib.paths import get_journals_dir, get_user_data_dir
+from ..lib.stdin_text import read_stdin_utf8
 
 
 def _load_payload(args: argparse.Namespace) -> Dict[str, Any]:
@@ -19,7 +20,9 @@ def _load_payload(args: argparse.Namespace) -> Dict[str, Any]:
     payload: Dict[str, Any]
     if args.data is not None:
         if args.data == "-":
-            payload = json.loads(sys.stdin.read())
+            # Piped input is UTF-8; the text-mode stream would decode it with
+            # the console code page (GBK) and store mojibake.
+            payload = json.loads(read_stdin_utf8())
         elif args.data.startswith("@"):
             with open(args.data[1:], "r", encoding="utf-8") as handle:
                 payload = json.load(handle)
@@ -49,6 +52,15 @@ def _emit_json(payload: dict) -> None:
         print(fallback_text)
 
 
+def _stdin_not_utf8_response(exc: UnicodeDecodeError) -> dict:
+    """One invalid-input refusal for a stdin payload that is not UTF-8."""
+    return create_error_response(
+        ErrorCode.INVALID_INPUT,
+        f"stdin 不是合法 UTF-8：{exc}",
+        details={"field": "data"},
+    )
+
+
 def _cmd_add(args: argparse.Namespace) -> int:
     """Execute fragment add."""
     ensure_dirs()
@@ -62,6 +74,9 @@ def _cmd_add(args: argparse.Namespace) -> int:
                 details={"raw_input": (args.data or "")[:200]},
             )
         )
+        return 1
+    except UnicodeDecodeError as exc:
+        _emit_json(_stdin_not_utf8_response(exc))
         return 1
     except FileNotFoundError:
         _emit_json(
@@ -93,6 +108,9 @@ def _cmd_note(args: argparse.Namespace) -> int:
                 details={"raw_input": (args.data or "")[:200]},
             )
         )
+        return 1
+    except UnicodeDecodeError as exc:
+        _emit_json(_stdin_not_utf8_response(exc))
         return 1
     except FileNotFoundError:
         _emit_json(

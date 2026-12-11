@@ -11,6 +11,11 @@ from pathlib import Path
 
 JOURNAL_FILENAME_RE = re.compile(r"^life-index_(\d{4}-\d{2}-\d{2})_\d+\.md$")
 
+# The one canonical day-digest filename rule (``docs/ARCHITECTURE.md`` §4.2).
+# Other ``digest_*`` names still classify as a digest kind, but only a file
+# matching this rule is a day digest the digest commands read or write.
+DIGEST_FILENAME_RE = re.compile(r"^digest_(\d{4}-\d{2}-\d{2})\.md$")
+
 DIGEST_FILENAME_PREFIX = "digest_"
 DERIVED_INDEX_FILENAME_PREFIXES = ("index_", "monthly_", "yearly_")
 
@@ -59,6 +64,16 @@ def fragment_date_from_filename(path: Path) -> str | None:
     filename regex.
     """
     match = JOURNAL_FILENAME_RE.match(Path(path).name)
+    return match.group(1) if match else None
+
+
+def digest_date_from_filename(path: Path) -> str | None:
+    """Return the ``YYYY-MM-DD`` day a day-digest filename carries, else None.
+
+    Uses the one canonical day-digest filename rule (``DIGEST_FILENAME_RE``),
+    the way ``fragment_date_from_filename`` uses ``JOURNAL_FILENAME_RE``.
+    """
+    match = DIGEST_FILENAME_RE.match(Path(path).name)
     return match.group(1) if match else None
 
 
@@ -135,13 +150,15 @@ def _iter_live_markdown_entries(
             continue
 
 
-def _iter_live_markdown(root: Path) -> Iterator[Path]:
+def _iter_live_markdown(root: Path, unreadable: list[Path] | None = None) -> Iterator[Path]:
     """Yield .md files under root without descending into dot-directories.
 
     Files inside a directory whose name starts with a dot (for example
     ``.revisions/``) are never live journal-tree files of any kind.
+    ``unreadable`` is handed to the shared walk (see
+    :func:`_iter_live_markdown_entries`).
     """
-    for entry in _iter_live_markdown_entries(root):
+    for entry in _iter_live_markdown_entries(root, unreadable):
         yield Path(entry.path)
 
 
@@ -206,14 +223,20 @@ def _normalize_kinds(kinds: Iterable[JournalFileKind]) -> frozenset[JournalFileK
 def iter_journal_files_of_kind(
     journals_dir: Path,
     kinds: Iterable[JournalFileKind] = (JournalFileKind.FRAGMENT,),
+    unreadable: list[Path] | None = None,
 ) -> Iterator[Path]:
     """Yield live files of the given kinds under a Journals directory.
 
     Default is fragments only; callers wanting another kind must ask for it
     by name. Order is stable (sorted by path).
+
+    ``unreadable`` (when supplied) collects every path the underlying walk
+    could not list (a directory) or inspect (an entry). It is filled before
+    the first path is yielded, and a caller must never treat a collected path
+    as gone: a day whose folder could not be listed is unknown, not empty.
     """
     wanted = _normalize_kinds(kinds)
-    for path in sorted(_iter_live_markdown(journals_dir)):
+    for path in sorted(_iter_live_markdown(journals_dir, unreadable)):
         if classify_journal_path(path) in wanted:
             yield path
 
@@ -226,17 +249,19 @@ def iter_journal_files(journals_dir: Path) -> Iterator[Path]:
 def iter_year_journal_files(
     year_dir: Path,
     kinds: Iterable[JournalFileKind] = (JournalFileKind.FRAGMENT,),
+    unreadable: list[Path] | None = None,
 ) -> Iterator[Path]:
     """Yield live files of the given kinds under one year directory, sorted."""
-    yield from iter_journal_files_of_kind(year_dir, kinds)
+    yield from iter_journal_files_of_kind(year_dir, kinds, unreadable)
 
 
 def iter_month_journal_files(
     month_dir: Path,
     kinds: Iterable[JournalFileKind] = (JournalFileKind.FRAGMENT,),
+    unreadable: list[Path] | None = None,
 ) -> Iterator[Path]:
     """Yield live files of the given kinds under one month directory, sorted."""
-    yield from iter_journal_files_of_kind(month_dir, kinds)
+    yield from iter_journal_files_of_kind(month_dir, kinds, unreadable)
 
 
 def has_journal_files(

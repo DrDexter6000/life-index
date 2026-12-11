@@ -13,7 +13,8 @@ This module re-exports them for backward compatibility.
 """
 
 import os
-from typing import Dict, Any
+import re
+from typing import Any, Dict
 
 import yaml
 
@@ -220,6 +221,76 @@ def save_default_location(location: str) -> None:
 
 
 # =============================================================================
+# Digest configuration
+# =============================================================================
+
+# The digest day boundary: wall-clock hours that still belong to the previous
+# day. The rule is stated in ``docs/ARCHITECTURE.md`` (*Day attribution and
+# ordering*); the setting key is documented in ``docs/API.md``.
+DEFAULT_DAY_BOUNDARY = "04:00"
+
+_DAY_BOUNDARY_RE = re.compile(r"^([0-9]{1,2}):([0-9]{2})$")
+_DAY_BOUNDARY_MAX_HOUR = 23
+_DAY_BOUNDARY_MAX_MINUTE = 59
+
+
+class DayBoundaryConfigError(ValueError):
+    """The ``digest.day_boundary`` setting is not a canonical ``HH:MM`` time.
+
+    ``value`` is the setting exactly as the config file carried it, so the
+    caller can report it without re-reading the file.
+    """
+
+    def __init__(self, value: Any, config_file: str):
+        super().__init__(
+            f"digest.day_boundary must be a quoted HH:MM time between 00:00 and 23:59,"
+            f" got {value!r} in {config_file}"
+        )
+        self.value = value
+        self.config_file = config_file
+
+
+def get_day_boundary() -> str:
+    """The configured digest day boundary as canonical ``HH:MM``.
+
+    Stateless: the config file is resolved through :func:`get_config_file`
+    and re-read on every call, so a setting changed after this process
+    imported the module is seen. There is no environment override and no
+    process cache — the user config file is the one authority.
+
+    Defaults to ``DEFAULT_DAY_BOUNDARY`` when the key is absent. A value that
+    is not a ``HH:MM`` time between ``00:00`` and ``23:59`` raises
+    :class:`DayBoundaryConfigError`; ``H:MM`` is canonicalised to ``HH:MM``
+    (so a config that says ``4:00`` means ``04:00``).
+    """
+    config_file = get_config_file()
+    config = load_yaml_config(config_file)
+    section = config.get("digest") if isinstance(config, dict) else None
+    if section is None:
+        return DEFAULT_DAY_BOUNDARY
+    if not isinstance(section, dict):
+        raise DayBoundaryConfigError(section, str(config_file))
+    raw = section.get("day_boundary", DEFAULT_DAY_BOUNDARY)
+    return canonical_day_boundary(raw, config_file=str(config_file))
+
+
+def canonical_day_boundary(value: Any, *, config_file: str = "") -> str:
+    """``value`` as canonical ``HH:MM``; raises :class:`DayBoundaryConfigError`.
+
+    Shared by the config accessor and the digest commands' own validation so
+    "what is a legal day boundary" has one implementation.
+    """
+    if isinstance(value, str):
+        match = _DAY_BOUNDARY_RE.match(value)
+        if match:
+            hour = int(match.group(1))
+            minute = int(match.group(2))
+            if hour <= _DAY_BOUNDARY_MAX_HOUR and minute <= _DAY_BOUNDARY_MAX_MINUTE:
+                return f"{hour:02d}:{minute:02d}"
+    raise DayBoundaryConfigError(value, config_file)
+
+
+# =============================================================================
 # Re-exports for backward compatibility
 # =============================================================================
 
@@ -247,6 +318,11 @@ __all__ = [
     "get_llm_config",
     "save_llm_config",
     "save_default_location",
+    # Digest
+    "DEFAULT_DAY_BOUNDARY",
+    "DayBoundaryConfigError",
+    "canonical_day_boundary",
+    "get_day_boundary",
     # Paths (re-exported from paths.py)
     "USER_DATA_DIR",
     "PROJECT_ROOT",

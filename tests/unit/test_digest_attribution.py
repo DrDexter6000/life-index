@@ -1,0 +1,365 @@
+"""Day attribution and in-day ordering for digest sources.
+
+Rows 1-10 of the digest test matrix. The rules are stated in
+``docs/ARCHITECTURE.md`` (*Day attribution and ordering*).
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from tests.unit.digest_test_support import (
+    FRAGMENT_A_ID,
+    FRAGMENT_B_ID,
+    fragment_content,
+    marker,
+    rel_path,
+    write_fragment,
+    write_payload,
+)
+from tools.digest.attribution import attribute_fragment
+from tools.digest.files import digest_path
+from tools.digest.prepare import prepare_day
+from tools.digest.write import write_digest
+from tools.lib.frontmatter import parse_frontmatter
+
+DAY = "2026-03-07"
+
+
+def _attribute(path: Path, boundary: str = "04:00"):
+    metadata, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
+    return attribute_fragment(path, metadata, boundary)
+
+
+def test_boundary_0359_belongs_to_previous_day(isolated_data_dir: Path):
+    """``03:59`` belongs to the previous day; ``04:00`` starts the new one."""
+    before = write_fragment(
+        isolated_data_dir,
+        wall_day=DAY,
+        seq=1,
+        content=fragment_content(
+            fragment_id=FRAGMENT_A_ID, wall=f"{DAY}T03:59:00", text="almost morning"
+        ),
+    )
+    at_boundary = write_fragment(
+        isolated_data_dir,
+        wall_day=DAY,
+        seq=2,
+        content=fragment_content(
+            fragment_id=FRAGMENT_B_ID, wall=f"{DAY}T04:00:00", text="the day starts"
+        ),
+    )
+
+    assert _attribute(before).day == "2026-03-06"
+    assert _attribute(at_boundary).day == DAY
+    assert _attribute(before).rule == "expressed_at"
+
+
+def test_next_calendar_day_folder_fragment_attributed_back(isolated_data_dir: Path):
+    """A fragment filed under D+1 with a 02:30 wall clock belongs to D."""
+    path = write_fragment(
+        isolated_data_dir,
+        wall_day="2026-03-08",
+        seq=1,
+        content=fragment_content(
+            fragment_id=FRAGMENT_A_ID, wall="2026-03-08T02:30:00", text="late night"
+        ),
+    )
+    assert _attribute(path).day == DAY
+
+    today = prepare_day(DAY)
+    tomorrow = prepare_day("2026-03-08")
+    assert [item["path"] for item in today["fragments"]] == [rel_path(isolated_data_dir, path)]
+    assert tomorrow["fragments"] == []
+
+
+def test_month_rollover_fragment_in_next_month_folder(isolated_data_dir: Path):
+    """A 2026-03-01T02:00 wall clock belongs to 2026-02-28, scanned from 2026/02 + 2026/03."""
+    path = write_fragment(
+        isolated_data_dir,
+        wall_day="2026-03-01",
+        seq=1,
+        content=fragment_content(
+            fragment_id=FRAGMENT_A_ID,
+            wall="2026-03-01T02:00:00",
+            text="month rollover",
+            offset="+09:00",
+        ),
+    )
+    assert _attribute(path).day == "2026-02-28"
+
+    snapshot = prepare_day("2026-02-28")
+    assert [item["path"] for item in snapshot["fragments"]] == [rel_path(isolated_data_dir, path)]
+    # The fragment's own month folder is the *next* one, which the day scan reads.
+    assert snapshot["fragments"][0]["attribution"]["folder_month"] == "2026/03"
+    assert prepare_day("2026-03-01")["fragments"] == []
+
+
+def test_year_rollover_fragment_in_next_year_folder(isolated_data_dir: Path):
+    """A 2026-01-01T03:00 wall clock belongs to 2025-12-31; the digest lands in 2025/12."""
+    path = write_fragment(
+        isolated_data_dir,
+        wall_day="2026-01-01",
+        seq=1,
+        content=fragment_content(
+            fragment_id=FRAGMENT_A_ID,
+            wall="2026-01-01T03:00:00",
+            text="year rollover",
+            offset="+00:00",
+        ),
+    )
+    assert _attribute(path).day == "2025-12-31"
+
+    prepared = prepare_day("2025-12-31")
+    assert [item["path"] for item in prepared["fragments"]] == [rel_path(isolated_data_dir, path)]
+    body = f"> year rollover {marker(FRAGMENT_A_ID)}"
+    result = write_digest(write_payload(prepared, body))
+    assert result["success"] is True, result
+    assert result["rel_path"] == "Journals/2025/12/digest_2025-12-31.md"
+    assert digest_path("2025-12-31").is_file()
+
+
+def test_legacy_time_without_offset_uses_wall_clock(isolated_data_dir: Path):
+    """``date`` + legacy ``time`` uses the wall clock and the boundary."""
+    early = write_fragment(
+        isolated_data_dir,
+        wall_day=DAY,
+        seq=1,
+        content=(
+            "---\n"
+            "schema_version: 3\n"
+            'kind: "fragment"\n'
+            f'id: "{FRAGMENT_A_ID}"\n'
+            f"date: {DAY}\n"
+            'time: "03:30"\n'
+            "---\n"
+            "\n"
+            "legacy early\n"
+        ),
+    )
+    late = write_fragment(
+        isolated_data_dir,
+        wall_day=DAY,
+        seq=2,
+        content=(
+            "---\n"
+            "schema_version: 3\n"
+            'kind: "fragment"\n'
+            f'id: "{FRAGMENT_B_ID}"\n'
+            f"date: {DAY}\n"
+            'time: "23:45"\n'
+            "---\n"
+            "\n"
+            "legacy late\n"
+        ),
+    )
+    early_attribution = _attribute(early)
+    assert (early_attribution.rule, early_attribution.day) == ("date_plus_time", "2026-03-06")
+    assert (early_attribution.instant_source, early_attribution.has_offset) == ("wall_clock", False)
+    assert early_attribution.wall_clock == "2026-03-07T03:30:00"
+
+    late_attribution = _attribute(late)
+    assert (late_attribution.rule, late_attribution.day) == ("date_plus_time", DAY)
+
+
+def test_legacy_integer_time_uses_the_shared_reader(isolated_data_dir: Path):
+    """An integer ``time`` is minutes (<= 1439) or seconds, exactly as aggregate reads it."""
+    minutes = write_fragment(
+        isolated_data_dir,
+        wall_day=DAY,
+        seq=1,
+        content=(
+            "---\n"
+            "schema_version: 3\n"
+            'kind: "fragment"\n'
+            f'id: "{FRAGMENT_A_ID}"\n'
+            f"date: {DAY}\n"
+            "time: 90\n"
+            "---\n"
+            "\n"
+            "minutes\n"
+        ),
+    )
+    assert _attribute(minutes).wall_clock == "2026-03-07T01:30:00"
+    assert _attribute(minutes).day == "2026-03-06"
+
+
+def test_legacy_date_only_not_boundary_shifted(isolated_data_dir: Path):
+    """A plain date with no time is that date, never shifted by the boundary."""
+    path = write_fragment(
+        isolated_data_dir,
+        wall_day=DAY,
+        seq=1,
+        content=(
+            "---\n"
+            "schema_version: 3\n"
+            'kind: "fragment"\n'
+            f'id: "{FRAGMENT_A_ID}"\n'
+            f"date: {DAY}\n"
+            "---\n"
+            "\n"
+            "date only\n"
+        ),
+    )
+    attribution = _attribute(path)
+    assert attribution.rule == "date_only"
+    assert attribution.day == DAY
+    assert attribution.instant_source == "day_start"
+    assert attribution.instant_utc == f"{DAY}T00:00:00Z"
+    assert attribution.wall_clock is None
+
+
+def test_legacy_datetime_in_date_field(isolated_data_dir: Path):
+    """A date-time stored in ``date`` is read as a wall clock (rule ``date_time``)."""
+    path = write_fragment(
+        isolated_data_dir,
+        wall_day=DAY,
+        seq=1,
+        content=(
+            "---\n"
+            "schema_version: 3\n"
+            'kind: "fragment"\n'
+            f'id: "{FRAGMENT_A_ID}"\n'
+            f"date: {DAY}T02:00:00\n"
+            "---\n"
+            "\n"
+            "datetime in date\n"
+        ),
+    )
+    attribution = _attribute(path)
+    assert (attribution.rule, attribution.day) == ("date_time", "2026-03-06")
+    assert attribution.has_offset is False
+
+
+def test_repeated_wall_clock_orders_by_instant(isolated_data_dir: Path):
+    """The same wall clock at two offsets keeps one day and orders by instant."""
+    first = write_fragment(
+        isolated_data_dir,
+        wall_day="2026-10-25",
+        seq=1,
+        content=fragment_content(
+            fragment_id=FRAGMENT_A_ID,
+            wall="2026-10-25T02:30:00",
+            text="first pass",
+            offset="+02:00",
+        ),
+    )
+    second = write_fragment(
+        isolated_data_dir,
+        wall_day="2026-10-25",
+        seq=2,
+        content=fragment_content(
+            fragment_id=FRAGMENT_B_ID,
+            wall="2026-10-25T02:30:00",
+            text="second pass",
+            offset="+01:00",
+        ),
+    )
+    assert _attribute(first).day == "2026-10-24"
+    assert _attribute(second).day == "2026-10-24"
+
+    inputs = prepare_day("2026-10-24")["fragments"]
+    assert [item["path"] for item in inputs] == [
+        rel_path(isolated_data_dir, first),
+        rel_path(isolated_data_dir, second),
+    ]
+    assert [item["instant_utc"] for item in inputs] == [
+        "2026-10-25T00:30:00Z",
+        "2026-10-25T01:30:00Z",
+    ]
+
+
+def test_missing_date_falls_back_to_filename(isolated_data_dir: Path):
+    """With no usable date field the filename date attributes the fragment."""
+    path = write_fragment(
+        isolated_data_dir,
+        wall_day=DAY,
+        seq=1,
+        content=(
+            "---\n"
+            "schema_version: 3\n"
+            'kind: "fragment"\n'
+            f'id: "{FRAGMENT_A_ID}"\n'
+            "---\n"
+            "\n"
+            "no date field\n"
+        ),
+    )
+    attribution = _attribute(path)
+    assert (attribution.rule, attribution.day) == ("filename_date", DAY)
+    assert attribution.instant_source == "day_start"
+    assert attribution.file_date == DAY
+
+
+def test_an_unparsable_date_value_falls_through_to_the_filename(isolated_data_dir: Path):
+    """A date that does not parse never refuses the day; it falls through."""
+    path = write_fragment(
+        isolated_data_dir,
+        wall_day=DAY,
+        seq=1,
+        content=(
+            "---\n"
+            "schema_version: 3\n"
+            'kind: "fragment"\n'
+            f'id: "{FRAGMENT_A_ID}"\n'
+            'date: "last tuesday"\n'
+            "---\n"
+            "\n"
+            "garbled date\n"
+        ),
+    )
+    attribution = _attribute(path)
+    assert (attribution.rule, attribution.day) == ("filename_date", DAY)
+
+
+def test_day_order_ties_break_by_rel_path(isolated_data_dir: Path):
+    """Equal instants order by ``rel_path`` (a string, so every OS agrees)."""
+    first = write_fragment(
+        isolated_data_dir,
+        wall_day=DAY,
+        seq=1,
+        content=fragment_content(
+            fragment_id=FRAGMENT_A_ID, wall=f"{DAY}T09:15:00", text="first file"
+        ),
+    )
+    second = write_fragment(
+        isolated_data_dir,
+        wall_day=DAY,
+        seq=2,
+        content=fragment_content(
+            fragment_id=FRAGMENT_B_ID, wall=f"{DAY}T09:15:00", text="second file"
+        ),
+    )
+    inputs = prepare_day(DAY)["fragments"]
+    assert [item["path"] for item in inputs] == [
+        rel_path(isolated_data_dir, first),
+        rel_path(isolated_data_dir, second),
+    ]
+    assert inputs[0]["instant_utc"] == inputs[1]["instant_utc"]
+
+
+def test_empty_day_is_complete_and_lists_nothing(isolated_data_dir: Path):
+    """A day with no fragments is a legal, complete, empty snapshot."""
+    prepared = prepare_day(DAY)
+    assert prepared["snapshot"] == {
+        "complete": True,
+        "day_boundary": "04:00",
+        "inputs": [],
+        "existing": None,
+    }
+    assert prepared["fragments"] == []
+    assert prepared["problems"] == []
+    assert prepared["inputs_total"] == 0
+    assert prepared["existing"] is None
+    assert prepared["scan"] == {"complete": True, "unreadable_paths": [], "problems": []}
+
+
+@pytest.mark.parametrize("bad", ["2026-3-7", "2026-03-32", "2026-02-30", "", "yesterday", None])
+def test_prepare_refuses_a_non_calendar_day(isolated_data_dir: Path, bad):
+    """``--date`` accepts nothing but a calendar ``YYYY-MM-DD``."""
+    prepared = prepare_day(bad)
+    assert prepared["success"] is False
+    assert prepared["error"]["code"] == "E0001"
+    assert prepared["error"]["details"]["field"] == "date"

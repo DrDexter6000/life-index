@@ -147,6 +147,7 @@ surface exists.
 | backup | Core | C6 |
 | bootstrap | Non-Core — Distribution/Host Operations | Distribution/Host Operations |
 | confirm | Core | C1, C2 |
+| digest | Core | C1, C2 |
 | edit | Core | C1, C2 |
 | entity | Core | C5 |
 | entity-graph-eval | Core | C5, C7 |
@@ -243,7 +244,7 @@ review and adjudication.
 
 `generate_index` 生成的文件中，叙事区域留 placeholder。`generate_report` 是 Agent 编排任务，不是 Python CLI 工具。此划分对应 CHARTER §1.5 的「确定性 vs 智能」硬线。
 
-日、月、年整理稿是叙事层的权威载体：由 Host Agent 撰写并署名，Core 原样保存、核对结构、列出所覆盖的碎片并保留版本（CHARTER §1.10 C1 范围说明）。待实现。
+日、月、年整理稿是叙事层的权威载体：由 Host Agent 撰写并署名，Core 原样保存、核对结构、列出所覆盖的碎片并保留版本（CHARTER §1.10 C1 范围说明）。**day digest 已实现**（§4.8–§4.12）；月/年整理稿尚未实现。
 
 ### 1.3 渐进式元数据披露
 
@@ -479,7 +480,7 @@ contributors no relicensing authority.
 │       └── MM/                   # 按月分层
 │           ├── index_YYYY-MM.md  # 月度索引
 │           ├── life-index_*.md   # 日志原文
-│           └── digest_*.md       # 日/月/年整理稿（待实现；命名以实现为准）
+│           └── digest_*.md       # 日/月/年整理稿（day digest 已实现，见 §4.8；月/年待实现）
 ├── by-topic/                     # legacy compatibility indexes
 │   ├── 主题_work.md
 │   ├── 项目_Life-Index.md
@@ -509,7 +510,7 @@ Alfred 是档案馆管理员这个角色的名字。用户可以为它另设人�
 | 种类 | 判定 | 说明 |
 |---|---|---|
 | `fragment` | `life-index_YYYY-MM-DD_<序号>.md` | 用户本人的日志原文（碎片） |
-| `digest` | `digest_*.md` | 整理稿（Host-Agent 撰写并署名；待实现） |
+| `digest` | `digest_*.md` | 整理稿（Host-Agent 撰写并署名）；唯一合法的 day digest 文件名是 `digest_YYYY-MM-DD.md`，存储形态见 §4.8 |
 | `derived_index` | `index_` / `monthly_` / `yearly_` 前缀 | 可重建的派生索引（与 backup 的 generated-artifact 规则同源） |
 | `unknown` | 其他一切 | 不当作日志处理 |
 
@@ -563,11 +564,20 @@ kind)` 按文件种类给出必需字段；文件名决定种类（§4.2），fr
 
 - **fragment**：唯一必需字段是 `date`。标题、topic 等是解释，不是 fragment 的
   必需字段；`verify` 与 Data Doctor 审计的 frontmatter 检查都取自这一条规则。
-- **digest / derived_index / unknown**：本包未定义规则，询问即抛 `ValueError`
-  （digest 规则随 digest 命令落地）。
+- **digest**：必需字段是 `schema_version`、`kind`、`level`、`id`、`revision`、
+  `date`、`day_boundary`、`inputs`、`written_at`；可选字段只有 `written_by`。键集
+  是**封闭**的（多出任何键即问题），逐字段的形状规则只在本节与 §4.8 描述，实现是
+  `schema.validate_digest_metadata()`（唯一实现，`verify` 与 digest 命令共用）。
+  `kind` 必须恰为 `"digest"`、`level` 恰为 `"day"`、`id` 是 32 位小写十六进制、
+  `revision` 是整数 ≥ 1、`date` 恰为 `YYYY-MM-DD` 且等于文件名日期、`day_boundary`
+  是规范 `HH:MM`、`inputs` 的每项恰好 `{id, path, sha256}`、`written_at` 是带
+  offset 的 ISO 8601 日期时间、`written_by` 是 `persona`/`harness`/`model` 中 1–3
+  个单行非空字符串。
+- **derived_index / unknown**：本包未定义规则，询问即抛 `ValueError`。
 - 不传 kind 时按 fragment 处理（既有调用方的默认）。
-- `date` 的形状检查（警告级，不做日历校验）接受：`YYYY-MM-DD`，或其后以 `T`/一个
-  空格连接 `HH:MM` 或 `HH:MM:SS`（秒可带小数），可再带 `Z` / `±HH:MM` 时区。
+- fragment 的 `date` 形状检查（警告级，不做日历校验）接受：`YYYY-MM-DD`，或其后
+  以 `T`/一个空格连接 `HH:MM` 或 `HH:MM:SS`（秒可带小数），可再带 `Z` /
+  `±HH:MM` 时区。digest 的 `date` 没有这个宽松形状：它必须是纯日期。
 
 ### 4.5 条目标签规则（entry display label）
 
@@ -718,6 +728,223 @@ note 区损坏的文件：`fragment note` 拒绝在其后追加（E0209），原
   `JOURNAL_LOOKUP_INCOMPLETE`（带未读数），绝不报 `JOURNAL_NOT_FOUND`。读取
   契约（`m16.journal.v1`）的 `id` 字段返回该存储 id（无合法 id 时为 `null`），
   `rel_path` 仍是路径。
+
+### 4.8 Day digest 存储形态（digest stored form）
+
+一条 **day digest** 是 Host-Agent 为某个归属日撰写的叙事稿。形状规则只在本节描述
+（实现是 `tools/digest/files.py`；`docs/API.md` 的 `digest` 一节只写命令契约）：
+
+- **位置**：`Journals/<YYYY>/<MM>/digest_<YYYY-MM-DD>.md`，年/月取 digest 自己的
+  归属日（不是碎片所在月）。唯一合法文件名规则是
+  `journal_files.DIGEST_FILENAME_RE`（`digest_YYYY-MM-DD.md`）；其他 `digest_*.md`
+  名字在种类判定上仍算 `digest`，但四个 `digest` 命令完全忽略它们。
+- **每一条一个文件**：首次发布是 create-only（`os.link`），重写走修订前置条件，
+  因此工具永远不会给同一天写第二个文件；同一天的并发写者由 journals 锁串行化。
+- **字节**：UTF-8、无 BOM、只用 LF、恰好一个结尾换行。正文来自调用方（LF、去首
+  尾空白），重写不重新换行、不折叠空格、不做 entity 解码。
+- **frontmatter 是封闭键集**，只写这些键：
+  `schema_version`（`SCHEMA_VERSION` 整数）、`kind`（恒为 `"digest"`）、`level`
+  （恒为 `"day"`）、`id`（32 位小写十六进制；首次写入生成，重写与重放永不重新
+  生成）、`revision`（整数 ≥ 1，首次为 1，此后每次 +1）、`date`（归属日，必须等
+  于文件名日期）、`day_boundary`（快照时的设置，`HH:MM`）、`inputs`（每个当日碎
+  片一项，键恰好 `id` / `path` / `sha256`，顺序见 §4.10；`sha256` 是碎片**原始字
+  节**的 sha256）、`written_by`（可选，`persona` / `harness` / `model` 中 1–3 个
+  键，自报，除形状外不再校验）、`written_at`（带 offset 的 ISO 8601 日期时间，秒精
+  度，本机时区）。文件字面上多出任何其他键即拒绝重写，而不是静默丢掉它。
+- **序列化顺序**由共享序列化器决定（`schema_version` 最前，然后 `FIELD_ORDER` 里
+  的 `date`，然后其余键按写入顺序）：`schema_version`、`date`、`kind`、`level`、
+  `id`、`revision`、`day_boundary`、`inputs`、`written_by?`、`written_at`；`date`
+  不加引号，其余字符串加双引号，`inputs` 是每项一行的 flow 风格列表。
+- **写前自检**（任何发布动作之前）：既有文件的 frontmatter 必须能被
+  `frontmatter_rewrite_blocker` 无损写回（否则 `E0202`）；渲染出的字节必须能被
+  `split_journal_bytes` 切开、切出的区块与重新渲染的区块逐字节相同、重新解析得到
+  的 mapping 与目标 mapping 类型敏感地相等。失败即 `E0202`
+  `not_round_trippable`，零写入。
+- **上一修订的存储**：`Journals/<YYYY>/<MM>/.revisions/digest_<D>.rev<N>.md` 保存
+  被替换文件的**原字节**（它自己的 frontmatter 里 `revision: N`）。名字只给
+  create-only 发布一个目标；**发现**按文件 frontmatter 里的 `revision` 值，绝不按
+  文件名时间或名字里的数字。`.rev<N>.md` 与 `edit` 的时间戳形态
+  （`<stem>_*.md`）不可能混淆，`.revisions/` 又是点目录，任何共享 journals 枚举器
+  都看不到它（§4.2）。发布顺序固定：先把新字节落到同目录独占临时文件并 fsync、
+  读回比对；再把上一修订 create-only 发布并 fsync；最后 `os.replace` 正文文件。
+  目标已存在且字节相同（发布后、替换前崩溃）视为已发布并复用；字节不同则
+  `E0903 revision_sidecar_conflict`。因此不存在"正文已是 N+1 而 rev N 缺失或残缺"
+  的状态。
+- **读优先于写**：`digest write` 先读既有文件并判定它是不是可读的 day digest
+  （`E0905`），然后才做重放与前置条件判定，最后才轮到 §4.3 的重写屏障。一个读不出
+  frontmatter 的既有 digest 因此报 `E0905`，而不是 `E0202`。
+- **不入派生存储**：digest 不产生 FTS 行、metadata cache 行、生成索引条目、entity
+  候选或 `pending_writes` 条目；它不被搜索（`journal_files` 的 kinds 规则与
+  `is_live_fragment_path()` 准入谓词），`digest write` 也不碰任何派生存储。
+
+### 4.9 Digest 引用语法（digest quote grammar）
+
+正文里声明"这句话来自哪条碎片"的唯一方式是**块引用**，语法只在本节描述（实现是
+`tools/digest/quotes.py`；引用是否逐字存在的唯一规则在
+`tools/lib/quote_check.py`）：
+
+- **先归一**：正文按 LF 归一（CRLF/CR → LF）再解析，整份文件的字节与原样无关。
+- **行分类，按序判定**：① 顶层 fenced code block 内的一切都是不透明文本——块引用语
+  法在里面不生效；块引用里的 `> ``` ` 不算围栏。围栏规则按 CommonMark：开栏行最多
+  3 个前导空格 + ≥ 3 个反引号或波浪号，**反引号围栏的 info string 不得含反引号**
+  （含反引号的行是普通段落，`~` 围栏的 info string 可以含反引号）；闭栏行最多 3 个
+  前导空格、同一种字符、长度**不短于**开栏行，且其后只允许空格/制表符（后跟文字或
+  缩进 4 格都不算闭栏）。② `^ {0,3}>` 开头的行是块引用行：去掉一个 `>`，再去掉至多
+  一个空格**或制表符**（`>\tfoo` 引用的是 `foo`），行尾空格/制表符去掉，得到该行内
+  容。③ 其他行是普通文本，结束当前块。
+- **块是一段极大的连续块引用行**：空行、非块引用行都结束它；只去掉一层标记，因此
+  `> > inner` 引用的是 `> inner`。块文本 = 各内容行用 `\n` 连接，再对整个文本去首尾
+  空白（因此“标记单独占最后一行”能引用上面的正文），内部逐字节保留。
+- **来源标记**：只看块的**最后一条内容行**。该行以 `〕` 结尾、从行内**最后一个**
+  `〔` 到结尾的片段内部不含其他 `〔` / `〕`、且方括号内的文本**正好**匹配
+  `^[0-9a-f]{8,32}$` 时，这个块是**声明了来源的引用**；标记及紧邻其前的空格从引文
+  中移除。其余一切都**不是**声明：方括号里太短、太长、含大写、被空格填充或写着文
+  字（如 `〔see appendix〕`），这个块就是普通 Markdown——不检查、永不拒绝，只在结
+  果的 `unchecked_blockquotes` 里按 `body_line`（块首行的 1 基行号）列出，供作者
+  自查。
+- **标记在声明之外**：一条非围栏行以合法标记结尾、又不是某个已识别声明的最后一行
+  时，它不会静默消失：
+  - 读者会把它看成引用而工具无法检查的位置——列表项里的块引用（`- > …`、`1. > …`
+    等）或紧跟在块引用行后的续行（lazy continuation）——写入被拒绝：`E0904
+    marker_outside_quote`（`body_line`、`marker`）；
+  - 其余（普通正文里的标记，例如指路用的引用）被接受，并列进响应的
+    `unchecked_markers`（`body_line`、`marker`），告诉作者它没有被当成引用检查。
+  无效的“标记形状”（规则 6–9）仍然只是普通 Markdown，不拒绝也不列入。
+- **解析与检查**（`digest write`）：前缀只在**本次写入的 `inputs` id 集合**里解析；
+  恰好一个匹配才继续，无人匹配 → `E0904 source_unknown`（`details.input_ids` 列出
+  全部 id），多个匹配 → `E0904 source_ambiguous`（`details.candidates` 列出完整
+  id，提示用更长前缀）。引文为空 → `E0904 quote_empty`。最后，引文（LF 归一）必须
+  是碎片**原文**（`split_fragment_notes(...).original_text`，note 区已剔除）逐字
+  的子串：不做空白折叠、不做大小写折叠、不做 Unicode 归一、不做模糊匹配。只存在于
+  note 里的文字永远不可能被引用。任何一次拒绝都零落盘：没有修订副本、没有临时文
+  件、没有替换。
+- 当天没有任何引用声明的碎片在结果 `fragments_not_quoted` 里按日序列出——只是信
+  息，永不构成拒绝。
+
+规则表（正文片段按 LF）：
+
+| # | 输入 | 解析结果 |
+|---|---|---|
+| 1 | `> some words 〔5bad8594〕` | 声明，前缀 `5bad8594`，引文 `some words` |
+| 2 | `> first line`⏎`> second line 〔5bad8594〕` | 声明，引文 `first line\nsecond line` |
+| 3 | `>no space 〔5bad8594〕` | 声明，引文 `no space` |
+| 4 | `> said 〔5bad8594〕 〔5bad8594〕` | 声明一次，引文 `said 〔5bad8594〕` |
+| 5 | `> 〔5bad8594〕` | 声明，引文为空 → 写入时拒绝 `quote_empty` |
+| 6 | `> said 〔5BAD8594〕` | 不是声明；普通 Markdown，列入 `unchecked_blockquotes` |
+| 7 | `> said 〔5bad85〕` | 不是声明；同上 |
+| 8 | `> said 〔see appendix〕` | 不是声明；同上 |
+| 9 | `> said 〔 5bad8594〕` | 不是声明；同上 |
+| 10 | `> line one`⏎``⏎`> line two 〔5bad8594〕` | 两块：第一块不是声明，第二块声明 |
+| 11 | `> > inner 〔5bad8594〕` | 声明，引文 `> inner`（只去一层标记） |
+| 12 | ` ```text`⏎`> x 〔5bad8594〕`⏎` ``` ` | 在围栏内：不是块引用，没有声明 |
+| 13 | `    > x 〔5bad8594〕` | 4 个前导空格：不是块引用，没有声明 |
+| 14 | `> x 〔5bad8594〕  ` | 声明，引文 `x`（行尾空白先去掉） |
+| 15 | `> a`⏎`> b 〔5bad8594〕`⏎`plain continuation` | 声明，引文 `a\nb`；普通行结束该块 |
+| 16 | CRLF：`> a\r\n> b 〔5bad8594〕\r\n` | 先归一为 LF，结果同 #2 |
+| 17 | `> 跑了五公里`⏎`> 〔5bad8594〕` | 声明，引文 `跑了五公里`（标记单独占最后一行） |
+| 18 | 开栏行「三个反引号 + 空格 + `` a`b ``」⏎`> x 〔5bad8594〕` | info string 含反引号 → **不是围栏**；第 2 行是声明，引文 `x` |
+| 19 | 开栏行「三个 `~` + 空格 + `` a`b ``」⏎`> x 〔5bad8594〕`⏎三个 `~` | `~` 围栏的 info string 可含反引号 → 在围栏内，没有声明 |
+| 20 | 三个反引号开栏⏎`> x 〔5bad8594〕`⏎五个反引号闭栏⏎`> y 〔5bad8594〕` | 更长闭栏合法；`> y …` 是声明 |
+| 21 | 五个反引号开栏⏎`> x 〔5bad8594〕`⏎三个反引号闭栏 | 更短闭栏不闭栏 → `> x …` 在围栏内，没有声明 |
+| 22 | 三个反引号开栏⏎`> x 〔5bad8594〕`⏎缩进 4 格的反引号行 | 缩进超 3 格不闭栏 → 没有声明 |
+| 23 | `>\tfoo`⏎`>\tbar 〔5bad8594〕` | 声明，引文 `foo\nbar`（`>` 后一个是容器语法） |
+| 24 | `- > x 〔5bad8594〕` | 不是块引用；标记在列表项里的块引用上 → 写入拒绝 `marker_outside_quote` |
+| 25 | `> a 〔5bad8594〕`⏎`and more 〔5bad8594〕` | 第 2 行是续行 → 拒绝 `marker_outside_quote` |
+| 26 | `see the note 〔5bad8594〕` | 普通正文：接受，列入 `unchecked_markers` |
+
+### 4.10 日归属与日内排序（day attribution and ordering）
+
+一条碎片属于哪一天、在这天里排第几，只由它的 frontmatter、文件名和设置里的日界
+决定（实现是 `tools/digest/attribution.py`；日界设置在
+`docs/API.md` 的 `digest.day_boundary`）：
+
+- **日界** `b` 是 `HH:MM`（默认 `04:00`）。"墙钟"是表达时间**去掉 UTC offset**
+  后的本地读数，绝不换算时区。规则 1–3 的归属日是 `(墙钟 − b).date()`；规则 4–5
+  直接用日期本身，**不**减日界。
+- **优先级**（按序尝试，解析不了就落到下一条，永不因此拒绝 digest）：
+
+  | # | `rule` | 来源字段 | 条件 | 归属日 |
+  |---|---|---|---|---|
+  | 1 | `expressed_at` | `expressed_at` | 可解析为 ISO 8601 日期时间（offset 可选，`Z`/`z` 视为 `+00:00`） | `(墙钟 − b).date()` |
+  | 2 | `date_time` | `date` | `YYYY-MM-DD` + `T`/空格 + `HH:MM[:SS[.fff]]`（offset 可选） | `(墙钟 − b).date()` |
+  | 3 | `date_plus_time` | `date`（纯日期）+ `time` | `time` 是 `HH:MM[:SS]` 字符串或整数（≤ 1439 为分钟，否则秒）；读取规则由 `tools/lib/legacy_time.py` 唯一实现，`aggregate` 与 digest 共用 | `(墙钟 − b).date()` |
+  | 4 | `date_only` | `date` | 纯 `YYYY-MM-DD` 且没有可用的 `time` | 该日期，不减日界 |
+  | 5 | `filename_date` | 文件名 | 没有任何可用日期字段 | 文件名日期（`journal_files.fragment_date_from_filename`），不减日界 |
+
+- **日内排序** = `(排序瞬间, rel_path)` 升序。排序瞬间：来源带 offset 时是真实
+  UTC 瞬间（`instant_source: "offset"`）；否则把墙钟当作 UTC（`"wall_clock"`——
+  没有 offset 时真实瞬间不可知，这样至少让顺序确定且可解释）；`date_only` /
+  `filename_date` 取该日 `00:00:00`（`"day_start"`），因此只有日期的旧条目排在当
+  日的定时条目之前。这个顺序同时是 `snapshot.inputs`、写入的 `inputs` 数组与
+  `fragments_not_quoted` 的顺序。
+- **当天扫描窗口**：碎片由 `fragment add` 按其**墙钟**月份归档、文件名也是墙钟日
+  期，而归属于 `(墙钟 − b).date()`；因此归属 `D` 的碎片一定落在 `D` 或 `D+1` 的月
+  份目录里（含跨月、跨年）。`digest prepare` / `digest write` 只扫这两个目录，用共
+  享枚举器（`iter_journal_files_of_kind(..., unreadable=[...])`）并在无法列举、无
+  法读取时**报告**而不是当成"没有"。
+- **已知边界与它的报告**：这条两目录假设有一个盲点——碎片的日期字段在写完之后被人
+  改过，于是它归属的日与它**物理所在**的月份对不上，既不在 `D` 也不在 `D+1` 的目录
+  里。`digest prepare` / `digest write` 的两目录扫描**看不到**它（这是窗口定义本身，
+  不是遗漏）；发现它的责任在 `digest pending` 的全档扫描：归属函数返回
+  `attribution.folder_month`（碎片物理所在月份），`pending` 用它和归属日自己的两个
+  月份目录比对，不等就列为 `misfiled`（`path` / `attributed_day` / `folder_month`）。
+  只报告，绝不移动或改写任何碎片；重新归档是用户的事。
+
+### 4.11 Digest 快照问题（digest snapshot problems）
+
+`digest prepare`、`digest write` 与 `digest pending` 共用同一份问题列表；
+只要有任一条问题，这一天就**不可写**，且碎片绝不会被静默丢弃：
+
+| `kind` | 含义 | 字段 |
+|---|---|---|
+| `missing_id` | 碎片没有可用 `id`（`classify_stored_entry_id` 判为 `missing`；读不出 frontmatter 也一样） | `path` |
+| `malformed_id` | 存储的 `id` 不是 32 位小写十六进制 | `path`、`id` |
+| `duplicate_id` | 同一天两条或更多碎片共用一个合法 `id` | `id`、`paths` |
+| `unreadable` | 字节读不出或不是 UTF-8 | `path`、`detail` ∈ `os_error` \| `not_utf8` |
+| `unreadable_directory` | 该日的月份目录无法列举，因此当天集合未知 | `path` |
+| `unattributable` | 文件读得出、但归属不到任何一天（文件名日期不是真实日历日，且没有可用 `date` / `expressed_at`） | `path` |
+
+排序：先按 `path`、再按 `kind`。`snapshot.complete` 在有问题时为 `false`，`digest
+write` 以 `E0900` 拒绝。`unattributable` 同时出现在响应的 `scan.problems` 里：它不是
+任何一天的材料，但一天的两个目录里出现它时，那一天同样不可写——`prepare` 与
+`pending` 用同一个两目录规则（`day_folder_problems`）得出这份问题，因此两者的
+`writable` / `complete` 不会互相矛盾。既有 digest **文件本身**的结构问题不在这份列表里，而是
+`prepare` 的 `existing.problems`（形状见 `docs/API.md` 的 `E0905` 一行）：一个是
+"这一天能不能写"，一个是"那一个文件能不能读"。
+
+### 4.12 Digest 读时过期（digest staleness on read）
+
+digest **不记录**"我是不是还新鲜"：没有任何字段、缓存或后台任务维护这个状态。过期
+只在读取时算一次——`digest show` 对现役文件算，`digest pending` 对全档每一个 digest
+算。计算方式是同一个比较函数（`tools/digest/prepare.py` 的 `day_differences`），
+`digest write` 拒绝过期快照（`E0901`）用的也是它，因此三处的差异集合永远一致：
+
+| `kind` | 含义 | 字段 |
+|---|---|---|
+| `added` | 现在归属该日、但不在修订的 `inputs` 里的碎片 | `path`、`id`、`sha256` |
+| `missing` | 修订的 `inputs` 里、现在归属不到该日的碎片 | `path`、`expected`（存储的 sha256） |
+| `content_changed` | 同一路径、同一 id，但原始字节的 sha256 变了 | `path`、`expected`、`actual` |
+| `id_changed` | 同一路径，但存储 id 变了 | `path`、`expected`、`actual` |
+| `day_boundary_changed` | 当前 `digest.day_boundary` 与修订记录的 `day_boundary` 不同 | `expected`、`actual` |
+
+规则要点：
+
+- 比较按 `path` 配对，`inputs` 的顺序不参与；`day_boundary_changed` 永远排在最后。
+- **一天只有一份碎片集合**：两目录窗口（§4.10）之外、但归属该日的碎片（`misfiled`）
+  不属于这一天——`prepare` / `write` 看不到它，`show` 与 `pending` 也不把它算进差异，
+  否则会出现“永远过期、任何重写都修不好”的一天。三个命令因此给出同一个差异集合。
+- **不能完整扫描的一天不算“已过期”，也不算“没问题”**：该日两个目录里有读不出/无法
+  归属的候选文件（或目录无法列举）时，`show` 报 `scan.sources.complete: false`，
+  `pending` 在该日的条目里给出同样的 `problems`（`reasons` 可能为空）。一个 digest
+  只有在 `reasons` 与 `problems` 都为空时才算 `up_to_date`。
+- 过期**不是**完整性问题：它不写文件、不进 `verify`、不删除也不重指向任何东西。
+  一个所有来源都消失的 digest 照样服务，每个输入各一条 `missing`。
+- 历史修订（`digest show --revision N`）不做这个判定：历史是对当时那一天的记录，
+  不是对今天的断言（响应里 `stale` 为 `null`）。
+- 过期只说明"材料变了"，不说明 digest 写得对不对：是否重写由宿主 agent 判断。
+- 读取成本：`show` 的“当天输入”与“回复”来自**一次**全档遍历（同一份已读记录，用
+  §4.10 的同一个两目录规则筛出当天），每个碎片文件与每个存储修订最多读一次；
+  `pending` 同样是一遍碎片、一遍 digest。
 
 ---
 

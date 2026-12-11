@@ -17,6 +17,15 @@ defaults:
   # topic: null
   # project: null
 
+# day digest 配置
+# ================
+# digest 命令（prepare / write）读取本节的设置。
+digest:
+  # 日界：墙钟时间在此之前的小时仍算作前一天（缺省 04:00）。
+  # 必须写成带引号的 HH:MM（00:00-23:59）：不加引号时 YAML 会把 4:00 读成
+  # 六十进制整数 240。改完立即生效，没有环境变量覆盖。
+  day_boundary: "04:00"
+
 # 天气 API 配置
 # =============
 weather:

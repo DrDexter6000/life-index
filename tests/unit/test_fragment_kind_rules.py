@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 
 from tools.lib.journal_files import JournalFileKind
-from tools.lib.schema import get_required_fields, validate_metadata
+from tools.lib.schema import DIGEST_REQUIRED_FIELDS, get_required_fields, validate_metadata
 
 
 class TestPerKindRequiredFields:
@@ -16,10 +16,12 @@ class TestPerKindRequiredFields:
     def test_fragment_requires_only_date(self) -> None:
         assert get_required_fields(JournalFileKind.FRAGMENT) == ["date"]
 
+    def test_digest_requires_the_day_digest_fields(self) -> None:
+        assert get_required_fields(JournalFileKind.DIGEST) == DIGEST_REQUIRED_FIELDS
+
     @pytest.mark.parametrize(
         "kind",
         [
-            JournalFileKind.DIGEST,
             JournalFileKind.DERIVED_INDEX,
             JournalFileKind.UNKNOWN,
         ],

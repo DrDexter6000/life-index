@@ -1,0 +1,664 @@
+"""``digest prepare`` and the day snapshot every digest write is checked against.
+
+``prepare`` is read-only: it takes no lock, writes nothing and creates no
+directory. It returns the snapshot a following ``digest write`` must echo back
+as its preconditions, so a caller never has to guess what the tool saw.
+
+The snapshot is built by :func:`scan_day`, which ``digest write`` re-runs inside
+the journals lock; the two therefore cannot disagree about what "the day" is.
+The rules it implements are stated once in ``docs/ARCHITECTURE.md`` (*Day
+attribution and ordering* and *Digest snapshot problems*):
+
+- the day's fragments live in the month folders of ``D`` and ``D + 1`` (one
+  folder when the months coincide), because a fragment is *filed* by its wall
+  clock's month and *attributed* by ``(wall clock - day boundary).date()``;
+- each candidate file's bytes are read once and fingerprinted from those same
+  bytes;
+- a day is not writable while any problem exists, and a fragment is never
+  silently dropped: a file without a usable id, with a malformed id, sharing an
+  id with another file, or unreadable is reported as a problem instead.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass
+from datetime import timedelta
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+from ..lib.config import DayBoundaryConfigError, get_day_boundary
+from ..lib.entry_id import classify_stored_entry_id
+from ..lib.errors import ErrorCode
+from ..lib.fragment_notes import split_fragment_notes
+from ..lib.frontmatter import parse_frontmatter
+from ..lib.journal_files import JournalFileKind, iter_journal_files_of_kind
+from ..lib.paths import get_journals_dir
+from ..lib.revisions import list_digest_revisions
+from .attribution import Attribution, attribute_fragment
+from .files import (
+    DigestFileReadError,
+    InvalidDigestInput,
+    day_boundary_error_envelope,
+    digest_day,
+    digest_month_parts,
+    digest_path,
+    error_envelope,
+    parse_calendar_day,
+    read_digest_file,
+    rel_path_of,
+    success_envelope,
+)
+
+
+@dataclass(frozen=True)
+class FragmentInput:
+    """One live fragment, read once and fingerprinted.
+
+    The bytes are not kept: ``sha256`` is the fingerprint of exactly the bytes
+    that were read, which is all a comparison or a stored ``inputs`` entry
+    needs.
+    """
+
+    digest_id: Any
+    path: Path
+    rel_path: str
+    sha256: str
+    metadata: dict[str, Any]
+    body: str
+    attribution: Attribution
+
+    def to_prepare_dict(self) -> dict[str, Any]:
+        """The item ``digest prepare`` reports for one input."""
+        notes = split_fragment_notes(self.metadata, self.body)
+        return {
+            "id": self.digest_id,
+            "path": self.rel_path,
+            "sha256": self.sha256,
+            "date": self.metadata.get("date"),
+            "expressed_at": self.metadata.get("expressed_at"),
+            "instant_utc": self.attribution.instant_utc,
+            "attribution": {
+                **self.attribution.to_dict(),
+                "folder_month": self.attribution.folder_month,
+            },
+            "text": notes.original_text,
+            "notes": [note.to_dict() for note in notes.notes],
+            "reply_to": self.metadata.get("reply_to"),
+        }
+
+    def to_stored_dict(self) -> dict[str, str]:
+        """The ``{id, path, sha256}`` triple a digest stores and a payload echoes."""
+        return {"id": self.digest_id, "path": self.rel_path, "sha256": self.sha256}
+
+
+@dataclass(frozen=True)
+class DaySnapshot:
+    """Everything ``digest prepare`` knows about one day.
+
+    Two views of the same scan are reported: :meth:`to_write_snapshot` is the
+    object ``digest write`` accepts verbatim (send it back unchanged), and
+    :meth:`to_fragments` is the reading material the host agent writes the body
+    from. They are built from the same input list, in the same order.
+    """
+
+    day: str
+    day_boundary: str
+    inputs: tuple[FragmentInput, ...]
+    problems: tuple[dict[str, Any], ...]
+    unreadable_paths: tuple[str, ...]
+
+    @property
+    def complete(self) -> bool:
+        return not self.problems
+
+    def to_write_snapshot(self, existing: dict[str, Any] | None) -> dict[str, Any]:
+        """Exactly the ``snapshot`` object a ``digest write`` payload accepts."""
+        return {
+            "complete": self.complete,
+            "day_boundary": self.day_boundary,
+            "inputs": [item.to_stored_dict() for item in self.inputs],
+            "existing": existing,
+        }
+
+    def to_fragments(self) -> list[dict[str, Any]]:
+        """The day's reading material, in the same order as ``snapshot.inputs``."""
+        return [item.to_prepare_dict() for item in self.inputs]
+
+    def to_problems(self) -> list[dict[str, Any]]:
+        """The day's snapshot problems (empty when the day is writable)."""
+        return [dict(problem) for problem in self.problems]
+
+    def to_scan_dict(self) -> dict[str, Any]:
+        """The ``scan`` object of the prepare envelope."""
+        scan_problems = [
+            dict(problem) for problem in self.problems if problem.get("kind") == UNATTRIBUTABLE
+        ]
+        return {
+            "complete": not (self.unreadable_paths or scan_problems),
+            "unreadable_paths": list(self.unreadable_paths),
+            "problems": scan_problems,
+        }
+
+
+# ---------------------------------------------------------------------------
+# The day scan
+# ---------------------------------------------------------------------------
+
+# A fragment file the attribution rule cannot place on any day: it has no usable
+# date field and its filename date is not a real calendar date.
+UNATTRIBUTABLE = "unattributable"
+
+
+def day_month_keys(day: str) -> set[str]:
+    """The ``YYYY/MM`` folders a day's own fragments may sit in (``D``, ``D + 1``).
+
+    This is the one folder rule: it is expressed once (from the attributed day)
+    and everything that needs "the day's folders" — the day scan, the archive
+    pass of ``pending`` and the staleness pass of ``show`` — derives from it.
+    """
+    keys = {"/".join(digest_month_parts(day))}
+    next_day = (digest_day(day) + timedelta(days=1)).isoformat()
+    keys.add("/".join(digest_month_parts(next_day)))
+    return keys
+
+
+def day_month_folders(day: str) -> list[Path]:
+    """The month folders a day's fragments may sit in (``D`` and ``D + 1``)."""
+    journals_dir = get_journals_dir()
+    return [journals_dir.joinpath(*key.split("/")) for key in sorted(day_month_keys(day))]
+
+
+def day_folder_rel_paths(day: str) -> list[str]:
+    """The same two folders as data-directory-relative ``/``-paths."""
+    journals_dir = get_journals_dir()
+    folders = [journals_dir.joinpath(*key.split("/")) for key in sorted(day_month_keys(day))]
+    return [rel_path_of(folder) for folder in folders]
+
+
+def day_folder_problems(
+    day: str,
+    *,
+    unreadable: Sequence[Mapping[str, Any]] = (),
+    unattributable: Sequence[Mapping[str, Any]] = (),
+    unreadable_directories: Sequence[Mapping[str, Any]] = (),
+) -> list[dict[str, Any]]:
+    """Scan problems that belong to one day because they sit in its two folders.
+
+    ``scan_day`` reports every candidate in those folders it cannot read, and
+    every candidate it cannot attribute; a reader-side pass over the archive
+    must reach the same verdict for the same day, so both use this function.
+    """
+    folders = set(day_folder_rel_paths(day))
+    problems: list[dict[str, Any]] = []
+    for entry in unreadable:
+        if _parent_folder(entry) in folders:
+            problems.append(
+                {
+                    "kind": "unreadable",
+                    "path": str(entry["path"]),
+                    "detail": str(entry.get("detail", "os_error")),
+                }
+            )
+    for entry in unattributable:
+        if _parent_folder(entry) in folders:
+            problems.append({"kind": UNATTRIBUTABLE, "path": str(entry["path"])})
+    for entry in unreadable_directories:
+        if str(entry["path"]) in folders:
+            problems.append({"kind": "unreadable_directory", "path": str(entry["path"])})
+    return problems
+
+
+def _parent_folder(entry: Mapping[str, Any]) -> str:
+    """The folder part of one data-directory-relative file path."""
+    path = str(entry["path"])
+    return path.rsplit("/", 1)[0] if "/" in path else ""
+
+
+def is_misfiled(record: FragmentInput) -> bool:
+    """Whether a fragment sits outside its attributed day's own two folders.
+
+    Such a fragment is invisible to ``scan_day``, so it is never part of the
+    day for a write, a staleness report or a pending entry; ``pending`` lists it
+    in ``misfiled`` instead.
+    """
+    day = record.attribution.day
+    folder_month = record.attribution.folder_month
+    if not day or folder_month is None:
+        return False
+    return folder_month not in day_month_keys(day)
+
+
+def _problem_sort_key(problem: dict[str, Any]) -> tuple[str, str]:
+    """Problems sort by path, then by kind, so one report is one order."""
+    path = problem.get("path")
+    if path is None:
+        paths = problem.get("paths") or [""]
+        path = paths[0]
+    return (str(path), str(problem.get("kind")))
+
+
+def scan_day(day: str, day_boundary: str) -> DaySnapshot:
+    """Read every fragment attributed to ``day`` and report the day's state.
+
+    Each candidate file is read once; its fingerprint is the sha256 of exactly
+    those bytes, so a note appended afterwards changes it. A folder or file the
+    scan cannot read is reported, never treated as absent.
+    """
+    inputs: list[FragmentInput] = []
+    problems: list[dict[str, Any]] = []
+    unreadable_paths: list[str] = []
+    walk_unreadable: list[Path] = []
+
+    for folder in day_month_folders(day):
+        for path in iter_journal_files_of_kind(
+            folder, (JournalFileKind.FRAGMENT,), walk_unreadable
+        ):
+            item = _read_day_candidate(path, day, day_boundary, problems)
+            if item is not None:
+                inputs.append(item)
+
+    for path in walk_unreadable:
+        rel = rel_path_of(path)
+        unreadable_paths.append(rel)
+        problems.append({"kind": "unreadable_directory", "path": rel})
+
+    inputs.sort(key=lambda item: (item.attribution.instant, item.rel_path))
+    problems.extend(fragment_problems(inputs))
+    problems.sort(key=_problem_sort_key)
+    return DaySnapshot(
+        day=day,
+        day_boundary=day_boundary,
+        inputs=tuple(inputs),
+        problems=tuple(problems),
+        unreadable_paths=tuple(unreadable_paths),
+    )
+
+
+def _read_day_candidate(
+    path: Path, day: str, day_boundary: str, problems: list[dict[str, Any]]
+) -> FragmentInput | None:
+    """Read one candidate fragment; ``None`` when it is not this day's."""
+    rel = rel_path_of(path)
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        problems.append({"kind": "unreadable", "path": rel, "detail": "os_error"})
+        return None
+    try:
+        content = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        problems.append({"kind": "unreadable", "path": rel, "detail": "not_utf8"})
+        return None
+    metadata, body = parse_frontmatter(content)
+    attribution = attribute_fragment(path, metadata, day_boundary)
+    if not attribution.day:
+        # Readable but unplaceable: an impossible filename date and no usable
+        # date field. Reported, never silently dropped.
+        problems.append({"kind": UNATTRIBUTABLE, "path": rel})
+        return None
+    if attribution.day != day:
+        return None
+    return FragmentInput(
+        digest_id=metadata.get("id"),
+        path=path,
+        rel_path=rel,
+        sha256=hashlib.sha256(raw).hexdigest(),
+        metadata=metadata,
+        body=body,
+        attribution=attribution,
+    )
+
+
+def fragment_problems(inputs: Sequence[FragmentInput]) -> list[dict[str, Any]]:
+    """``missing_id`` / ``malformed_id`` / ``duplicate_id`` of one day's inputs."""
+    problems: list[dict[str, Any]] = []
+    by_id: dict[str, list[str]] = {}
+    for item in inputs:
+        state = classify_stored_entry_id(item.digest_id)
+        if state == "missing":
+            problems.append({"kind": "missing_id", "path": item.rel_path})
+        elif state == "malformed":
+            problems.append({"kind": "malformed_id", "path": item.rel_path, "id": item.digest_id})
+        else:
+            by_id.setdefault(str(item.digest_id), []).append(item.rel_path)
+    for digest_id, paths in sorted(by_id.items()):
+        if len(paths) > 1:
+            problems.append({"kind": "duplicate_id", "id": digest_id, "paths": paths})
+    return problems
+
+
+def snapshot_inputs_by_path(snapshot: DaySnapshot) -> dict[str, FragmentInput]:
+    """The day's inputs keyed by rel_path (the comparison key of a write)."""
+    return {item.rel_path: item for item in snapshot.inputs}
+
+
+def day_differences(
+    expected_inputs: Sequence[Mapping[str, Any]],
+    snapshot: DaySnapshot,
+    *,
+    recorded_day_boundary: Any,
+    current_day_boundary: str,
+) -> list[dict[str, Any]]:
+    """Every difference between a stored/echoed input list and the day as it is now.
+
+    The one comparison used by ``digest write``'s ``E0901``, by ``digest show``'s
+    staleness report and by ``digest pending``. ``expected_inputs`` is any list
+    of ``{path, id, sha256}`` mappings (a write payload's snapshot or a stored
+    digest's ``inputs``); order is irrelevant. Difference kinds: ``added``,
+    ``missing``, ``content_changed``, ``id_changed`` (fragment differences, by
+    path) and ``day_boundary_changed`` (last).
+    """
+    expected = {str(item["path"]): item for item in expected_inputs}
+    actual = snapshot_inputs_by_path(snapshot)
+    differences: list[dict[str, Any]] = []
+    for path in sorted(set(actual) - set(expected)):
+        item = actual[path]
+        differences.append(
+            {"kind": "added", "path": path, "id": item.digest_id, "sha256": item.sha256}
+        )
+    for path in sorted(set(expected) - set(actual)):
+        differences.append({"kind": "missing", "path": path, "expected": expected[path]["sha256"]})
+    for path in sorted(set(expected) & set(actual)):
+        item = actual[path]
+        if expected[path]["id"] != item.digest_id:
+            differences.append(
+                {
+                    "kind": "id_changed",
+                    "path": path,
+                    "expected": expected[path]["id"],
+                    "actual": item.digest_id,
+                }
+            )
+        elif expected[path]["sha256"] != item.sha256:
+            differences.append(
+                {
+                    "kind": "content_changed",
+                    "path": path,
+                    "expected": expected[path]["sha256"],
+                    "actual": item.sha256,
+                }
+            )
+    if recorded_day_boundary != current_day_boundary:
+        differences.append(
+            {
+                "kind": "day_boundary_changed",
+                "expected": recorded_day_boundary,
+                "actual": current_day_boundary,
+            }
+        )
+    return differences
+
+
+# ---------------------------------------------------------------------------
+# The archive scan
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ArchiveScan:
+    """Every readable, attributable live fragment of the archive, read once.
+
+    ``records`` never contains a fragment the attribution rule could not place
+    on a day (that file is in ``unattributable`` instead) and never contains a
+    misfiled one (a caller filters those with :func:`is_misfiled` — the field is
+    here so a reader can report them without re-reading the file).
+
+    ``unreadable`` are the fragment files the walk could not read or decode,
+    ``unattributable`` the files it read but could not attribute, and
+    ``unreadable_directories`` the folders it could not list. A caller must
+    never treat any of them as gone or as an empty day.
+    """
+
+    records: tuple[FragmentInput, ...]
+    unreadable: tuple[dict[str, Any], ...] = ()
+    unattributable: tuple[dict[str, Any], ...] = ()
+    unreadable_directories: tuple[dict[str, Any], ...] = ()
+
+    @property
+    def unreadable_paths(self) -> tuple[str, ...]:
+        """Every path the scan could not read, attribute or list."""
+        paths = [
+            *(str(entry["path"]) for entry in self.unreadable),
+            *(str(entry["path"]) for entry in self.unattributable),
+            *(str(entry["path"]) for entry in self.unreadable_directories),
+        ]
+        return tuple(dict.fromkeys(paths))
+
+    @property
+    def complete(self) -> bool:
+        return not self.unreadable_paths
+
+    def by_day(self) -> dict[str, list[FragmentInput]]:
+        """The visible records grouped by attributed day (already in path order).
+
+        Misfiled fragments are excluded: a day's set is exactly what
+        ``scan_day`` would read for that day, so ``pending``, ``show`` and
+        ``write`` can never disagree about it.
+        """
+        grouped: dict[str, list[FragmentInput]] = {}
+        for record in self.records:
+            if is_misfiled(record):
+                continue
+            grouped.setdefault(record.attribution.day, []).append(record)
+        return grouped
+
+
+def scan_archive(day_boundary: str) -> ArchiveScan:
+    """Walk every live fragment once and attribute it to its day.
+
+    Used by ``digest pending`` and by ``digest show``: one pass, in stable path
+    order, reporting what it could not read or attribute instead of skipping it.
+    """
+    walk_unreadable: list[Path] = []
+    unreadable: list[dict[str, Any]] = []
+    unattributable: list[dict[str, Any]] = []
+    records: list[FragmentInput] = []
+    for path in iter_journal_files_of_kind(
+        get_journals_dir(), (JournalFileKind.FRAGMENT,), walk_unreadable
+    ):
+        record, problem = _read_archive_candidate(path, day_boundary)
+        if problem is not None:
+            unreadable.append(problem)
+            continue
+        assert record is not None
+        if not record.attribution.day:
+            unattributable.append({"path": record.rel_path})
+            continue
+        records.append(record)
+    return ArchiveScan(
+        records=tuple(records),
+        unreadable=tuple(unreadable),
+        unattributable=tuple(unattributable),
+        unreadable_directories=tuple({"path": rel_path_of(path)} for path in walk_unreadable),
+    )
+
+
+def snapshot_from_records(
+    day: str,
+    day_boundary: str,
+    records: Sequence[FragmentInput],
+    *,
+    problems: Sequence[Mapping[str, Any]] = (),
+    unreadable_paths: Sequence[str] = (),
+) -> DaySnapshot:
+    """A ``DaySnapshot`` for one day from archive records already read.
+
+    ``records`` must be the day's own records (the caller filters with
+    :func:`is_misfiled` and the day's folders); nothing is read here, so a
+    reader that already walked the archive never opens a file twice.
+    """
+    ordered = tuple(sorted(records, key=lambda item: (item.attribution.instant, item.rel_path)))
+    return DaySnapshot(
+        day=day,
+        day_boundary=day_boundary,
+        inputs=ordered,
+        problems=tuple(dict(problem) for problem in problems),
+        unreadable_paths=tuple(unreadable_paths),
+    )
+
+
+def _read_archive_candidate(
+    path: Path, day_boundary: str
+) -> tuple[FragmentInput | None, dict[str, Any] | None]:
+    """Read one archive fragment; ``(record, problem)`` — one of them is set."""
+    rel = rel_path_of(path)
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return None, {"path": rel, "detail": "os_error"}
+    try:
+        content = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None, {"path": rel, "detail": "not_utf8"}
+    metadata, body = parse_frontmatter(content)
+    return (
+        FragmentInput(
+            digest_id=metadata.get("id"),
+            path=path,
+            rel_path=rel,
+            sha256=hashlib.sha256(raw).hexdigest(),
+            metadata=metadata,
+            body=body,
+            attribution=attribute_fragment(path, metadata, day_boundary),
+        ),
+        None,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Existing digest
+# ---------------------------------------------------------------------------
+
+
+def existing_digest_report(day: str) -> dict[str, Any] | None:
+    """The ``existing`` object of the prepare envelope, or ``None``.
+
+    Information only, never a precondition by itself: it carries the current
+    revision's identity, its body (so a rewrite needs no second read) and
+    whatever structural problems the file carries.
+    """
+    path = digest_path(day)
+    if not path.exists():
+        return None
+    try:
+        existing = read_digest_file(path)
+    except DigestFileReadError as exc:
+        return {
+            "id": None,
+            "revision": None,
+            "revisions_available": digest_revisions_available(
+                None,
+                [revision for revision, _revision_path in list_digest_revisions(path)],
+            ),
+            "rel_path": rel_path_of(path),
+            "file_sha256": None,
+            "written_at": None,
+            "written_by": None,
+            "body": "",
+            "problems": [{"kind": "unreadable_file", "detail": str(exc)}],
+        }
+    return {
+        "id": existing.id,
+        "revision": existing.revision,
+        "revisions_available": digest_revisions_available(
+            existing.revision,
+            [revision for revision, _revision_path in list_digest_revisions(path)],
+        ),
+        "rel_path": existing.rel_path,
+        "file_sha256": existing.file_sha256,
+        "written_at": existing.written_at,
+        "written_by": existing.written_by,
+        "body": existing.body,
+        "problems": [dict(problem) for problem in existing.problems],
+    }
+
+
+def digest_revisions_available(current_revision: Any, stored_revisions: Sequence[int]) -> list[int]:
+    """Every revision number stored for one digest, the current one included.
+
+    The one implementation of the rule: ``prepare`` (from the stored revision
+    files), ``show`` (from the report it already built) and the write path all
+    call it, so a reader never lists a different set than another.
+    """
+    available = {int(revision) for revision in stored_revisions}
+    if type(current_revision) is int and current_revision >= 1:
+        available.add(current_revision)
+    return sorted(available)
+
+
+def write_snapshot_existing(report: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The ``snapshot.existing`` precondition from the rich ``existing`` report.
+
+    Only a fully readable day digest can be a rewrite precondition. A missing
+    digest is ``None``; a digest the tool would refuse to rewrite has no usable
+    ``{id, revision, file_sha256}``, so it is also ``None`` here — ``digest
+    write`` reads the file itself and reports ``E0905`` with the file's
+    problems rather than accepting a half-usable precondition.
+    """
+    if report is None or report["problems"]:
+        return None
+    return {
+        "id": report["id"],
+        "revision": report["revision"],
+        "file_sha256": report["file_sha256"],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Command entry
+# ---------------------------------------------------------------------------
+
+
+def prepare_day(day_text: Any) -> dict[str, Any]:
+    """``digest prepare``: the read-only snapshot of one day.
+
+    ``snapshot`` is exactly the object a following ``digest write`` accepts
+    (send it back unchanged); ``fragments`` is the reading material the body is
+    written from. Nothing here is written or created.
+    """
+    try:
+        day = parse_calendar_day(day_text)
+    except InvalidDigestInput as exc:
+        return error_envelope(
+            ErrorCode.INVALID_INPUT,
+            str(exc),
+            exc.details,
+            "pass --date as a calendar date in YYYY-MM-DD form",
+        )
+    try:
+        day_boundary = get_day_boundary()
+    except DayBoundaryConfigError as exc:
+        return day_boundary_error_envelope(exc)
+
+    snapshot = scan_day(day, day_boundary)
+    existing = existing_digest_report(day)
+    return success_envelope(
+        {
+            "date": day,
+            "day_boundary": day_boundary,
+            "snapshot": snapshot.to_write_snapshot(write_snapshot_existing(existing)),
+            "fragments": snapshot.to_fragments(),
+            "problems": snapshot.to_problems(),
+            "inputs_total": len(snapshot.inputs),
+            "existing": existing,
+            "scan": snapshot.to_scan_dict(),
+        }
+    )
+
+
+__all__ = [
+    "ArchiveScan",
+    "DaySnapshot",
+    "FragmentInput",
+    "day_differences",
+    "day_month_keys",
+    "day_month_folders",
+    "existing_digest_report",
+    "fragment_problems",
+    "prepare_day",
+    "scan_archive",
+    "scan_day",
+    "snapshot_inputs_by_path",
+    "write_snapshot_existing",
+]

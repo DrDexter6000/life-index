@@ -1,0 +1,117 @@
+# Digest Playbook
+
+`digest` 把某个归属日的碎片整理成**宿主 agent 自己写的一天叙述**。碎片记录的是用户
+的原话，是这条档案的记录本身；digest 是建立在这些原话之上的整理稿。命令细节与响应
+字段见 `docs/API.md` 的 `digest` 一节，存储形态与引用语法见 `docs/ARCHITECTURE.md`。
+
+## 一条 day digest 是什么
+
+- 一条 digest 属于**一个归属日**。归属日与碎片的实际时间可能差一天：日界
+  （`digest.day_boundary`，默认 `04:00`）之前的凌晨时间算前一天。
+- 材料只有那一天的碎片（原文 + 更正 note）。`digest prepare` 给出的 `fragments`
+  就是全部材料；没有提供的碎片不属于这一天。
+- digest 记下自己写自哪些碎片的哪些字节（fingerprint）。碎片之后被改动（补了一条
+  note、改了日期），digest 就**过期**，不会自动更新。
+- digest 不被搜索，也不就地编辑；重写会生成新修订，旧修订的原始字节保存在
+  `.revisions/` 里，`digest show --revision N` 可以读回。
+- 正文写什么、写多长、用什么结构、注意到哪些事，都是**你自己的判断**——本 playbook
+  不规定这些。
+
+## 循环
+
+1. **找活**：`life-index digest pending`（可加 `--range 2026-03-01..2026-03-31`）。
+   - `pending`：有碎片、还没有 digest 的天；
+   - `stale`：有 digest，但那一天已经不是它写下时的样子；
+   - `misfiled`：碎片所在的月份目录与它归属的日对不上，两目录扫描看不到它——
+     报告给用户，**不要自己移动文件**。
+   哪一天该写由你判断（比如今天还没过完，你可以等）。
+2. **拿材料**：`life-index digest prepare --date 2026-03-07`。只读，不取锁、不建目录。
+   返回里：
+   - `snapshot`：写请求必须**原样回传**的对象，不要改、不要自己拼；
+   - `fragments`：那天的碎片（`id`、`path`、`sha256`、`text`、`notes`、`reply_to`…），
+     顺序就是写入顺序；
+   - `problems`：这一天的结构问题（缺 id、id 格式错、重复 id、文件读不出）；
+   - `existing`：这一天已有的 digest（正文、修订号、结构问题），没有则为 `null`。
+3. **写正文**：只读 `fragments` 里的材料。引用规则见下一节。
+4. **提交**：
+
+   ```bash
+   .venv/bin/life-index digest write --data @digest.json
+   ```
+
+   `digest.json` 的形状：
+
+   ```json
+   {
+     "date": "2026-03-07",
+     "body": "## 一天的开头\n\n> 今天下雨了，我带了伞。\n> 〔15c1cf2c〕\n",
+     "written_by": {"persona": "host-agent", "model": "<模型名，可选>"},
+     "snapshot": { "...": "digest prepare 返回的 snapshot，原样粘贴" }
+   }
+   ```
+
+5. **看结果**：`success: true` 即已落盘。`deduplicated: true` 表示同一个请求之前已经
+   存过（什么都没写）。`fragments_not_quoted` 列出这一版没有任何引用声明的碎片（只是
+   信息），`unchecked_blockquotes` 列出没有被当作引用检查的块引用（见下一节）。
+6. **失败就重来，不要绕过**：
+   - `E0901`：这一天在 `prepare` 之后变了（加了碎片、改了碎片、日界改了）；
+   - `E0903`：既有 digest 不是你 `prepare` 时看到的那一版；
+   - 两者都意味着**重新 `prepare`，用新的 `snapshot` 重写**。绝不修改 `snapshot` 里
+     的 `inputs` / `existing` 去"凑"过检查——那样即使写成功，记录的也是错的来源。
+   - `E0900`（当天有结构问题）、`E0905`（既有 digest 文件本身不是可读的 day digest）：
+     把原因告诉用户，不要手改文件。
+
+## 引用
+
+声称某句话来自用户时，用块引用，并在块的**最后一行**放来源标记：`〔` + 碎片 id 的
+前缀（8–32 位小写十六进制）+ `〕`。
+
+```
+> 今天下雨了，我带了伞。
+> 〔15c1cf2c〕
+```
+
+标记也可以跟在同一行末尾——`> 今天下雨了，我带了伞。〔15c1cf2c〕` 与上面等价。
+
+**标记只属于顶层块引用的最后一行。** 写在别处时：读者会把它看成引用、而工具无法检查的
+位置（列表项里的块引用、紧跟在块引用行后的续行）会被拒绝（`E0904
+marker_outside_quote`）；普通正文里的标记（例如指路用的引用）会被接受并列进
+`unchecked_markers`，告诉作者它没有被当成引用检查。
+
+- 标记行的前缀越长越不容易撞车；两条碎片前缀相同时工具会拒绝（`E0904
+  source_ambiguous`）并给出候选，换更长的前缀即可。
+- 引文必须是被引碎片**原文**的逐字子串：不改一个字、不加省略号、不合并两句话、
+  不改空白。工具不做任何模糊匹配。
+- **note 里的文字不是用户的原话**，因此不能被引用（引用它会被拒为
+  `quote_not_found`）。note 是更正，可以写进叙述，但不能放进带标记的引用里。
+- **没有标记的块引用是普通 Markdown**：不检查、不会拒绝。写完后看 `digest write`
+  响应里的 `unchecked_blockquotes`（每项一个 `body_line`），确认哪些块没有被当成
+  引用检查——如果那本该是一句引用，补上标记再写一次。
+
+## 回复
+
+用户回应 digest 里说过的内容时，把用户的回答存成一条**碎片**，并用 `reply_to` 指回
+digest 的 id 和用户读到的那一版：
+
+```bash
+.venv/bin/life-index fragment add --data '{"text":"那天其实没下雨。","expressed_at":"2026-03-08T08:40:00+08:00","reply_to":[{"id":"<digest id>","version":1}]}'
+```
+
+- `id` 是 digest 的 id（`digest prepare` 的 `existing.id`，或 `digest write` 返回的
+  `id`）；`version` 是用户读到的那一版修订号。
+- 不确定用户读的是哪一版就省略 `version`（读回时是 `version_unknown`）——**不要猜**。
+- `digest show` 的 `replies` 列出这些回复：`responds_to_revision` 是用户回答的修订，
+  `addressed_to_current_revision` 说明它是否针对当前修订。回复不改变当天的碎片集合。
+
+## 红线
+
+- **绝不把用户没说过的话放进带标记的引用里。** 引文不是逐字原文就不要标记它；
+  想概括、评论、联想，写在标记之外。
+- **`snapshot.complete` 为 `false` 的日不写。** 先修 `problems`（缺 id、重复 id、
+  读不出的文件）或告诉用户；不要删碎片、不要改 id、不要跳过一个碎片来凑齐。
+- **拒绝就是拒绝。** `E0900`/`E0901`/`E0903`/`E0904`/`E0905` 各有原因：把原因
+  告诉用户，不要手改 journal 树里的文件、不要绕过工具、不要重试一个已知过期的请求。
+- **不移动、不改写碎片。** `misfiled` 只是报告；要不要重新归档是用户的事。
+
+碎片本身的记录规则（原话原样、更正 note、读回）见
+[Fragment playbook](FRAGMENT_PLAYBOOK.md)。

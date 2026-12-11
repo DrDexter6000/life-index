@@ -23,11 +23,11 @@ from tools.lib.frontmatter import (
 )
 from tools.lib.journal_rewrite import (
     _is_windows_transient_replace_error,
-    _unlink_temp,
     replace_journal_bytes,
     split_journal_bytes,
 )
 from tools.lib.revisions import list_revisions
+from tools.lib.staging import unlink_quietly
 
 DATE = "2026-03-14"
 
@@ -735,7 +735,7 @@ def test_unlink_temp_removes_a_read_only_temp(tmp_path):
     temp.write_bytes(b"x")
     os.chmod(temp, 0o444)
 
-    _unlink_temp(temp)
+    unlink_quietly(temp)
 
     assert not temp.exists()
 

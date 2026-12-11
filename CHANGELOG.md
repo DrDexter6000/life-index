@@ -8,6 +8,53 @@ Versioning follows [`docs/VERSIONING.md`](docs/VERSIONING.md). Earlier explorato
 
 ### What users get
 
+- **Day digests can be prepared and written, read back and listed.** The new
+  `digest` route ships its four subcommands. `life-index digest prepare --date
+  YYYY-MM-DD` is read-only — no lock, no writes, no directory creation — and
+  returns `snapshot` (the object `digest write` accepts *verbatim*), `fragments`
+  (the day's fragments in attribution order: `id`, `rel_path`, raw-byte
+  `sha256`, original text, notes, `reply_to`, and how each file was attributed),
+  the day's structural `problems`, and the day's `existing` digest.
+  `life-index digest write` publishes or rewrites `Journals/<YYYY>/<MM>/
+  digest_<YYYY-MM-DD>.md` from that snapshot: it refuses a day it cannot see
+  completely (`E0900`), a day that changed since `prepare` (`E0901`), a second
+  first write (`E0902`), a stale expected revision (`E0903`) and a claimed
+  quote that is not verbatim text of the cited fragment (`E0904`); it survives
+  interrupted rewrites (the previous revision is published byte-identically
+  first, then the file is atomically replaced) and an identical retry is a
+  no-write replay (`deduplicated: true`). `life-index digest show` serves a
+  stored digest by `--date` or `--id`, optionally one stored `--revision N`, with
+  its claimed quotes and the fragments that replied to it (with the revision
+  each reply answered); `life-index digest pending` is the archive-wide work
+  list — days still missing a digest, digests the day has outgrown (staleness is
+  computed on read, never stored), and fragments filed in a month folder their
+  attributed day never scans (reported, never moved). A day boundary is
+  configured by `digest.day_boundary` (default `"04:00"`, canonical `HH:MM`); a
+  blockquote that does not end in a source marker of exactly 8–32 lowercase hex
+  characters is ordinary Markdown and is reported in `unchecked_blockquotes`
+  instead of being refused, and a marker alone on the block's last line quotes
+  the lines above it. `verify` gains a `digest_files` check (a digest whose
+  stored form is broken or whose `date` disagrees with its filename is an
+  issue) and `total_digests`, and still counts only fragments as journals.
+  A correction pass after review fixed the quote grammar's code fences (a
+  backtick fence whose info string holds a backtick no longer swallows the
+  rest of the body; closing fences follow CommonMark) and made a valid source
+  marker outside a checked claim explicit: a marker a reader would see inside a
+  quote the tool cannot check (a blockquote nested in a list item, or a lazy
+  continuation) is refused with `E0904 marker_outside_quote`, and a marker in
+  ordinary prose is accepted and listed in `unchecked_markers`. A tab after `>`
+  is container syntax, so a tab-indented multi-line quote is quoted verbatim.
+  `--data -` now reads stdin's bytes as UTF-8 for both `fragment add`/`note` and
+  `digest write` (a GBK console no longer turns a piped UTF-8 payload into
+  mojibake), `digest pending` reports the same problems `digest prepare` does
+  and never lets a misfiled fragment make a day permanently stale,
+  `digest show --revision N` serves the stored file the revision listing found
+  (a renamed copy works; two files claiming one revision are both reported),
+  `digest show` reads each fragment and stored revision at most once, and a
+  fragment-shaped file with an impossible date is reported (`unattributable`)
+  instead of crashing any digest command.
+  A day digest is never indexed or searched. The playbook is
+  `references/DIGEST_PLAYBOOK.md`.
 - **Fragments can record the question they answer, and digest-era guards are in
   place.** `fragment add` accepts a second `reply_to` entry form,
   `{"prompt": "<question as asked>", "by": "<who asked>"}`, for an answer to a

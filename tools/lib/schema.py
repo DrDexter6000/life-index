@@ -11,12 +11,72 @@ Round 6 新增：链式迁移注册表 + MigrationResult dataclass。
 import re
 from dataclasses import dataclass as _dataclass
 from dataclasses import field as _field
+from datetime import datetime
 from typing import Any, Callable
 
+from tools.lib.entry_id import is_valid_entry_id
 from tools.lib.journal_files import JournalFileKind
 
 # Schema 版本（用于未来格式变更的向后兼容）
 SCHEMA_VERSION = 3
+
+# ---------------------------------------------------------------------------
+# Digest front-matter rule (docs/ARCHITECTURE.md, *每种类的必需字段*)
+# ---------------------------------------------------------------------------
+
+# The closed set of front-matter keys a day digest ever carries. A digest file
+# carrying any other key is refused for rewrite instead of silently losing it.
+DIGEST_FIELDS = frozenset(
+    {
+        "schema_version",
+        "kind",
+        "level",
+        "id",
+        "revision",
+        "date",
+        "day_boundary",
+        "inputs",
+        "written_by",
+        "written_at",
+    }
+)
+
+DIGEST_REQUIRED_FIELDS = [
+    "schema_version",
+    "kind",
+    "level",
+    "id",
+    "revision",
+    "date",
+    "day_boundary",
+    "inputs",
+    "written_at",
+]
+
+# A digest input entry names a fragment file; the id and fingerprint shapes are
+# the ones the write path validates.
+DIGEST_INPUT_PATH_RE = re.compile(
+    r"^Journals/[0-9]{4}/[0-9]{2}/life-index_[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]+\.md$"
+)
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_DAY_DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+_DAY_BOUNDARY_RE = re.compile(r"^([0-9]{2}):([0-9]{2})$")
+_DIGEST_WRITTEN_BY_KEYS = ("persona", "harness", "model")
+
+# Why one digest front-matter issue refuses a write. The caller reports these
+# as the ``kind`` of each problem in its own envelope.
+DIGEST_ISSUE_KINDS = frozenset(
+    {
+        "missing_fields",
+        "unexpected_fields",
+        "kind_mismatch",
+        "level_mismatch",
+        "date_mismatch",
+        "bad_id",
+        "bad_revision",
+        "bad_field",
+    }
+)
 
 
 # ---------------------------------------------------------------------------
@@ -162,15 +222,184 @@ def run_migration_chain(metadata: dict, content: str = "") -> MigrationResult:
 def get_required_fields(kind: JournalFileKind | None = None) -> list[str]:
     """获取指定种类的必需字段列表。
 
-    只有 fragment 在本包内有规则：唯一必需字段是 ``date``（标题、topic 等是
-    解释，属于其他种类的文件）。其他种类（digest 等）尚无规则，询问即抛
-    ``ValueError``——digest 规则随 digest 命令落地。不传 ``kind`` 时按
-    fragment 处理（既有调用方的默认）。
+    fragment 的唯一必需字段是 ``date``（标题、topic 等是解释，属于其他种类的
+    文件）；day digest 的必需字段是 ``DIGEST_REQUIRED_FIELDS``。其余种类
+    （derived_index / unknown）尚无规则，询问即抛 ``ValueError``。不传
+    ``kind`` 时按 fragment 处理（既有调用方的默认）。规则的完整描述只在
+    ``docs/ARCHITECTURE.md`` 的*每种类的必需字段*一节。
     """
     resolved = JournalFileKind.FRAGMENT if kind is None else JournalFileKind(kind)
     if resolved is JournalFileKind.FRAGMENT:
         return ["date"]
+    if resolved is JournalFileKind.DIGEST:
+        return list(DIGEST_REQUIRED_FIELDS)
     raise ValueError(f"no required-fields rule is defined for kind {resolved.value!r}")
+
+
+def _digest_issue(kind: str, field: str, message: str) -> dict[str, str]:
+    """One digest front-matter issue: level, field, message and its kind."""
+    return {"level": "error", "field": field, "message": message, "kind": kind}
+
+
+def _digest_input_problem(value: Any) -> str | None:
+    """Why one ``inputs`` entry is not ``{id, path, sha256}``, or ``None``."""
+    if not isinstance(value, dict):
+        return "must be a mapping with exactly id, path and sha256"
+    if set(value) != {"id", "path", "sha256"}:
+        return "must have exactly the keys id, path and sha256"
+    fragment_id = value.get("id")
+    if not is_valid_entry_id(fragment_id):
+        return "id must be 32 lowercase hexadecimal characters"
+    path = value.get("path")
+    if not (isinstance(path, str) and DIGEST_INPUT_PATH_RE.match(path)):
+        return "path must be a fragment rel_path (Journals/YYYY/MM/life-index_YYYY-MM-DD_N.md)"
+    sha256 = value.get("sha256")
+    if not (isinstance(sha256, str) and _SHA256_RE.match(sha256)):
+        return "sha256 must be 64 lowercase hexadecimal characters"
+    return None
+
+
+def _digest_written_at_problem(value: Any) -> str | None:
+    """Why ``written_at`` is not an ISO 8601 date-time carrying an offset."""
+    if not isinstance(value, str):
+        return "written_at must be an ISO 8601 date-time string with an offset"
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return "written_at must be an ISO 8601 date-time string with an offset"
+    if parsed.tzinfo is None:
+        return "written_at must carry a UTC offset"
+    return None
+
+
+def _digest_written_by_issues(value: Any) -> list[dict[str, str]]:
+    """Issues of the optional, self-reported ``written_by`` mapping."""
+    if not isinstance(value, dict):
+        return [
+            _digest_issue("bad_field", "written_by", "written_by must be a mapping of 1-3 keys")
+        ]
+    issues: list[dict[str, str]] = []
+    if not 1 <= len(value) <= 3:
+        issues.append(
+            _digest_issue("bad_field", "written_by", "written_by must carry between 1 and 3 keys")
+        )
+    for key, item in value.items():
+        if key not in _DIGEST_WRITTEN_BY_KEYS:
+            issues.append(
+                _digest_issue(
+                    "bad_field",
+                    f"written_by.{key}",
+                    "written_by accepts only persona, harness and model",
+                )
+            )
+            continue
+        if not isinstance(item, str) or not item.strip() or "\n" in item or "\r" in item:
+            issues.append(
+                _digest_issue(
+                    "bad_field",
+                    f"written_by.{key}",
+                    "written_by values must be one non-blank line of text",
+                )
+            )
+    return issues
+
+
+def validate_digest_metadata(
+    metadata: dict[str, Any], *, filename_date: str | None = None
+) -> list[dict[str, str]]:
+    """Validate day-digest front matter against the digest field rule.
+
+    Returns one issue per problem, each a mapping with ``level`` (always
+    ``"error"``: a digest violating the rule is refused, never merely warned
+    about), ``field``, ``message``, and a stable ``kind`` from
+    :data:`DIGEST_ISSUE_KINDS` that callers report verbatim. The rule itself
+    lives in ``docs/ARCHITECTURE.md`` (*每种类的必需字段*); this function is
+    its only implementation.
+
+    ``filename_date`` is the day the digest filename carries; when supplied,
+    the stored ``date`` must equal it. An unknown key is an issue in its own
+    right: the digest key set is closed.
+    """
+    issues: list[dict[str, str]] = []
+    for key in sorted(str(item) for item in metadata):
+        if key not in DIGEST_FIELDS:
+            issues.append(
+                _digest_issue("unexpected_fields", key, f"unexpected digest field: {key}")
+            )
+    for field in DIGEST_REQUIRED_FIELDS:
+        if field not in metadata:
+            issues.append(
+                _digest_issue("missing_fields", field, f"missing required digest field: {field}")
+            )
+
+    if "kind" in metadata and metadata["kind"] != "digest":
+        issues.append(_digest_issue("kind_mismatch", "kind", 'kind must be exactly "digest"'))
+    if "level" in metadata and metadata["level"] != "day":
+        issues.append(_digest_issue("level_mismatch", "level", 'level must be exactly "day"'))
+
+    if "id" in metadata:
+        digest_id = metadata["id"]
+        if not is_valid_entry_id(digest_id):
+            issues.append(
+                _digest_issue("bad_id", "id", "id must be 32 lowercase hexadecimal characters")
+            )
+
+    if "revision" in metadata:
+        revision = metadata["revision"]
+        if type(revision) is not int or revision < 1:
+            issues.append(
+                _digest_issue("bad_revision", "revision", "revision must be an integer ≥ 1")
+            )
+
+    if "schema_version" in metadata:
+        schema_version = metadata["schema_version"]
+        if type(schema_version) is not int:
+            issues.append(
+                _digest_issue("bad_field", "schema_version", "schema_version must be an integer")
+            )
+
+    if "date" in metadata:
+        stored_date = metadata["date"]
+        if not (isinstance(stored_date, str) and _DAY_DATE_RE.match(stored_date)):
+            issues.append(_digest_issue("date_mismatch", "date", "date must be exactly YYYY-MM-DD"))
+        elif filename_date is not None and stored_date != filename_date:
+            issues.append(
+                _digest_issue(
+                    "date_mismatch",
+                    "date",
+                    f"date {stored_date} does not match the filename date {filename_date}",
+                )
+            )
+
+    if "day_boundary" in metadata:
+        boundary = metadata["day_boundary"]
+        match = _DAY_BOUNDARY_RE.match(boundary) if isinstance(boundary, str) else None
+        if match is None or int(match.group(1)) > 23 or int(match.group(2)) > 59:
+            issues.append(
+                _digest_issue("bad_field", "day_boundary", "day_boundary must be a canonical HH:MM")
+            )
+
+    if "inputs" in metadata:
+        inputs = metadata["inputs"]
+        if not isinstance(inputs, list):
+            issues.append(_digest_issue("bad_field", "inputs", "inputs must be a list"))
+        else:
+            for index, entry in enumerate(inputs):
+                problem = _digest_input_problem(entry)
+                if problem is not None:
+                    issues.append(
+                        _digest_issue("bad_field", "inputs", f"inputs[{index}] {problem}")
+                    )
+
+    if "written_at" in metadata:
+        problem = _digest_written_at_problem(metadata["written_at"])
+        if problem is not None:
+            issues.append(_digest_issue("bad_field", "written_at", problem))
+
+    if "written_by" in metadata:
+        issues.extend(_digest_written_by_issues(metadata["written_by"]))
+
+    return issues
 
 
 def get_recommended_fields() -> list[str]:

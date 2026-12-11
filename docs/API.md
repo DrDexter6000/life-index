@@ -115,6 +115,7 @@ python -m tools health
 | 索引 | E06xx | 构建失败、损坏 |
 | Web | E07xx | Web GUI / URL 下载 / LLM 提供方 / 地理定位相关错误 |
 | 迁移 | E08xx | **Reserved / 未实现** — Schema 迁移错误码已预留，但当前 runtime 不发射结构化 E08xx 码 |
+| digest | E09xx | day digest 命令（`pending` / `prepare` / `write` / `show`） |
 
 ### Closed Host-Agent tool channel and optional MCP projection
 
@@ -589,6 +590,21 @@ relationships:
 | E0706 | Nominatim 反向地理编码失败 | skip_optional |
 | E0707 | Web GUI 依赖未安装 | fail |
 
+### Digest 模块 (E09xx)
+
+| 代码 | 说明 | 恢复策略 |
+|------|------|----------|
+| E0900 | 当日碎片无法完整快照（缺 id / id 格式错 / 重复 id / 文件或目录不可读）；未写入 | ask_user |
+| E0901 | 磁盘上的当日内容已与会话回传的快照不一致（含 `day_boundary` 变更）；未写入 | ask_user |
+| E0902 | 该日已有 digest（或发布时出现），未覆盖任何内容 | ask_user |
+| E0903 | 既有 digest 不是本次请求预期的修订（缺文件 / id / revision / 指纹 / 修订副本冲突） | ask_user |
+| E0904 | 正文中声明的引用没有通过检查（不存在、为空、来源不明或指向不明） | ask_user |
+| E0905 | 既有 digest 文件不是可读的 day digest，拒绝读取或重写 | fail |
+| E0906 | 该日（或该 id）没有 digest | ask_user |
+| E0907 | 请求的修订没有存过 | ask_user |
+| E0908 | 多个 digest 带同一个 id，不做猜测 | ask_user |
+| E0909 | 没有 digest 带这个 id，但扫描不完整，答案不完整 | ask_user |
+
 ## JSON 返回示例
 
 ```json
@@ -1024,6 +1040,10 @@ python -m tools fragment add --data '<json>'
 `rel_path` 通过 `journal get` 读回。`write` 命令及其一切行为保持不变；带标题
 与 topic 的既有日志仍走 `write`。
 
+`--data -` 读的是 stdin 的**字节**并按 UTF-8 解码（管线里的 payload 是 UTF-8，
+不用控制台代码页）；不是合法 UTF-8 时以 `E0001` 拒绝。`--data @file` / `--data-file`
+同样按 UTF-8 读文件。
+
 ### 参数
 
 | 名称 | 类型 | 必填 | 规则 |
@@ -1245,6 +1265,437 @@ content terms / `aggregate` 词条谓词索引原文 + 各 note 的 `text`（not
 metadata cache、on-this-day）只取原文；`fragment add` 去重只比较原文；entity 候
 选、`verify` 附件扫描、maintenance 链接审计只扫原文；`search --read-top` 的
 `full_content` 是原文、`notes` 与 `journal get` 相同；`backup` 保持字节复制不变。
+
+---
+
+## digest
+
+### 端点
+
+```bash
+life-index digest pending [--range A..B]
+life-index digest prepare --date YYYY-MM-DD
+life-index digest write --data '<json>'
+life-index digest write --data-file <path>
+life-index digest write --data -            # JSON on stdin
+life-index digest write --data @file        # '@' 前缀，与 fragment 相同的加载器
+life-index digest show --date YYYY-MM-DD [--revision N]
+life-index digest show --id <32 lowercase hex> [--revision N]
+python -m tools digest prepare --date 2026-03-07
+```
+
+一条 **day digest** 是 Host-Agent 为某个“归属日”撰写的叙事稿：正文是 Markdown，
+其中用块引用逐字引用当天碎片的原话；frontmatter 记录它写自哪些碎片字节。存储
+形态、引用语法、归属规则与“读时判定过期”的规则只由 `docs/ARCHITECTURE.md` 描述
+（*Day attribution and ordering*、*Digest stored form*、*Digest quote grammar*、
+*Digest staleness on read*、*每种类的必需字段*），本节只写命令契约。
+
+四个命令都只在 stdout 打印**一个** JSON 对象并以 `0`（成功）/`1`（拒绝）退出；
+成功 envelope 与错误 envelope 都带 `schema_version: "m16.digest.v1"`。控制台编码
+无法表示输出内容时（例如 Windows 的 GBK 无法表示 `〔` `〕` 或中文正文），
+JSON 以 `ensure_ascii=True` 重新序列化，stdout 因此始终可直接解析。
+
+`prepare` / `show` / `pending` 都是**只读**命令：不取锁、不写文件、不创建任何目录。
+
+`digest write --data -` 读的是 stdin 的**字节**并按 UTF-8 解码（管线里的 payload 是
+UTF-8，不用控制台代码页）；不是合法 UTF-8 时以 `E0001` 拒绝，绝不按 GBK 猜。
+
+### `digest pending`
+
+archive 级工作清单：哪些天还没有 digest（`pending`）、哪些 digest 已经不是那一天
+现在的样子（`stale`）、哪些碎片被放错了月份目录（`misfiled`）。一次全档遍历，顺序
+确定（按日升序）。
+
+| 名称 | 类型 | 必填 | 规则 |
+|------|------|------|------|
+| --range | string | 否 | `A..B`，两个**含端点**的日历日（`YYYY-MM-DD..YYYY-MM-DD`，A ≤ B）；省略即全档。只过滤输出里的日，扫描始终是全档 |
+
+```json
+{
+  "success": true,
+  "schema_version": "m16.digest.v1",
+  "day_boundary": "04:00",
+  "current_day": "2026-03-08",
+  "range": null,
+  "scan": {
+    "complete": true,
+    "unreadable_paths": [],
+    "problems": [],
+    "fragment_files_seen": 214,
+    "digest_files_seen": 9
+  },
+  "pending": [
+    {"date": "2026-03-07", "fragment_count": 2, "writable": true, "problems": []}
+  ],
+  "pending_count": 1,
+  "stale": [
+    {"date": "2026-03-05", "id": "9f8e7d6c5b4a39281706f5e4d3c2b1a0", "revision": 1,
+     "rel_path": "Journals/2026/03/digest_2026-03-05.md",
+     "reasons": [{"kind": "missing", "path": "Journals/2026/03/life-index_2026-03-05_001.md",
+                  "expected": "3f2a..."}],
+     "problems": []}
+  ],
+  "stale_count": 1,
+  "misfiled": [
+    {"path": "Journals/2025/12/life-index_2026-03-07_001.md",
+     "attributed_day": "2026-03-07", "folder_month": "2025/12"}
+  ],
+  "misfiled_count": 1,
+  "digest_problems": [],
+  "digest_problem_count": 0,
+  "up_to_date_count": 7,
+  "error": null
+}
+```
+
+- `pending` — 归属日有至少一条碎片、且该日没有 digest 文件。`fragment_count` 是该日
+  碎片数；`writable` 为 `problems == []`（问题的形状与 `prepare` 的 `problems` 相同，
+  含该日两个目录里读不出、无法归属的候选文件）；不可写的日仍然列出，因为宿主 agent
+  需要知道它被卡住。`writable` 与同一日的 `digest prepare` 的 `snapshot.complete`
+  一致——两边用同一个两目录规则与同一个问题构造函数。
+- `stale` — 有可读 digest、且与那一天**现在**的样子不一致的日；`reasons` 的 `kind`
+  与 `digest write` 的 `E0901` 差异完全相同（见 `docs/ARCHITECTURE.md` 的
+  *Digest staleness on read*）。碎片全被删掉的 digest 仍在这里（`missing`），不会被
+  删除或重指向。`problems` 与 `pending` 的 `problems` 同形：该日扫描不完整时它非空而
+  `reasons` 可以为空——那样的日不算 `up_to_date`。
+- `misfiled` — 碎片归属日自己的两个月份目录（`D`、`D+1`）都不是它**物理所在**的目录，
+  因此 `prepare` / `write` 的两目录扫描看不到它。**这样的碎片只出现在这里**：它不进
+  任何一天的 `pending` / `stale` / `up_to_date_count`，否则那天会永远“过期”却无法
+  重写。只报告，不移动任何文件。
+- `digest_problems` — 该日的 digest 文件读不成 day digest（问题 `kind` 与 `E0905`
+  相同）：这些日既不算 `pending` 也不算 `stale`，因为这里无法判断它们。
+- `current_day` — 按当前日界把“现在”归到的日。当前日与其他日**完全一样**地报告；
+  什么时候适合写是宿主 agent 的判断，工具不添加“还太早”规则。
+- `scan.complete` 为 `false` 时答案明确不完整：`unreadable_paths` 点名列不出/读不出的
+  路径，`problems` 点名读得出但归属不到任何一天的文件（`kind` 为 `unattributable`）。
+  日清单仍包含可读的部分。
+
+拒绝：`--range` 形状/顺序非法 → `E0001`（`details.field = "range"`）；日界设置非法
+→ `E0003`。`pending` 从不因为某天被卡住或某个 digest 过期而拒绝。
+
+### `digest prepare`
+
+只读。返回的 `snapshot` 就是随后的 `digest write` **可以原样回传**的前置条件对象；
+`fragments` 是写正文用的阅读材料。两者顺序一致。
+
+| 名称 | 类型 | 必填 | 规则 |
+|------|------|------|------|
+| --date | string | 是 | `YYYY-MM-DD`，真实日历日期；其他形状或不存在日期 → `E0001`（`details.field = "date"`） |
+
+```json
+{
+  "success": true,
+  "schema_version": "m16.digest.v1",
+  "date": "2026-03-07",
+  "day_boundary": "04:00",
+  "snapshot": {
+    "complete": true,
+    "day_boundary": "04:00",
+    "inputs": [
+      {
+        "id": "5bad8594aa11bb22cc33dd44ee55ff66",
+        "path": "Journals/2026/03/life-index_2026-03-07_001.md",
+        "sha256": "123e85bd3f9dedf3ff7b39cbff2aef0558d761f4ebeb226251fe6b580e41344c"
+      }
+    ],
+    "existing": null
+  },
+  "fragments": [
+    {
+      "id": "5bad8594aa11bb22cc33dd44ee55ff66",
+      "path": "Journals/2026/03/life-index_2026-03-07_001.md",
+      "sha256": "123e85bd3f9dedf3ff7b39cbff2aef0558d761f4ebeb226251fe6b580e41344c",
+      "date": "2026-03-07T09:15:00",
+      "expressed_at": "2026-03-07T09:15:00+08:00",
+      "instant_utc": "2026-03-07T01:15:00Z",
+      "attribution": {
+        "rule": "expressed_at",
+        "instant_source": "offset",
+        "has_offset": true,
+        "wall_clock": "2026-03-07T09:15:00",
+        "file_date": "2026-03-07",
+        "folder_month": "2026/03"
+      },
+      "text": "The meeting moved to Tuesday.\nI told them I would bring the notes.",
+      "notes": [],
+      "reply_to": null
+    }
+  ],
+  "problems": [],
+  "inputs_total": 1,
+  "existing": null,
+  "scan": {"complete": true, "unreadable_paths": []},
+  "error": null
+}
+```
+
+- `snapshot` — **原样回传**即可写：键恰好 `complete`、`day_boundary`、`inputs`
+  （每项恰好 `{id, path, sha256}`）、`existing`（`{id, revision, file_sha256}` 或
+  `null`）。`existing` 只在既有文件是可读 day digest 时才给值：既有文件本身有问题时
+  它在这里是 `null`（`write` 会自己读该文件并报 `E0905`），而下面的顶层 `existing`
+  仍带着问题细节。
+- `fragments` — 每个归属该日的碎片一项，顺序见 `docs/ARCHITECTURE.md`
+  （*Day attribution and ordering*）。每个文件只读一次；`sha256` 就是**那次读到的
+  字节**的 sha256，因此 prepare 之后给碎片加一条 note 会改变它。
+- `text` 是碎片的原文（note 区已剔除），`notes` 是解析出的 note 列表，`reply_to`
+  按存储原样返回。
+- `attribution.rule` ∈ `expressed_at | date_time | date_plus_time | date_only |
+  filename_date`；`attribution.folder_month` 是该碎片**物理所在**的月份目录
+  （`YYYY/MM`），用于看出“碎片文件夹与归属日不在同一个月”的情形（`pending` 的
+  `misfiled` 用的是同一份信息）。
+- `existing`（顶层）— 该日已有 digest 时为当前修订的身份、正文与结构问题，否则
+  `null`。它只是**信息**，本身不是前置条件；`revisions_available` 含当前修订。
+- `snapshot.complete`（=`problems == []`）为 `false` 时 `digest write` 不会写入；
+  `scan.complete` 为 `false` 表示两个月目录之一无法列举，`scan.problems` 点名读得出
+  但无法归属的候选文件（`kind` 为 `unattributable`，同时是这一天的 `problems`）。
+- `problems` 的形状与 `kind` 见 `docs/ARCHITECTURE.md`（*Digest snapshot problems*）。
+
+### `digest write`
+
+#### 请求
+
+| 字段 | 类型 | 必填 | 规则 |
+|------|------|------|------|
+| date | string | 是 | `YYYY-MM-DD`，真实日历日期 |
+| body | string | 是 | 自由 Markdown。行尾归一为 LF、去首尾空白后必须非空（否则 `E0001`）；其余一字不改 |
+| written_by | object | 否 | `persona` / `harness` / `model` 中 1–3 个键，每个是非空单行字符串（禁止换行）；其他键按错误点名；省略则**不写该字段**。值自报，除形状外不再校验 |
+| snapshot | object | 是 | 来自 `digest prepare`，且**恰好**这四个键：`complete`、`day_boundary`、`inputs`、`existing` |
+| snapshot.complete | bool | 是 | 必须为 `true`（否则 `E0001`，`details.reason = "incomplete_snapshot"`，要求重新 prepare） |
+| snapshot.day_boundary | string | 是 | `HH:MM`；必须等于写入时的当前设置，否则 `E0901` |
+| snapshot.inputs | array | 是 | `[{id, path, sha256}]`，无其他键；`id` 为 32 位小写十六进制，`path` 是 `Journals/YYYY/MM/life-index_YYYY-MM-DD_NNN.md` 形状的 `rel_path`，`sha256` 为 64 位小写十六进制；重复 `path` → `E0001`。空数组形状合法但写入时以 `E0001`（`details.reason = "empty_inputs"`）拒绝：一条 day digest 至少要有一个碎片 |
+| snapshot.existing | object \| null | 是 | 该日在 prepare 时已有 digest 时为 `{id, revision, file_sha256}`，否则 `null` |
+
+以下顶层键由工具写入，调用方给了就按 `E0001` 拒绝并点名（`details.reason =
+"reserved"`）：`id`、`revision`、`kind`、`level`、`schema_version`、`inputs`、
+`written_at`；`written_by` 内的 `note` 同理。其他未知顶层键按 `E0001` 点名。
+
+#### 顺序（normative）
+
+读既存 digest 的一切动作都在 **journals 锁内**完成：校验 payload 形状 → 读
+`digest.day_boundary` 设置 → 取锁（超时 `E0005`） → **一次性**读取既存 digest
+文件（不是可读 day digest 则 `E0905`） → 重放判定 → 前置条件 → 重新扫描当天并
+与回传快照比较 → 引用检查 → 渲染并自检 → 发布。锁外做的检查不能证明锁内替换
+掉的是什么，因此重放也要取锁（代价很小）。
+
+#### 幂等（重放）
+
+只有当**当前文件**逐项满足下列全部条件时，这次请求才算“已存过的同一请求”：
+`file.date` 相同；`inputs` 的 `(path, id, sha256)` 集合相同；`file.day_boundary`
+= 当前设置 = `snapshot.day_boundary`；`written_by` 相同（都省略也算相同）；
+读取器给出的正文等于归一化后的 `body`；`file.revision` 在
+`snapshot.existing = null` 时为 `1`、否则为 `existing.revision + 1`；且
+`existing` 为 `null` 或 `file.id = existing.id`。匹配时**零写入**，返回成功
+envelope 并置 `deduplicated: true`（`written_at`、`file_sha256` 与 payload 的
+`inputs` 顺序不参与比较）。任一条件不成立就是一个新请求，走全部拒绝路径。
+
+#### 返回值
+
+```json
+{
+  "success": true,
+  "schema_version": "m16.digest.v1",
+  "date": "2026-03-07",
+  "id": "0123456789abcdef0123456789abcdef",
+  "revision": 2,
+  "revision_rel_path": "Journals/2026/03/.revisions/digest_2026-03-07.rev1.md",
+  "rel_path": "Journals/2026/03/digest_2026-03-07.md",
+  "path": "C:/.../Journals/2026/03/digest_2026-03-07.md",
+  "file_sha256": "9a1c...",
+  "day_boundary": "04:00",
+  "written_at": "2026-03-08T10:04:51+08:00",
+  "written_by": {"persona": "host-agent", "harness": "example-harness", "model": "example-model"},
+  "inputs": [
+    {
+      "id": "5bad8594aa11bb22cc33dd44ee55ff66",
+      "path": "Journals/2026/03/life-index_2026-03-07_001.md",
+      "sha256": "123e85bd3f9dedf3ff7b39cbff2aef0558d761f4ebeb226251fe6b580e41344c"
+    }
+  ],
+  "inputs_total": 1,
+  "quoted_ids": ["5bad8594aa11bb22cc33dd44ee55ff66"],
+  "fragments_not_quoted": [],
+  "unchecked_blockquotes": [{"body_line": 8}],
+  "unchecked_markers": [{"body_line": 12, "marker": "5bad8594"}],
+  "deduplicated": false,
+  "side_effects": [
+    {"name": "revision_publish", "phase": "commit", "status": "complete", "blocking": true},
+    {"name": "journal_commit", "phase": "commit", "status": "complete", "blocking": true},
+    {"name": "search_index", "phase": "post_commit", "status": "skipped", "blocking": false,
+     "reason": "a digest is never indexed (search, metadata cache, generated indexes)"}
+  ],
+  "write_outcome": "success",
+  "index_status": "not_started",
+  "side_effects_status": "complete",
+  "error": null,
+  "metrics": {"total_ms": 31.7}
+}
+```
+
+- 首次写入：`revision` 为 `1`、`revision_rel_path` 为 `null`、
+  `revision_publish` 记 `skipped`（`reason`：first write has no previous revision）。
+- 重写：上一修订的**原字节**先以 create-only 方式落入
+  `Journals/<Y>/<M>/.revisions/digest_<D>.rev<N>.md`，再原子替换正文文件。
+- 重放：`deduplicated: true`，`revision_publish` 与 `journal_commit` 均为
+  `skipped`（`reason`：already stored），磁盘一字节不动。
+- `quoted_ids` 是至少被一条引用声明过的碎片 id（按日序去重）；`fragments_not_quoted`
+  是没有任何引用声明的当日碎片（仅信息，永不构成拒绝）。
+- `unchecked_blockquotes` 列出**没有**被读成引用的块引用块（`body_line` 是该块第
+  一行的 1 基行号）：括号里不是正好 8–32 位小写十六进制的块就是普通 Markdown，
+  不检查、不拒绝，只在这里告知作者。
+- `unchecked_markers` 列出**合法但不在声明位置**的标记（`body_line`、`marker`）：一条
+  非围栏行以合法标记结尾、又不是某个已识别声明的最后一行，且读者不会把它看成引用
+  （普通正文里的标记，例如指路用的引用）——接受，但不检查，因此在这里告知作者。
+  读者会看成引用的位置（列表项里的块引用、续行）不是这条路径，而是 `E0904
+  marker_outside_quote` 拒绝。规则表见 `docs/ARCHITECTURE.md` §4.9。
+- `write_outcome` / `index_status` / `side_effects_status` 直接给出（不经
+  `derive_write_statuses`）：digest 没有任何索引工作，`index_status` 恒为
+  `not_started`，`search_index` 恒为 `skipped`。digest 不产生 FTS 行、metadata
+  cache 行、生成索引条目、entity 候选或 pending_writes 条目。
+
+#### 拒绝
+
+| 情形 | 代码 | `details` |
+|------|------|-----------|
+| JSON 解析失败 | E0001 | `{"raw_input": "<前 200 字符>"}` |
+| 未知 / 保留顶层键 | E0001 | `{"unknown_keys": [...], "field": "<第一个>"}` 或 `{"field": "id", "reason": "reserved"}` |
+| 字段形状错误（date/body/written_by/snapshot.*） | E0001 | `{"field": "body"｜"written_by.persona"｜"snapshot.inputs[0].sha256"｜…, "value": <given>}` |
+| `snapshot.complete` 不为 `true` | E0001 | `{"field": "snapshot.complete", "reason": "incomplete_snapshot", "message": "run digest prepare again"}` |
+| `snapshot.inputs` 为空 | E0001 | `{"field": "snapshot.inputs", "reason": "empty_inputs"}` |
+| `digest.day_boundary` 设置非法 | E0003 | `{"path": "<config path>", "key": "digest.day_boundary", "value": <given>, "expected": "HH:MM (00:00-23:59)"}` |
+| 既存 digest 文件不是可读 day digest | E0905 | `{"path": "<rel_path>", "problems": [{"kind": "missing_fields"｜"unexpected_fields"｜"kind_mismatch"｜"level_mismatch"｜"date_mismatch"｜"bad_id"｜"bad_revision"｜"bad_field"｜"unreadable_frontmatter"｜"unreadable_file", "fields"?: [...]}]}` |
+| 首次写入时该日已有 digest，或发布时文件出现 | E0902 | `{"path", "reason": "digest_already_exists"｜"publish_collision", "current_revision"?, "current_id"?, "last_allocated_path"?}` |
+| 重写前置条件不成立 | E0903 | `{"path", "reason": "digest_missing"｜"id_mismatch"｜"revision_mismatch"｜"file_changed"｜"revision_sidecar_conflict", "expected": {...}, "actual": {...}}` |
+| 当天无法完整快照 | E0900 | `{"date", "problems": [<snapshot problem>], "unreadable_paths": [...]}` |
+| 磁盘上的当天已与回传快照不符 | E0901 | `{"date", "differences": [{"kind": "added"｜"missing"｜"content_changed"｜"id_changed", "path", "expected"?, "actual"?}, {"kind": "day_boundary_changed", "expected", "actual"}]}` |
+| 声明的引用未通过检查 | E0904 | `{"reason": "marker_outside_quote"｜"quote_not_found"｜"quote_empty"｜"source_unknown"｜"source_ambiguous", "marker", "body_line", "quote"?, "path"?, "candidates"?, "input_ids"?}` |
+| 取锁超时 | E0005 | `{"lock_path": "<…>/.cache/journals.lock", "timeout": 30}` |
+| staging / 发布时的文件系统失败 | E0200 | `{"path", "os_error"}` |
+| 既有 frontmatter 无法无损重写 | E0202 | `{"path", "reason"}`（`unreadable` / `content_key_in_frontmatter` / `not_round_trippable` / `no_frontmatter_block`） |
+
+`E0905` 在读取既存文件之后、重放判定之前发生：一个读不出 frontmatter 的既有
+digest 一律先报 `E0905`，而不会被 `E0202` 抢先（见 `docs/ARCHITECTURE.md` 的
+*Digest stored form*）。
+
+`snapshot.complete` 反映的是**碎片集合**（`problems`），不反映既有 digest 文件本身
+的问题：既有文件坏了，`write` 会以 `E0905` 说明；把它算进 `snapshot.complete` 只会
+让宿主 agent 陷入“反复 prepare 仍不完整”的死循环。
+
+### `digest show`
+
+只读：不取锁、不写文件、不创建任何目录。返回**存下来的** digest（header、正文、
+fingerprint）、已存的历史修订清单、正文里声明的引用及其现在的状态，以及读时算出的
+过期报告与回复清单。规则（过期判定的 `kind`、引用的解析与校验）见
+`docs/ARCHITECTURE.md` 的 *Digest staleness on read* 与 *Digest quote grammar*。
+
+| 名称 | 类型 | 必填 | 规则 |
+|------|------|------|------|
+| --date | string | 二选一 | `YYYY-MM-DD`，解析该日的 digest 文件 |
+| --id | string | 二选一 | 该 digest 自己的 32 位小写十六进制 id（**不接受**短前缀） |
+| --revision | int | 否 | ≥ 1。省略或等于当前修订 → 现役文件；更小的已存修订 → `.revisions/` 里的那一份；没存过 → `E0907` |
+
+```json
+{
+  "success": true,
+  "schema_version": "m16.digest.v1",
+  "displayed_revision": 2,
+  "digest": {
+    "id": "0123456789abcdef0123456789abcdef",
+    "date": "2026-03-07",
+    "level": "day",
+    "revision": 2,
+    "revisions_available": [1, 2],
+    "rel_path": "Journals/2026/03/digest_2026-03-07.md",
+    "path": "C:/…/Journals/2026/03/digest_2026-03-07.md",
+    "file_sha256": "9a1c…",
+    "day_boundary": "04:00",
+    "inputs": [
+      {"id": "5bad8594aa11bb22cc33dd44ee55ff66",
+       "path": "Journals/2026/03/life-index_2026-03-07_001.md",
+       "sha256": "123e85bd3f9dedf3ff7b39cbff2aef0558d761f4ebeb226251fe6b580e41344c"}
+    ],
+    "written_at": "2026-03-08T10:04:51+08:00",
+    "written_by": {"persona": "host-agent", "model": "example-model"},
+    "body": "## 一天的开头\n\n> 今天下雨了，我带了伞。\n> 〔15c1cf2c〕",
+    "parsed": true,
+    "problems": [],
+    "quotes": [
+      {"body_line": 3, "claimed": true, "marker": "15c1cf2c",
+       "id": "15c1cf2c…", "path": "Journals/2026/03/life-index_2026-03-07_001.md",
+       "text": "今天下雨了，我带了伞。", "verified": true}
+    ],
+    "unchecked_markers": []
+  },
+  "revisions": [
+    {"revision": 1, "rel_path": "Journals/2026/03/.revisions/digest_2026-03-07.rev1.md",
+     "file_sha256": "46f6…", "problems": []}
+  ],
+  "stale": true,
+  "stale_reasons": [
+    {"kind": "added", "path": "Journals/2026/03/life-index_2026-03-07_002.md",
+     "id": "d561da92d9984b38a8fe534b95d70b96", "sha256": "3f2a…"}
+  ],
+  "replies": [
+    {"id": "d561da92d9984b38a8fe534b95d70b96",
+     "path": "Journals/2026/03/life-index_2026-03-08_001.md",
+     "sha256": "3f2a…", "version": 1, "version_state": "revision",
+     "responds_to_revision": 1, "addressed_to_current_revision": false,
+     "quote": "今天下雨了，我带了伞。", "text": "那天其实没下雨。",
+     "expressed_at": "2026-03-08T08:40:00+08:00", "path_date": "2026-03-08"}
+  ],
+  "replies_total": 1,
+  "scan": {
+    "sources": {"complete": true, "unreadable_paths": [], "problems": []},
+    "replies": {"complete": true, "unreadable_paths": [], "problems": []}
+  },
+  "error": null
+}
+```
+
+- `digest` — 被服务的那个文件（现役文件或 `--revision` 选中的历史修订）。
+  `revisions_available` 永远相对于**现役**文件。
+- `revisions` — 已存的历史修订（`list_digest_revisions` 的结果，按修订号排序；
+  不含现役文件）。每项带自己的 `file_sha256` 与结构问题。**同一个修订号被两个文件
+  声明时**，两项都带上 `{"kind": "duplicate_revision", "revision": N, "rel_paths":
+  [p1, p2]}`，不做取舍；此时 `--revision N` 以 `E0905` 拒绝并给出同一条问题。
+- `stale` / `stale_reasons` — 只在服务**现役文件**时给出：读时重扫该日、与存储的
+  `inputs` 比对，`kind` 与 `write` 的 `E0901` 差集完全一致。`stale` 为 `true` 当且
+  仅当 `stale_reasons` 非空。服务历史修订时不做这个判定：`stale` 为 `null`，
+  `stale_reasons` 为空（历史不是对今天的断言）。规则见
+  `docs/ARCHITECTURE.md` §4.12。
+- `digest.quotes` — 正文里**声明了来源**的块引用（未声明的块不在这里）：`verified`
+  ∈ `true` | `false` | `"source_unknown"` | `"source_ambiguous"` | `"source_missing"`。
+  引用始终对照**当前**碎片文本校验（历史修订也一样，因为只有这一份文本）。
+- `digest.unchecked_markers` — 正文里合法、但不在声明位置的标记（`body_line`、
+  `marker`）；与 `digest write` 响应的同名字段一致。
+- `replies` — `reply_to` 里点名本 digest id 的碎片：`version` 是它回答的修订号，
+  `version_state` ∈ `revision`（整数 1..当前修订）| `version_unrecognized`（存在但
+  不是这样的整数）| `version_unknown`（省略）；`responds_to_revision` 只在
+  `revision` 时给出数字，绝不从日期或位置猜；`addressed_to_current_revision` 对比
+  **当前**修订（即使正在显示历史修订）。`{"prompt","by"}` 形式的 `reply_to` 只是
+  对话上下文，永不计入。顺序按 (`path_date`, `path`) 升序。
+- `scan.sources` / `scan.replies` — 两次扫描各自的完整性；`complete: false` 时
+  `unreadable_paths` 点名读不到的路径、`problems` 点名无法归属的文件（`kind` 为
+  `unattributable`），答案明确不完整。
+
+拒绝：
+
+| 情形 | 代码 | `details` |
+|------|------|-----------|
+| `--date`/`--id` 都没给或都给了；`--date` 非日历日；`--id` 不是 32 位小写十六进制；`--revision` 不是整数 ≥ 1 | E0001 | `{"field": "date"｜"id"｜"revision", "value": <given>}` |
+| 该日没有 digest 文件 | E0906 | `{"date": "<D>", "rel_path": "<应有的 rel_path>"}` |
+| 没有 digest 带这个 id，且扫描完整 | E0906 | `{"id": "<X>"}` |
+| 两个以上 digest 带这个 id | E0908 | `{"id": "<X>", "rel_paths": ["…", "…"]}` |
+| 没有 digest 带这个 id，但扫描不完整 | E0909 | `{"id": "<X>", "unread_paths": <int>, "unreadable_paths": [...]}`（**绝不**报 `E0906`） |
+| `--revision N` 没有存过 | E0907 | `{"date"｜"id": …, "revision": N, "revisions_available": [...]}` |
+| `--revision N` 被两个已存文件同时声明 | E0905 | `{"path", "problems": [{"kind": "duplicate_revision", "revision": N, "rel_paths": ["…", "…"]}]}`（不取舍） |
+| 选中的 digest 文件（或其历史修订）不是可读 day digest | E0905 | `{"path", "problems": [...]}`（问题 `kind` 同 `write`） |
+| `digest.day_boundary` 设置非法 | E0003 | 同 `write` |
+
+### `show` 不做什么
+
+`show` 从不修复、重指向或删除任何东西；一个所有来源都消失的 digest 照样服务，
+只是 `stale_reasons` 每个输入一条 `missing`。它也不判定正文好坏：引用解析给出的是
+“这句话还是不是被引碎片的逐字原文”，不是评价。
 
 ---
 
@@ -1548,6 +1999,10 @@ python -m tools journal list --recent
 
 附件项字段与 `attachment` 读取侧一致，当前包含
 `raw_path`、`path`、`name`、`description`、`source_url`、`content_type`、`size`。
+
+`journal get`（含 `--id` / `batch-get` 的 id 选择器）只服务 live fragment：day
+digest 携带的 `id` **不能**通过它解析，`--path` 也不服务 digest（见
+`docs/ARCHITECTURE.md` §4.8）。读取 digest 请用 `digest show --id`。
 
 ### `journal batch-get` 返回值
 
@@ -6109,6 +6564,7 @@ python -m tools verify [--json]
 {
   "success": true,
   "total_journals": 42,
+  "total_digests": 3,
   "checks": [
     {
       "name": "frontmatter_valid",
@@ -6145,6 +6601,12 @@ python -m tools verify [--json]
       "status": "ok",
       "count": 42,
       "issues": []
+    },
+    {
+      "name": "digest_files",
+      "status": "ok",
+      "count": 3,
+      "issues": []
     }
   ],
   "issues_count": 0,
@@ -6162,8 +6624,9 @@ python -m tools verify [--json]
 | `attachment_refs` | 正文附件引用与 frontmatter `attachments` 条目引用的附件文件是否存在：正文引用包括图片链接，以及不在图片链接里的 `(../)*attachments/...` / `attachments/...` 写法；链接相对条目文件所在目录解析，以 `attachments/` 开头和相对 attachments 根的两种旧写法保留为回退；带 URL scheme 的链接不是附件引用，不计入。同一文件被正文与 frontmatter 同时引用时计两次（不去重） |
 | `topic_consistency` | `by-topic/` 索引中链接的日志路径是否有效 |
 | `entry_ids` | 条目身份（只看 live entry 文件；规则见 `docs/ARCHITECTURE.md` 的 *Entry identity* 一节）：没有 id 的条目不是完整性缺陷（档案只是还没迁移）：记在该检查的 `without_id`（数量）与 `note`（修复命令为 `migrate`）里，不计入 issue，不使 `verify` 失败；畸形 id 逐文件记 issue；跨文件重复的 id 每个记一条 issue、点名每个携带它的文件。本检查只报告，绝不修改 |
+| `digest_files` | 每个 day digest 文件的**存储形态**（规则见 `docs/ARCHITECTURE.md` 的 *Day digest 存储形态*）：文件名不是 `digest_YYYY-MM-DD.md`、字节读不出、或任一 `E0905` 结构问题（封闭键集、`kind`/`level`、`id`、`revision`、`date` 与文件名是否一致、`day_boundary`、`inputs`、`written_at`、`written_by`）各记一条 issue 并点名 `rel_path`。`.revisions/` 里的历史修订**不是** journal 也不是 digest，不参与任何计数；digest 的“过期”不是完整性问题（它在读取时算），FTS 也从不期待 digest 行。本检查只报告，绝不修改 |
 
-`fts_consistency` 的 canonical journal 集合不包含 co-located `.revisions/` 编辑快照；FTS rebuild 同样不索引这些快照。真实 canonical journal 缺失和真实孤儿 FTS 行仍会报告。
+`fts_consistency` 的 canonical journal 集合不包含 co-located `.revisions/` 编辑快照；FTS rebuild 同样不索引这些快照。真实 canonical journal 缺失和真实孤儿 FTS 行仍会报告。`total_journals` 只数 fragment；`total_digests`（additive）数 canonical 的 day digest 文件。
 
 ### 行为约束
 
@@ -7504,6 +7967,22 @@ life-index entity --candidate-edges --output=json
 - 用户可在 `config.yaml` 中记录 `defaults.location`
 - 安装完成后，agent 仅可在用户明确要求时写入该偏好
 - 但是否被当前运行时写入链路自动消费，应以实际验证结果为准；Agent 不得在未验证时声称其已生效
+
+### `digest.day_boundary`
+
+```yaml
+digest:
+  # 仍算作前一天的墙钟时段；规范形式 HH:MM（00:00-23:59）
+  day_boundary: "04:00"
+```
+
+- **唯一的日界权威**：没有环境变量覆盖，也没有进程内缓存——每次调用 `digest`
+  命令都重新读取该键，因此改完配置立刻生效。缺省为 `"04:00"`。
+- 值必须写成**带引号**的 `HH:MM`。不加引号时 YAML 会把 `4:00` 读成六十进制整数
+  `240`，把 `24:00` 读成 `1440`；这类值按配置错误 `E0003` 拒绝，不会被猜成时间。
+- 单数字小时会被规范化（`"4:00"` = `"04:00"`）；秒、`24:00`、小于 `00:00` 的
+  值一律 `E0003`。规则本身（日界如何移动归属日）在
+  `docs/ARCHITECTURE.md` 的 *Day attribution and ordering* 一节。
 
 ---
 

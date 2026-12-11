@@ -1,0 +1,298 @@
+"""``digest write`` transaction rules.
+
+Rows 46-52 of the digest test matrix: replay, changed retry, concurrency, lock
+timeout, payload keys, an existing digest that must not be rewritten.
+"""
+
+from __future__ import annotations
+
+import threading
+from pathlib import Path
+
+import pytest
+
+from tests.unit.digest_test_support import (
+    DEFAULT_WRITTEN_BY,
+    FRAGMENT_A_ID,
+    fragment_content,
+    marker,
+    rel_path,
+    snapshot_payload,
+    write_fragment,
+    write_payload,
+)
+from tools.digest.files import digest_path
+from tools.digest.prepare import prepare_day
+from tools.digest.write import write_digest
+from tools.lib.file_lock import LockTimeoutError
+
+DAY = "2026-03-07"
+
+
+def _one_fragment(data_dir: Path, *, text: str = "The meeting moved to Tuesday.") -> Path:
+    return write_fragment(
+        data_dir,
+        wall_day=DAY,
+        seq=1,
+        content=fragment_content(fragment_id=FRAGMENT_A_ID, wall=f"{DAY}T09:15:00", text=text),
+    )
+
+
+def _first_body() -> str:
+    return f"## The day in short\n\nThe meeting moved to Tuesday. {marker(FRAGMENT_A_ID)}\n"
+
+
+def test_replay_returns_the_stored_result(isolated_data_dir: Path):
+    """An identical request after a lost receipt writes nothing and says so."""
+    _one_fragment(isolated_data_dir)
+    prepared = prepare_day(DAY)
+    payload = write_payload(prepared, _first_body())
+
+    first = write_digest(payload)
+    assert first["success"] is True, first
+    before = digest_path(DAY).read_bytes()
+
+    replay = write_digest(payload)
+    assert replay["success"] is True, replay
+    assert replay["deduplicated"] is True
+    assert replay["id"] == first["id"]
+    assert replay["revision"] == first["revision"] == 1
+    assert replay["file_sha256"] == first["file_sha256"]
+    assert digest_path(DAY).read_bytes() == before
+    revisions = (
+        sorted((digest_path(DAY).parent / ".revisions").glob("*"))
+        if (digest_path(DAY).parent / ".revisions").exists()
+        else []
+    )
+    assert revisions == []
+    statuses = {item["name"]: item["status"] for item in replay["side_effects"]}
+    assert statuses == {
+        "revision_publish": "skipped",
+        "journal_commit": "skipped",
+        "search_index": "skipped",
+    }
+
+
+def test_changed_retry_is_not_a_replay(isolated_data_dir: Path):
+    """A retry with a different body is not a replay; it reports the stale revision."""
+    _one_fragment(isolated_data_dir)
+    first_payload = write_payload(prepare_day(DAY), _first_body())
+    assert write_digest(first_payload)["success"] is True
+
+    # A prepare that saw revision 1; the digest then moves to revision 2, so a
+    # retry carrying that snapshot can never be a replay.
+    prepared = prepare_day(DAY)
+    assert prepared["existing"]["revision"] == 1
+    rewrite = write_payload(prepared, _first_body() + "\nA second paragraph.\n")
+    assert write_digest(rewrite)["success"] is True
+    retry = write_payload(prepared, _first_body() + "\nSomething else entirely.\n")
+    result = write_digest(retry)
+    assert result["success"] is False
+    assert result["error"]["code"] == "E0903"
+    assert result["error"]["details"]["reason"] == "revision_mismatch"
+    assert result["error"]["details"]["expected"] == {"revision": 1}
+    assert result["error"]["details"]["actual"] == {"revision": 2}
+
+
+def test_two_concurrent_writers_one_digest(isolated_data_dir: Path):
+    """Two writers on one day: one creates, the other replays or refuses."""
+    _one_fragment(isolated_data_dir)
+    payload = write_payload(prepare_day(DAY), _first_body())
+    results: list[dict] = []
+    lock = threading.Lock()
+
+    def _attempt() -> None:
+        outcome = write_digest(payload)
+        with lock:
+            results.append(outcome)
+
+    threads = [threading.Thread(target=_attempt) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert len(results) == 2
+    created = [result for result in results if result["success"] and not result["deduplicated"]]
+    assert len(created) == 1
+    assert created[0]["revision"] == 1
+    for result in results:
+        if result is created[0]:
+            continue
+        if result["success"]:
+            assert result["deduplicated"] is True
+            assert result["revision"] == 1
+        else:
+            assert result["error"]["code"] in {"E0902", "E0903"}
+    digest_files = list((isolated_data_dir / "Journals").rglob("digest_*.md"))
+    assert len(digest_files) == 1
+
+
+def test_lock_timeout_envelope(isolated_data_dir: Path, monkeypatch: pytest.MonkeyPatch):
+    """A lock timeout returns the shared E0005 envelope with path and timeout."""
+    _one_fragment(isolated_data_dir)
+    payload = write_payload(prepare_day(DAY), _first_body())
+
+    class _BusyLock:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def __enter__(self):
+            raise LockTimeoutError("journals.lock", 30.0)
+
+        def __exit__(self, *_exc):
+            return False
+
+    monkeypatch.setattr("tools.digest.write.FileLock", _BusyLock)
+    result = write_digest(payload)
+    assert result["success"] is False
+    assert result["error"]["code"] == "E0005"
+    assert result["error"]["recovery_strategy"] == "retry"
+    details = result["error"]["details"]
+    assert Path(details["lock_path"]).parts[-2:] == (".cache", "journals.lock")
+    assert details["timeout"] == 30
+    assert not digest_path(DAY).exists()
+
+
+@pytest.mark.parametrize(
+    "field, reason",
+    [("id", "reserved"), ("revision", "reserved"), ("written_at", "reserved")],
+)
+def test_reserved_payload_keys(isolated_data_dir: Path, field: str, reason: str):
+    """Top-level keys the tool writes are refused by name."""
+    _one_fragment(isolated_data_dir)
+    payload = write_payload(prepare_day(DAY), _first_body())
+    payload[field] = "x"
+    result = write_digest(payload)
+    assert result["success"] is False
+    assert result["error"]["code"] == "E0001"
+    assert result["error"]["details"] == {"field": field, "reason": reason}
+
+
+def test_unknown_payload_keys(isolated_data_dir: Path):
+    """An unknown top-level key is refused and named."""
+    _one_fragment(isolated_data_dir)
+    payload = write_payload(prepare_day(DAY), _first_body())
+    payload["body_extra"] = "x"
+    result = write_digest(payload)
+    assert result["success"] is False
+    assert result["error"]["code"] == "E0001"
+    assert result["error"]["details"]["unknown_keys"] == ["body_extra"]
+    assert result["error"]["details"]["field"] == "body_extra"
+
+
+def test_written_by_note_is_reserved(isolated_data_dir: Path):
+    """``written_by.note`` is the tool's own field, never the caller's."""
+    _one_fragment(isolated_data_dir)
+    payload = write_payload(
+        prepare_day(DAY), _first_body(), written_by={"persona": "host-agent", "note": "x"}
+    )
+    result = write_digest(payload)
+    assert result["success"] is False
+    assert result["error"]["details"] == {"field": "written_by.note", "reason": "reserved"}
+
+
+def test_existing_digest_with_extra_key_refused(isolated_data_dir: Path):
+    """A human-added front-matter key refuses the rewrite and keeps the file."""
+    _one_fragment(isolated_data_dir)
+    prepared = prepare_day(DAY)
+    assert write_digest(write_payload(prepared, _first_body()))["success"] is True
+
+    target = digest_path(DAY)
+    text = target.read_text(encoding="utf-8")
+    target.write_text(text.replace("written_at:", 'mood: "happy"\nwritten_at:'), encoding="utf-8")
+
+    stale = prepare_day(DAY)
+    assert stale["existing"]["problems"] == [{"kind": "unexpected_fields", "fields": ["mood"]}]
+    before = target.read_bytes()
+    result = write_digest(write_payload(stale, _first_body() + "\nAnother line.\n"))
+    assert result["success"] is False
+    assert result["error"]["code"] == "E0905"
+    assert result["error"]["details"]["problems"] == [
+        {"kind": "unexpected_fields", "fields": ["mood"]}
+    ]
+    assert target.read_bytes() == before
+
+
+def test_existing_digest_with_unreadable_block_refused(isolated_data_dir: Path):
+    """A digest whose front-matter root is a list is refused, never rewritten.
+
+    The draft contract expected ``E0202 unreadable`` here; the LEAD ruling puts
+    the existing-file read (and therefore ``E0905``) first, so that is the
+    refusal an unreadable block reaches.
+    """
+    fragment = _one_fragment(isolated_data_dir)
+    prepared = prepare_day(DAY)
+    target = digest_path(DAY)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("---\n- one\n- two\n---\n\nnot a digest\n", encoding="utf-8")
+
+    unreadable = prepare_day(DAY)
+    assert unreadable["existing"]["problems"] == [{"kind": "unreadable_frontmatter"}]
+
+    payload = write_payload(
+        prepared,
+        _first_body(),
+        snapshot={
+            "complete": True,
+            "day_boundary": prepared["day_boundary"],
+            "inputs": [
+                {
+                    "id": FRAGMENT_A_ID,
+                    "path": rel_path(isolated_data_dir, fragment),
+                    "sha256": prepared["fragments"][0]["sha256"],
+                }
+            ],
+            "existing": None,
+        },
+    )
+    before = target.read_bytes()
+    result = write_digest(payload)
+    assert result["success"] is False
+    assert result["error"]["code"] == "E0905"
+    assert result["error"]["details"]["problems"] == [{"kind": "unreadable_frontmatter"}]
+    assert target.read_bytes() == before
+
+
+def test_not_a_replay_when_the_body_differs(isolated_data_dir: Path):
+    """A first-write retry with a different body is refused, not deduplicated."""
+    _one_fragment(isolated_data_dir)
+    prepared = prepare_day(DAY)
+    assert write_digest(write_payload(prepared, _first_body()))["success"] is True
+    result = write_digest(write_payload(prepared, _first_body() + "\nExtra.\n"))
+    assert result["success"] is False
+    assert result["error"]["code"] == "E0902"
+    assert result["error"]["details"]["reason"] == "digest_already_exists"
+    assert result["error"]["details"]["current_revision"] == 1
+
+
+def test_written_by_is_optional_and_absent_when_omitted(isolated_data_dir: Path):
+    """Omitting ``written_by`` writes no field at all."""
+    _one_fragment(isolated_data_dir)
+    prepared = prepare_day(DAY)
+    payload = write_payload(prepared, _first_body(), written_by=None)
+    result = write_digest(payload)
+    assert result["success"] is True, result
+    assert result["written_by"] is None
+    text = digest_path(DAY).read_text(encoding="utf-8")
+    assert "written_by:" not in text
+    assert write_digest(payload)["deduplicated"] is True
+
+
+def test_written_by_rejects_a_multiline_value(isolated_data_dir: Path):
+    """Every ``written_by`` value is one non-blank line."""
+    _one_fragment(isolated_data_dir)
+    payload = write_payload(prepare_day(DAY), _first_body(), written_by={"persona": "two\nlines"})
+    result = write_digest(payload)
+    assert result["success"] is False
+    assert result["error"]["details"]["field"] == "written_by.persona"
+
+
+def test_default_written_by_is_accepted_verbatim(isolated_data_dir: Path):
+    """The self-reported attribution is stored exactly as sent."""
+    _one_fragment(isolated_data_dir)
+    prepared = prepare_day(DAY)
+    result = write_digest(write_payload(prepared, _first_body()))
+    assert result["success"] is True
+    assert result["written_by"] == DEFAULT_WRITTEN_BY
+    assert snapshot_payload(prepared)["existing"] is None

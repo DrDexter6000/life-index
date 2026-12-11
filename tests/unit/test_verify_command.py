@@ -124,10 +124,16 @@ class TestVerifyCommand:
 
         assert result["success"] is True
         assert result["issues_count"] == 0
-        assert len(result["checks"]) == 6
+        # frontmatter, required fields, FTS, attachments, by-topic, entry ids,
+        # day digests
+        assert len(result["checks"]) == 7
         entry_id_check = _check(result, "entry_ids")
         assert entry_id_check["status"] == "ok"
         assert entry_id_check["issues"] == []
+        assert result["total_digests"] == 0
+        digest_check = _check(result, "digest_files")
+        assert digest_check["status"] == "ok"
+        assert digest_check["count"] == 0
 
     def test_missing_required_field_detected(self, verify_paths: dict[str, Path]) -> None:
         _write_journal(
@@ -805,3 +811,138 @@ class TestEntryIdFindings:
             "Journals/2026/04/life-index_2026-04-03_001.md, "
             "Journals/2026/05/life-index_2026-05-01_001.md"
         ]
+
+
+class TestVerifyDigests:
+    """Day digests in ``verify`` (ruling B3: stored form, not staleness)."""
+
+    def _write_digest(self, data_dir: Path, *, day: str = "2026-03-07") -> Path:
+        from tests.unit.digest_test_support import (
+            FRAGMENT_A_ID,
+            fragment_content,
+            marker,
+            write_fragment,
+            write_payload,
+        )
+        from tools.digest.prepare import prepare_day
+        from tools.digest.write import write_digest
+
+        write_fragment(
+            data_dir,
+            wall_day=day,
+            seq=1,
+            content=fragment_content(
+                fragment_id=FRAGMENT_A_ID, wall=f"{day}T09:15:00", text="the words"
+            ),
+        )
+        prepared = prepare_day(day)
+        body = f"> the words {marker(FRAGMENT_A_ID)}\n"
+        result = write_digest(write_payload(prepared, body, snapshot=dict(prepared["snapshot"])))
+        assert result["success"] is True, result
+        return data_dir / "Journals" / day[:4] / day[5:7] / f"digest_{day}.md"
+
+    def test_a_valid_digest_is_not_an_issue(self, verify_paths: dict[str, Path]) -> None:
+        data_dir = verify_paths["base_dir"]
+        digest = self._write_digest(data_dir)
+        result = run_verify()
+        digest_check = _check(result, "digest_files")
+        assert digest_check["status"] == "ok"
+        assert digest_check["issues"] == []
+        assert digest_check["count"] == 1
+        assert result["total_digests"] == 1
+        assert digest.is_file()
+
+    def test_digest_is_not_counted_as_a_journal(self, verify_paths: dict[str, Path]) -> None:
+        """``total_journals`` stays the fragment count; digests are separate."""
+        data_dir = verify_paths["base_dir"]
+        self._write_digest(data_dir)
+        result = run_verify()
+        assert result["total_journals"] == 1
+        assert result["total_digests"] == 1
+
+    def test_digest_missing_required_fields_reported(self, verify_paths: dict[str, Path]) -> None:
+        journals_dir = verify_paths["journals_dir"]
+        target = journals_dir / "2026" / "03" / "digest_2026-03-07.md"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(
+            '---\nkind: "digest"\nlevel: "day"\ndate: 2026-03-07\n---\n\nbody\n',
+            encoding="utf-8",
+        )
+        result = run_verify()
+        digest_check = _check(result, "digest_files")
+        assert digest_check["status"] == "warning"
+        assert len(digest_check["issues"]) == 1
+        issue = digest_check["issues"][0]
+        assert issue.startswith("Journals/2026/03/digest_2026-03-07.md: ")
+        assert "missing_fields" in issue
+        assert result["success"] is False
+
+    def test_digest_date_disagreeing_with_filename_reported(
+        self, verify_paths: dict[str, Path]
+    ) -> None:
+        data_dir = verify_paths["base_dir"]
+        digest = self._write_digest(data_dir)
+        digest.write_text(
+            digest.read_text(encoding="utf-8").replace("date: 2026-03-07", "date: 2026-03-08", 1),
+            encoding="utf-8",
+            newline="",
+        )
+        result = run_verify()
+        digest_check = _check(result, "digest_files")
+        assert digest_check["status"] == "warning"
+        assert any("date_mismatch" in issue for issue in digest_check["issues"])
+
+    def test_digest_with_a_foreign_key_reported(self, verify_paths: dict[str, Path]) -> None:
+        data_dir = verify_paths["base_dir"]
+        digest = self._write_digest(data_dir)
+        digest.write_text(
+            digest.read_text(encoding="utf-8").replace(
+                "written_at:", 'mood: "happy"\nwritten_at:', 1
+            ),
+            encoding="utf-8",
+            newline="",
+        )
+        result = run_verify()
+        digest_check = _check(result, "digest_files")
+        assert digest_check["status"] == "warning"
+        assert any("unexpected_fields" in issue for issue in digest_check["issues"])
+
+    def test_stored_revision_is_not_counted_as_a_journal_or_digest(
+        self, verify_paths: dict[str, Path]
+    ) -> None:
+        data_dir = verify_paths["base_dir"]
+        digest = self._write_digest(data_dir)
+        fragment = data_dir / "Journals" / "2026" / "03" / "life-index_2026-03-07_001.md"
+        _create_fts_db(data_dir, [_rel_path(data_dir, fragment)])
+        sidecar = digest.parent / ".revisions" / "digest_2026-03-07.rev1.md"
+        sidecar.parent.mkdir(parents=True, exist_ok=True)
+        sidecar.write_bytes(digest.read_bytes())
+
+        result = run_verify()
+        assert result["success"] is True
+        assert result["total_journals"] == 1
+        assert result["total_digests"] == 1
+        issues = [issue for check in result["checks"] for issue in check["issues"]]
+        assert not [issue for issue in issues if ".revisions" in issue]
+
+    def test_a_digest_present_does_not_break_fts_or_topic_checks(
+        self, verify_paths: dict[str, Path]
+    ) -> None:
+        """A digest is never expected in FTS, so its presence is not a warning."""
+        data_dir = verify_paths["base_dir"]
+        journal = _write_journal(
+            verify_paths["journals_dir"],
+            year="2026",
+            month="04",
+            filename="life-index_2026-04-03_001.md",
+            frontmatter='title: "A"\ndate: 2026-04-03\nid: "' + "a" * 32 + '"',
+            body="Body A",
+        )
+        _create_fts_db(data_dir, [_rel_path(data_dir, journal)])
+        self._write_digest(data_dir, day="2026-04-03")
+
+        result = run_verify()
+        assert _check(result, "fts_consistency")["status"] == "ok"
+        assert _check(result, "topic_consistency")["status"] == "ok"
+        assert _check(result, "digest_files")["status"] == "ok"
+        assert result["success"] is True

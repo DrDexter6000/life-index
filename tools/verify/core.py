@@ -13,9 +13,16 @@ from ..lib.attachment import attachment_reference_paths, normalize_attachment_en
 from ..lib.entry_id import classify_stored_entry_id
 from ..lib.fragment_notes import split_fragment_notes
 from ..lib.frontmatter import get_required_fields, parse_frontmatter, parse_journal_file
-from ..lib.journal_files import JournalFileKind, classify_journal_path, iter_journal_files
+from ..lib.journal_files import (
+    JournalFileKind,
+    classify_journal_path,
+    digest_date_from_filename,
+    iter_journal_files,
+    iter_journal_files_of_kind,
+)
 from ..lib.path_contract import build_journal_path_fields
 from ..lib.paths import get_by_topic_dir, get_journals_dir, get_user_data_dir
+from ..digest.files import DigestFileReadError, read_digest_file
 
 
 @dataclass
@@ -177,6 +184,65 @@ def _entry_id_check() -> Dict[str, Any]:
             f"{len(missing)} entry file(s) have no id; run `life-index migrate` to assign one"
         )
     return entry
+
+
+def _collect_digest_files() -> List[Path]:
+    """Live day-digest files of the journals tree (never stored revisions).
+
+    The shared enumerator yields the ``digest`` kind and skips dot-directories,
+    so nothing under ``.revisions/`` is ever counted as a digest.
+    """
+    journals_dir = get_journals_dir()
+    if not journals_dir.exists():
+        return []
+    return list(iter_journal_files_of_kind(journals_dir, (JournalFileKind.DIGEST,)))
+
+
+def _digest_check() -> tuple[Dict[str, Any], int]:
+    """The day-digest integrity check (rules: ARCHITECTURE, *Day digest stored form*).
+
+    One issue per digest file the shared digest rule refuses: a name that is not
+    ``digest_YYYY-MM-DD.md``, unreadable bytes, or any of the ``E0905``
+    structural problems (closed key set, ``kind``/``level``, ``id``,
+    ``revision``, ``date`` against the filename, ``day_boundary``, ``inputs``,
+    ``written_at``, ``written_by``). Staleness is not an integrity issue — it is
+    computed on read — and a stored revision is not a journal or a digest.
+    """
+    check = CheckResult(name="digest_files", status="ok", count=0)
+    files = _collect_digest_files()
+    for path in files:
+        check.count += 1
+        rel_path = _rel_path(path)
+        if digest_date_from_filename(path) is None:
+            check.status = "warning"
+            check.issues.append(
+                f"{rel_path}: not a day digest filename (expected digest_YYYY-MM-DD.md)"
+            )
+            continue
+        try:
+            digest = read_digest_file(path)
+        except DigestFileReadError:
+            check.status = "warning"
+            check.issues.append(f"{rel_path}: unreadable digest file")
+            continue
+        if not digest.problems:
+            continue
+        check.status = "warning"
+        check.issues.append(f"{rel_path}: " + "; ".join(_digest_problem_text(digest.problems)))
+    return asdict(check), len(files)
+
+
+def _digest_problem_text(problems: Any) -> List[str]:
+    """Deterministic one-line text for each digest problem kind."""
+    text: List[str] = []
+    for problem in problems:
+        kind = str(problem.get("kind"))
+        fields = problem.get("fields")
+        if isinstance(fields, list) and fields:
+            text.append(f"{kind} ({', '.join(str(field) for field in fields)})")
+        else:
+            text.append(kind)
+    return text
 
 
 def _load_fts_paths() -> set[str]:
@@ -349,6 +415,11 @@ def run_verify() -> Dict[str, Any]:
 
     # Check 5: entry identity (live entry files only)
     result["checks"].append(_entry_id_check())
+
+    # Check 6: day digests (stored form only; staleness is not an integrity issue)
+    digest_check, total_digests = _digest_check()
+    result["checks"].append(digest_check)
+    result["total_digests"] = total_digests
 
     # Count total issues
     total_issues = sum(len(c.get("issues", [])) for c in result["checks"])

@@ -35,6 +35,7 @@ from .frontmatter import (
     is_frontmatter_delimiter_line,
     parse_frontmatter,
 )
+from .staging import fsync_directory, unlink_quietly
 
 # Windows transient os.replace errors worth one bounded retry. WinError 5
 # (ERROR_ACCESS_DENIED) and 32 (ERROR_SHARING_VIOLATION) can race a
@@ -350,9 +351,9 @@ def replace_journal_bytes(journal_path: Path, new_bytes: bytes) -> None:
         os.chmod(temp_path, original_mode)
         replace_with_retry(temp_path, journal_path)
     except BaseException:
-        _unlink_temp(temp_path)
+        unlink_quietly(temp_path)
         raise
-    _fsync_parent_dir(journal_path.parent)
+    fsync_directory(journal_path.parent)
 
 
 def _is_windows_transient_replace_error(exc: BaseException) -> bool:
@@ -393,36 +394,3 @@ def replace_with_retry(temp_path: Path, path: Path) -> None:
                 time.sleep(_REPLACE_RETRY_BACKOFFS[attempt])
     assert last_exc is not None  # loop ran >= 1 iteration; invariant for type checkers
     raise last_exc
-
-
-def _unlink_temp(temp_path: Path) -> None:
-    """Remove a temp file on a failure path; never mask the original error.
-
-    The temp may carry the original's read-only mode (copied on purpose), so
-    the write bit is restored first; otherwise a read-only original would
-    leave the temp behind on every failure.
-    """
-    try:
-        os.chmod(temp_path, stat.S_IRUSR | stat.S_IWUSR)
-    except OSError:
-        pass
-    try:
-        temp_path.unlink(missing_ok=True)
-    except OSError:
-        pass
-
-
-def _fsync_parent_dir(parent: Path) -> None:
-    """fsync the parent directory where the platform supports it."""
-    if os.name != "posix":
-        return
-    try:
-        fd = os.open(parent, os.O_RDONLY)
-    except OSError:
-        return
-    try:
-        os.fsync(fd)
-    except OSError:
-        pass
-    finally:
-        os.close(fd)

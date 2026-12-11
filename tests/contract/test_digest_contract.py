@@ -1,0 +1,636 @@
+"""Contract tests for ``digest prepare`` / ``digest write``.
+
+Rows 11-25 and 57 of the digest test matrix. The stored form, the snapshot
+problems and the transaction order are stated in ``docs/ARCHITECTURE.md`` and
+``docs/API.md``.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+from tests.unit.digest_test_support import (
+    FRAGMENT_A_ID,
+    FRAGMENT_B_ID,
+    fragment_content,
+    marker,
+    rel_path,
+    snapshot_payload,
+    write_fragment,
+    write_payload,
+)
+from tools.digest.files import digest_path, read_digest_file
+from tools.digest.prepare import prepare_day
+from tools.digest.write import write_digest
+from tools.lib.revisions import digest_revision_path, list_digest_revisions
+
+DAY = "2026-03-07"
+DIGEST_REL = "Journals/2026/03/digest_2026-03-07.md"
+
+BODY = (
+    "## The day in short\n"
+    "\n"
+    "Two things happened; only one of them was planned.\n"
+    "\n"
+    "> The meeting moved to Tuesday.\n"
+    f"> I told them I would bring the notes. {marker(FRAGMENT_A_ID)}\n"
+    "\n"
+    "> This block has no source marker, so it is ordinary Markdown.\n"
+    "\n"
+    "A note on formatting:\n"
+    "\n"
+    "```text\n"
+    f"> this line is inside a fence, not a blockquote {marker(FRAGMENT_A_ID)}\n"
+    "```\n"
+)
+
+FRAGMENT_TEXT = "The meeting moved to Tuesday.\nI told them I would bring the notes."
+WRITTEN_BY = {"persona": "host-agent", "harness": "example-harness", "model": "example-model"}
+
+
+def _fragment(data_dir: Path, *, seq: int = 1, fragment_id: str = FRAGMENT_A_ID) -> Path:
+    return write_fragment(
+        data_dir,
+        wall_day=DAY,
+        seq=seq,
+        content=fragment_content(
+            fragment_id=fragment_id, wall=f"{DAY}T09:15:00", text=FRAGMENT_TEXT
+        ),
+    )
+
+
+def _write(data_dir: Path, body: str = BODY) -> dict:
+    prepared = prepare_day(DAY)
+    return write_digest(write_payload(prepared, body))
+
+
+# ---------------------------------------------------------------------------
+# Row 11: prepare envelope
+# ---------------------------------------------------------------------------
+
+
+def test_prepare_envelope_shape(isolated_data_dir: Path):
+    """One prepare envelope: a write-ready snapshot, reading material, scan."""
+    fragment = _fragment(isolated_data_dir)
+    prepared = prepare_day(DAY)
+
+    assert prepared["success"] is True
+    assert prepared["schema_version"] == "m16.digest.v1"
+    assert prepared["error"] is None
+    assert prepared["date"] == DAY
+    assert prepared["day_boundary"] == "04:00"
+    assert prepared["existing"] is None
+    assert prepared["scan"] == {"complete": True, "unreadable_paths": [], "problems": []}
+    assert prepared["problems"] == []
+    assert prepared["inputs_total"] == 1
+
+    raw = fragment.read_bytes()
+    sha256 = hashlib.sha256(raw).hexdigest()
+    # ``snapshot`` is exactly the object ``digest write`` accepts.
+    assert prepared["snapshot"] == {
+        "complete": True,
+        "day_boundary": "04:00",
+        "inputs": [
+            {"id": FRAGMENT_A_ID, "path": rel_path(isolated_data_dir, fragment), "sha256": sha256}
+        ],
+        "existing": None,
+    }
+    # ``fragments`` is the same list, with the reading material.
+    assert len(prepared["fragments"]) == 1
+    item = prepared["fragments"][0]
+    assert item == {
+        "id": FRAGMENT_A_ID,
+        "path": rel_path(isolated_data_dir, fragment),
+        "sha256": sha256,
+        "date": f"{DAY}T09:15:00",
+        "expressed_at": f"{DAY}T09:15:00+08:00",
+        "instant_utc": f"{DAY}T01:15:00Z",
+        "attribution": {
+            "rule": "expressed_at",
+            "instant_source": "offset",
+            "has_offset": True,
+            "wall_clock": f"{DAY}T09:15:00",
+            "file_date": DAY,
+            "folder_month": "2026/03",
+        },
+        "text": FRAGMENT_TEXT,
+        "notes": [],
+        "reply_to": None,
+    }
+
+
+def test_prepare_snapshot_is_accepted_by_write_verbatim(isolated_data_dir: Path):
+    """The playbook rule: send ``snapshot`` back unchanged and it is a write."""
+    _fragment(isolated_data_dir)
+    prepared = prepare_day(DAY)
+    payload = {
+        "date": prepared["date"],
+        "body": BODY,
+        "written_by": WRITTEN_BY,
+        "snapshot": prepared["snapshot"],
+    }
+    result = write_digest(payload)
+    assert result["success"] is True, result
+    assert result["revision"] == 1
+
+
+def test_prepare_reports_the_existing_digest(isolated_data_dir: Path):
+    """``existing`` carries the current revision, its body and its problems."""
+    _fragment(isolated_data_dir)
+    first = _write(isolated_data_dir)
+    prepared = prepare_day(DAY)
+    existing = prepared["existing"]
+    assert existing["id"] == first["id"]
+    assert existing["revision"] == 1
+    assert existing["revisions_available"] == [1]
+    assert existing["rel_path"] == DIGEST_REL
+    assert existing["file_sha256"] == first["file_sha256"]
+    assert existing["written_by"] == WRITTEN_BY
+    assert existing["body"] == BODY.strip()
+    assert existing["problems"] == []
+
+
+# ---------------------------------------------------------------------------
+# Row 12: exact bytes of the first revision
+# ---------------------------------------------------------------------------
+
+
+def test_write_first_revision_bytes_are_exact(isolated_data_dir: Path):
+    """The written file is the documented stored form, byte for byte."""
+    fragment = _fragment(isolated_data_dir)
+    result = _write(isolated_data_dir)
+    assert result["success"] is True, result
+    assert result["revision"] == 1
+    assert result["revision_rel_path"] is None
+    assert result["rel_path"] == DIGEST_REL
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}", result["written_at"])
+
+    raw = digest_path(DAY).read_bytes()
+    expected = (
+        "---\n"
+        "schema_version: 3\n"
+        f"date: {DAY}\n"
+        'kind: "digest"\n'
+        'level: "day"\n'
+        f'id: "{result["id"]}"\n'
+        "revision: 1\n"
+        'day_boundary: "04:00"\n'
+        'inputs: [{"id": "%s", "path": "%s", "sha256": "%s"}]\n'
+        "written_by:\n"
+        "  persona: host-agent\n"
+        "  harness: example-harness\n"
+        "  model: example-model\n"
+        f'written_at: "{result["written_at"]}"\n'
+        "---\n"
+        "\n"
+        f"{BODY.strip()}\n"
+    ) % (
+        FRAGMENT_A_ID,
+        rel_path(isolated_data_dir, fragment),
+        hashlib.sha256(fragment.read_bytes()).hexdigest(),
+    )
+    assert raw == expected.encode("utf-8")
+    assert raw.endswith(b"\n") and not raw.endswith(b"\n\n")
+    assert b"\r" not in raw
+    assert not raw.startswith(b"\xef\xbb\xbf")
+    assert result["file_sha256"] == hashlib.sha256(raw).hexdigest()
+
+    stored = read_digest_file(digest_path(DAY))
+    assert stored.problems == ()
+    assert stored.metadata["revision"] == 1
+    assert stored.metadata["inputs"] == [
+        {
+            "id": FRAGMENT_A_ID,
+            "path": rel_path(isolated_data_dir, fragment),
+            "sha256": hashlib.sha256(fragment.read_bytes()).hexdigest(),
+        }
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Rows 13-14: revisions
+# ---------------------------------------------------------------------------
+
+
+def test_write_rewrite_bumps_revision_and_stores_previous(isolated_data_dir: Path):
+    """Revision 2 stores the exact previous bytes beside the digest."""
+    _fragment(isolated_data_dir)
+    first = _write(isolated_data_dir)
+    previous_bytes = digest_path(DAY).read_bytes()
+
+    prepared = prepare_day(DAY)
+    second = write_digest(write_payload(prepared, BODY + "\nA later paragraph.\n"))
+    assert second["success"] is True, second
+    assert second["revision"] == 2
+    assert second["id"] == first["id"]
+    assert second["revision_rel_path"] == "Journals/2026/03/.revisions/digest_2026-03-07.rev1.md"
+
+    stored_revision = digest_revision_path(digest_path(DAY), 1)
+    assert stored_revision.read_bytes() == previous_bytes
+    assert read_digest_file(stored_revision).metadata["revision"] == 1
+    assert prepare_day(DAY)["existing"]["revisions_available"] == [1, 2]
+
+
+def test_previous_revision_found_by_frontmatter_not_name(isolated_data_dir: Path):
+    """A renamed copy is found by the revision it stores; the name is ignored."""
+    _fragment(isolated_data_dir)
+    _write(isolated_data_dir)
+    write_digest(write_payload(prepare_day(DAY), BODY + "\nSecond revision.\n"))
+
+    target = digest_path(DAY)
+    original = digest_revision_path(target, 1)
+    renamed = original.with_name("digest_2026-03-07.rev7.md")
+    original.rename(renamed)
+    assert list_digest_revisions(target) == [(1, renamed)]
+
+    # A file whose name claims revision 5 but whose frontmatter stores 3 is
+    # listed as revision 3: discovery never trusts the name.
+    mismatched = target.parent / ".revisions" / "digest_2026-03-07.rev5.md"
+    mismatched.write_bytes(renamed.read_bytes().replace(b"revision: 1", b"revision: 3", 1))
+    listed = dict(list_digest_revisions(target))
+    assert sorted(listed) == [1, 3]
+    assert listed[1] == renamed
+    assert listed[3] == mismatched
+
+
+# ---------------------------------------------------------------------------
+# Row 15: create-only first write
+# ---------------------------------------------------------------------------
+
+
+def test_first_write_is_create_only(isolated_data_dir: Path):
+    """A second, different first write never overwrites the stored digest."""
+    _fragment(isolated_data_dir)
+    first = _write(isolated_data_dir)
+    before = digest_path(DAY).read_bytes()
+
+    prepared = prepare_day(DAY)
+    stale_snapshot = dict(snapshot_payload(prepared))
+    stale_snapshot["existing"] = None
+    result = write_digest(
+        write_payload(prepared, "A different narrative.\n", snapshot=stale_snapshot)
+    )
+    assert result["success"] is False
+    assert result["error"]["code"] == "E0902"
+    assert result["error"]["details"]["reason"] == "digest_already_exists"
+    assert result["error"]["details"]["current_id"] == first["id"]
+    assert result["error"]["details"]["current_revision"] == 1
+    assert digest_path(DAY).read_bytes() == before
+
+
+# ---------------------------------------------------------------------------
+# Rows 16-18: interrupted rewrites
+# ---------------------------------------------------------------------------
+
+
+def test_interrupt_before_revision_publish(
+    isolated_data_dir: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A failure before the sidecar leaves the digest untouched; retry works."""
+    _fragment(isolated_data_dir)
+    _write(isolated_data_dir)
+    prepared = prepare_day(DAY)
+    before = digest_path(DAY).read_bytes()
+    payload = write_payload(prepared, BODY + "\nSecond revision.\n")
+
+    def _boom(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("tools.digest.write.publish_digest_revision", _boom)
+    failed = write_digest(payload)
+    assert failed["success"] is False
+    assert failed["error"]["code"] == "E0200"
+    assert digest_path(DAY).read_bytes() == before
+    assert not (digest_path(DAY).parent / ".revisions").exists()
+
+    monkeypatch.undo()
+    retried = write_digest(payload)
+    assert retried["success"] is True, retried
+    assert retried["revision"] == 2
+    assert digest_revision_path(digest_path(DAY), 1).read_bytes() == before
+
+
+def test_interrupt_after_revision_publish_before_replace(
+    isolated_data_dir: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A published sidecar is reused on retry; no duplicate, no lost revision."""
+    _fragment(isolated_data_dir)
+    _write(isolated_data_dir)
+    prepared = prepare_day(DAY)
+    before = digest_path(DAY).read_bytes()
+    payload = write_payload(prepared, BODY + "\nSecond revision.\n")
+
+    def _boom(*_args, **_kwargs):
+        raise OSError("replace failed")
+
+    monkeypatch.setattr("tools.digest.write.publish_replace", _boom)
+    failed = write_digest(payload)
+    assert failed["success"] is False
+    assert failed["error"]["code"] == "E0200"
+    assert digest_path(DAY).read_bytes() == before
+    sidecar = digest_revision_path(digest_path(DAY), 1)
+    assert sidecar.read_bytes() == before
+
+    monkeypatch.undo()
+    retried = write_digest(payload)
+    assert retried["success"] is True, retried
+    assert retried["revision"] == 2
+    sidecars = sorted(p.name for p in (digest_path(DAY).parent / ".revisions").iterdir())
+    assert sidecars == ["digest_2026-03-07.rev1.md"]
+
+
+def test_revision_sidecar_conflict(isolated_data_dir: Path):
+    """A different stored revision refuses the rewrite and keeps the digest."""
+    _fragment(isolated_data_dir)
+    _write(isolated_data_dir)
+    prepared = prepare_day(DAY)
+    before = digest_path(DAY).read_bytes()
+
+    sidecar = digest_revision_path(digest_path(DAY), 1)
+    sidecar.parent.mkdir(parents=True, exist_ok=True)
+    sidecar.write_bytes(b"something else entirely\n")
+
+    result = write_digest(write_payload(prepared, BODY + "\nSecond revision.\n"))
+    assert result["success"] is False
+    assert result["error"]["code"] == "E0903"
+    assert result["error"]["details"]["reason"] == "revision_sidecar_conflict"
+    assert digest_path(DAY).read_bytes() == before
+    assert sidecar.read_bytes() == b"something else entirely\n"
+
+
+# ---------------------------------------------------------------------------
+# Rows 19-20: the day moved after the snapshot
+# ---------------------------------------------------------------------------
+
+
+def test_fragment_added_after_snapshot_refuses(isolated_data_dir: Path):
+    """A fragment added after prepare refuses the write with ``added``."""
+    _fragment(isolated_data_dir)
+    prepared = prepare_day(DAY)
+    added = _fragment(isolated_data_dir, seq=2, fragment_id=FRAGMENT_B_ID)
+
+    result = write_digest(write_payload(prepared, BODY, snapshot=snapshot_payload(prepared)))
+    assert result["success"] is False
+    assert result["error"]["code"] == "E0901"
+    differences = result["error"]["details"]["differences"]
+    assert differences[0]["kind"] == "added"
+    assert differences[0]["path"] == rel_path(isolated_data_dir, added)
+    assert not digest_path(DAY).exists()
+
+
+def test_note_added_after_snapshot_refuses(isolated_data_dir: Path):
+    """A note appended after prepare changes the raw bytes and refuses the write."""
+    from tools.fragment.note import add_note_to_fragment
+
+    fragment = _fragment(isolated_data_dir)
+    prepared = prepare_day(DAY)
+    rel = rel_path(isolated_data_dir, fragment)
+    note = add_note_to_fragment(
+        {
+            "path": rel,
+            "expect_id": FRAGMENT_A_ID,
+            "text": "A correction the user confirmed.",
+            "by": "host-agent",
+            "based_on": [
+                {"path": rel, "id": FRAGMENT_A_ID, "quote": "The meeting moved to Tuesday."}
+            ],
+        }
+    )
+    assert note["success"] is True, note
+
+    result = write_digest(write_payload(prepared, BODY))
+    assert result["success"] is False
+    assert result["error"]["code"] == "E0901"
+    differences = result["error"]["details"]["differences"]
+    assert [item["kind"] for item in differences] == ["content_changed"]
+    assert differences[0]["path"] == rel
+    assert differences[0]["expected"] != differences[0]["actual"]
+    assert not digest_path(DAY).exists()
+
+
+# ---------------------------------------------------------------------------
+# Rows 21-25: snapshot problems
+# ---------------------------------------------------------------------------
+
+
+def _payload_with_complete_lie(prepared: dict, body: str) -> dict:
+    """A payload that claims a complete snapshot the tool must re-check."""
+    snapshot = snapshot_payload(prepared)
+    inputs = snapshot["inputs"]
+    if not inputs:
+        # Shape-legal single input so the request reaches the in-lock re-read.
+        inputs = [
+            {
+                "id": FRAGMENT_A_ID,
+                "path": "Journals/2026/03/life-index_2026-03-07_001.md",
+                "sha256": "0" * 64,
+            }
+        ]
+    return {
+        "date": prepared["date"],
+        "body": body,
+        "snapshot": {
+            "complete": True,
+            "day_boundary": prepared["day_boundary"],
+            "inputs": inputs,
+            "existing": None,
+        },
+    }
+
+
+def test_missing_id_marks_snapshot_incomplete(isolated_data_dir: Path):
+    """A fragment without an id blocks the day and refuses the write (E0900)."""
+    write_fragment(
+        isolated_data_dir,
+        wall_day=DAY,
+        seq=1,
+        content=f'---\nschema_version: 3\nkind: "fragment"\ndate: {DAY}\n---\n\nno id\n',
+    )
+    valid = _fragment(isolated_data_dir, seq=2, fragment_id=FRAGMENT_B_ID)
+    prepared = prepare_day(DAY)
+    assert prepared["snapshot"]["complete"] is False
+    kinds = [problem["kind"] for problem in prepared["problems"]]
+    assert "missing_id" in kinds
+
+    payload = _payload_with_complete_lie(prepared, BODY)
+    payload["snapshot"]["inputs"] = [
+        {
+            "id": FRAGMENT_B_ID,
+            "path": rel_path(isolated_data_dir, valid),
+            "sha256": hashlib.sha256(valid.read_bytes()).hexdigest(),
+        }
+    ]
+    result = write_digest(payload)
+    assert result["success"] is False
+    assert result["error"]["code"] == "E0900"
+    assert "missing_id" in [problem["kind"] for problem in result["error"]["details"]["problems"]]
+    assert not digest_path(DAY).exists()
+
+
+def test_malformed_id(isolated_data_dir: Path):
+    """A malformed stored id is reported, never repaired."""
+    write_fragment(
+        isolated_data_dir,
+        wall_day=DAY,
+        seq=1,
+        content=f'---\nschema_version: 3\nkind: "fragment"\nid: "nope"\ndate: {DAY}\n---\n\nx\n',
+    )
+    problems = prepare_day(DAY)["problems"]
+    assert {problem["kind"] for problem in problems} == {"malformed_id"}
+    assert problems[0]["id"] == "nope"
+
+
+def test_duplicate_id_lists_both_paths(isolated_data_dir: Path):
+    """Two fragments of one day sharing an id are reported with both paths."""
+    first = _fragment(isolated_data_dir, seq=1)
+    second = _fragment(isolated_data_dir, seq=2)
+    problems = prepare_day(DAY)["problems"]
+    assert problems == [
+        {
+            "kind": "duplicate_id",
+            "id": FRAGMENT_A_ID,
+            "paths": [
+                rel_path(isolated_data_dir, first),
+                rel_path(isolated_data_dir, second),
+            ],
+        }
+    ]
+
+
+def test_unreadable_fragment_marks_incomplete(isolated_data_dir: Path):
+    """Non-UTF-8 bytes are reported as ``unreadable/not_utf8``."""
+    month = isolated_data_dir / "Journals" / "2026" / "03"
+    month.mkdir(parents=True, exist_ok=True)
+    (month / f"life-index_{DAY}_001.md").write_bytes(b"---\ndate: 2026-03-07\n---\n\n\xff\xfe\n")
+    prepared = prepare_day(DAY)
+    assert prepared["snapshot"]["complete"] is False
+    assert prepared["problems"] == [
+        {
+            "kind": "unreadable",
+            "path": f"Journals/2026/03/life-index_{DAY}_001.md",
+            "detail": "not_utf8",
+        }
+    ]
+
+
+def test_unlisted_directory_marks_scan_incomplete(
+    isolated_data_dir: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A month folder the walk cannot list makes the answer explicitly partial."""
+    import tools.digest.prepare as prepare_module
+
+    _fragment(isolated_data_dir)
+    real_iter = prepare_module.iter_journal_files_of_kind
+
+    def _walk(folder, kinds, unreadable=None):
+        if unreadable is not None:
+            unreadable.append(folder)
+        return iter(())
+
+    monkeypatch.setattr(prepare_module, "iter_journal_files_of_kind", _walk)
+    prepared = prepare_day(DAY)
+    monkeypatch.setattr(prepare_module, "iter_journal_files_of_kind", real_iter)
+
+    assert prepared["snapshot"]["complete"] is False
+    assert prepared["scan"]["complete"] is False
+    assert prepared["scan"]["unreadable_paths"] == ["Journals/2026/03"]
+    assert prepared["problems"] == [{"kind": "unreadable_directory", "path": "Journals/2026/03"}]
+
+
+def test_empty_day_prepare_then_write_refused(isolated_data_dir: Path):
+    """An empty day prepares complete and its write is refused as empty input."""
+    prepared = prepare_day(DAY)
+    assert prepared["snapshot"] == {
+        "complete": True,
+        "day_boundary": "04:00",
+        "inputs": [],
+        "existing": None,
+    }
+    assert prepared["fragments"] == []
+    assert prepared["inputs_total"] == 0
+    payload = {
+        "date": DAY,
+        "body": BODY,
+        "snapshot": {
+            "complete": True,
+            "day_boundary": prepared["day_boundary"],
+            "inputs": [],
+            "existing": None,
+        },
+    }
+    result = write_digest(payload)
+    assert result["success"] is False
+    assert result["error"]["code"] == "E0001"
+    assert result["error"]["details"] == {
+        "field": "snapshot.inputs",
+        "reason": "empty_inputs",
+    }
+    assert not digest_path(DAY).exists()
+
+
+def test_boundary_changed_between_prepare_and_write(isolated_data_dir: Path, tmp_path: Path):
+    """A day-boundary change between prepare and write refuses with E0901."""
+    _fragment(isolated_data_dir)
+    prepared = prepare_day(DAY)
+    config = isolated_data_dir / ".life-index" / "config.yaml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text('digest:\n  day_boundary: "05:00"\n', encoding="utf-8")
+
+    result = write_digest(write_payload(prepared, BODY))
+    assert result["success"] is False
+    assert result["error"]["code"] == "E0901"
+    assert result["error"]["details"]["differences"] == [
+        {"kind": "day_boundary_changed", "expected": "04:00", "actual": "05:00"}
+    ]
+    assert not digest_path(DAY).exists()
+
+
+# ---------------------------------------------------------------------------
+# Row 57: search exclusion
+# ---------------------------------------------------------------------------
+
+
+def test_search_exclusion(isolated_data_dir: Path):
+    """A digest is never searched, cached or listed as a journal."""
+    import sqlite3
+
+    from tools.build_index import build_all
+    from tools.journal.__main__ import _handle_list, _parse_args
+    from tools.search_journals.core import hierarchical_search
+
+    word = "zebrafinch"
+    fragment = write_fragment(
+        isolated_data_dir,
+        wall_day=DAY,
+        seq=1,
+        content=fragment_content(
+            fragment_id=FRAGMENT_A_ID, wall=f"{DAY}T09:15:00", text=f"{word} in the fragment"
+        ),
+    )
+    result = _write(isolated_data_dir, body=f"## {word}\n\nThe digest body says {word}.\n")
+    assert result["success"] is True, result
+    assert word in digest_path(DAY).read_text(encoding="utf-8")
+
+    assert build_all(incremental=False)["success"] is True
+    hits = hierarchical_search(query=word, level=3)["merged_results"]
+    assert [Path(hit["path"]).name for hit in hits] == [fragment.name]
+
+    conn = sqlite3.connect(str(isolated_data_dir / ".index" / "journals_fts.db"))
+    try:
+        fts_names = sorted(Path(row[0]).name for row in conn.execute("SELECT path FROM journals"))
+    finally:
+        conn.close()
+    assert fts_names == [fragment.name]
+
+    listed = json.loads(json.dumps(_handle_list(_parse_args(["list", "--recent"])), default=str))
+    assert isinstance(listed, dict)
+    listed_names = {
+        Path(entry["path"]).name for entry in listed.get("journals", listed.get("results", []))
+    }
+    assert listed_names <= {fragment.name}
+    assert digest_path(DAY).name not in listed_names

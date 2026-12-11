@@ -833,6 +833,7 @@ class TestReaders:
             ],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             env=env,
             cwd=str(REPO_ROOT),
             timeout=120,
@@ -1012,8 +1013,8 @@ class TestMalformedRegion:
         frontmatter = next(c for c in result["checks"] if c["name"] == "frontmatter_valid")
         assert frontmatter["status"] == "warning"
         assert any("malformed notes region" in i for i in frontmatter["issues"])
-        # six checks: the five historical ones plus the entry_ids identity check
-        assert len(result["checks"]) == 6, "no new check slot: folded into frontmatter_valid"
+        # seven checks: the six historical ones plus the day-digest check
+        assert len(result["checks"]) == 7, "no new check slot: folded into frontmatter_valid"
 
     def test_well_formed_region_is_not_an_issue(self, data_dir):
         target = _fragment()
@@ -1220,6 +1221,7 @@ def _run_note_cli(rel_path, text, basis_rel, by, expect_id=None):
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        encoding="utf-8",
         env=env,
         cwd=str(REPO_ROOT),
     )

@@ -113,6 +113,20 @@ class ErrorCode:
     NOMINATIM_UNAVAILABLE = "E0706"
     WEB_DEPS_MISSING = "E0707"
 
+    # ========== Digest Module (09xx) ==========
+    # The day audit trail: `digest prepare` / `digest write` / `digest show` /
+    # `digest pending`.
+    DIGEST_SNAPSHOT_INCOMPLETE = "E0900"
+    DIGEST_SNAPSHOT_STALE = "E0901"
+    DIGEST_ALREADY_EXISTS = "E0902"
+    DIGEST_PRECONDITION_FAILED = "E0903"
+    DIGEST_QUOTE_INVALID = "E0904"
+    DIGEST_FILE_INVALID = "E0905"
+    DIGEST_NOT_FOUND = "E0906"
+    DIGEST_REVISION_NOT_STORED = "E0907"
+    DIGEST_ID_AMBIGUOUS = "E0908"
+    DIGEST_LOOKUP_INCOMPLETE = "E0909"
+
 
 class LifeIndexError(Exception):
     """
@@ -187,6 +201,17 @@ class LifeIndexError(Exception):
         ErrorCode.GEOLOCATION_FAILED: RecoveryStrategy.SKIP_OPTIONAL,
         ErrorCode.NOMINATIM_UNAVAILABLE: RecoveryStrategy.SKIP_OPTIONAL,
         ErrorCode.WEB_DEPS_MISSING: RecoveryStrategy.FAIL,
+        # Digest errors: the day or the request must be re-read by the caller.
+        ErrorCode.DIGEST_SNAPSHOT_INCOMPLETE: RecoveryStrategy.ASK_USER,
+        ErrorCode.DIGEST_SNAPSHOT_STALE: RecoveryStrategy.ASK_USER,
+        ErrorCode.DIGEST_ALREADY_EXISTS: RecoveryStrategy.ASK_USER,
+        ErrorCode.DIGEST_PRECONDITION_FAILED: RecoveryStrategy.ASK_USER,
+        ErrorCode.DIGEST_QUOTE_INVALID: RecoveryStrategy.ASK_USER,
+        ErrorCode.DIGEST_FILE_INVALID: RecoveryStrategy.FAIL,
+        ErrorCode.DIGEST_NOT_FOUND: RecoveryStrategy.ASK_USER,
+        ErrorCode.DIGEST_REVISION_NOT_STORED: RecoveryStrategy.ASK_USER,
+        ErrorCode.DIGEST_ID_AMBIGUOUS: RecoveryStrategy.ASK_USER,
+        ErrorCode.DIGEST_LOOKUP_INCOMPLETE: RecoveryStrategy.ASK_USER,
     }
 
     def __init__(
@@ -296,6 +321,39 @@ ERROR_DESCRIPTIONS = {
     ErrorCode.GEOLOCATION_FAILED: "Browser geolocation failed",
     ErrorCode.NOMINATIM_UNAVAILABLE: "Nominatim reverse geocoding failed",
     ErrorCode.WEB_DEPS_MISSING: "Web GUI dependencies not installed",
+    # Digest
+    ErrorCode.DIGEST_SNAPSHOT_INCOMPLETE: (
+        "The day's fragments cannot be snapshotted completely (missing/malformed/duplicate id,"
+        " unreadable file or folder); nothing was written"
+    ),
+    ErrorCode.DIGEST_SNAPSHOT_STALE: (
+        "The day no longer matches the snapshot the caller echoed back; run digest prepare again"
+    ),
+    ErrorCode.DIGEST_ALREADY_EXISTS: (
+        "A day digest already exists for this day (or appeared while publishing);"
+        " nothing was overwritten"
+    ),
+    ErrorCode.DIGEST_PRECONDITION_FAILED: (
+        "The existing day digest is not the revision the caller expected; nothing was written"
+    ),
+    ErrorCode.DIGEST_QUOTE_INVALID: (
+        "A claimed quote in the digest body is not verbatim text of the cited fragment;"
+        " nothing was written"
+    ),
+    ErrorCode.DIGEST_FILE_INVALID: (
+        "An existing digest file is not a readable day digest and will not be rewritten"
+    ),
+    ErrorCode.DIGEST_NOT_FOUND: "No day digest exists for the requested day or id",
+    ErrorCode.DIGEST_REVISION_NOT_STORED: (
+        "The requested digest revision is not stored; nothing was changed"
+    ),
+    ErrorCode.DIGEST_ID_AMBIGUOUS: (
+        "More than one day digest carries this id; nothing was guessed"
+    ),
+    ErrorCode.DIGEST_LOOKUP_INCOMPLETE: (
+        "No day digest carries this id, but the archive scan could not read every"
+        " digest file, so the answer is incomplete"
+    ),
 }
 
 

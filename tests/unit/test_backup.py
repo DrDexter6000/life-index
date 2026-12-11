@@ -910,5 +910,59 @@ def test_inventory_creation_and_validation_share_artifact_path_policy(monkeypatc
     assert policy.canonical_required is True
 
 
+def test_backup_after_digest_rewrite_copies_digest_and_stored_revision(isolated_data_dir):
+    """A backup made after a digest rewrite carries the digest and its revision.
+
+    Read-only product contract check: nothing here changes backup code. The
+    ``.revisions/`` directory under a month folder is copied like any other
+    journal-tree file.
+    """
+    from tests.unit.digest_test_support import (
+        FRAGMENT_A_ID,
+        fragment_content,
+        marker,
+        write_fragment,
+        write_payload,
+    )
+    from tools.backup import create_backup
+    from tools.digest.prepare import prepare_day
+    from tools.digest.write import write_digest
+
+    day = "2026-03-07"
+    write_fragment(
+        isolated_data_dir,
+        wall_day=day,
+        seq=1,
+        content=fragment_content(
+            fragment_id=FRAGMENT_A_ID, wall=f"{day}T09:15:00", text="the words"
+        ),
+    )
+    body = f"> the words {marker(FRAGMENT_A_ID)}\n"
+    first = write_digest(write_payload(prepare_day(day), body))
+    assert first["success"] is True, first
+    rewritten = write_digest(write_payload(prepare_day(day), body + "\nA later paragraph.\n"))
+    assert rewritten["success"] is True, rewritten
+    assert rewritten["revision"] == 2
+
+    result = create_backup(str(isolated_data_dir.parent / "backup"), full=True)
+    assert result["success"] is True, result
+    backup_root = Path(result["backup_path"])
+
+    digest_source = isolated_data_dir / "Journals" / "2026" / "03" / f"digest_{day}.md"
+    revision_source = (
+        isolated_data_dir / "Journals" / "2026" / "03" / ".revisions" / f"digest_{day}.rev1.md"
+    )
+    assert digest_source.is_file() and revision_source.is_file()
+
+    digest_copy = backup_root / "Journals" / "2026" / "03" / f"digest_{day}.md"
+    revision_copy = (
+        backup_root / "Journals" / "2026" / "03" / ".revisions" / f"digest_{day}.rev1.md"
+    )
+    assert digest_copy.is_file(), "a backup made after a digest write must carry the digest"
+    assert revision_copy.is_file(), "a backup must carry the stored digest revision"
+    assert digest_copy.read_bytes() == digest_source.read_bytes()
+    assert revision_copy.read_bytes() == revision_source.read_bytes()
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

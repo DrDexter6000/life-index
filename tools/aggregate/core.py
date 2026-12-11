@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from tools.lib.fragment_notes import original_and_note_texts
 from tools.lib.frontmatter import parse_frontmatter
+from tools.lib.legacy_time import legacy_time_string
 from tools.lib.paths import get_journals_dir, get_user_data_dir
 from tools.generate_index.navigation import (
     index_node_refs_for_range as _nav_index_node_refs_for_range,
@@ -247,23 +248,7 @@ def _parse_journal_file(
             return None, "unparseable"
 
     if entry_time is None:
-        time_val = metadata.get("time", "")
-        if isinstance(time_val, str) and time_val:
-            time_match = re.match(r"^(\d{1,2}:\d{2}(?::\d{2})?)$", time_val.strip())
-            if time_match:
-                entry_time = time_match.group(1)
-        elif isinstance(time_val, int):
-            if time_val <= 1439:
-                entry_time = f"{time_val // 60:02d}:{time_val % 60:02d}"
-            else:
-                h = time_val // 3600
-                rem = time_val % 3600
-                m = rem // 60
-                s = rem % 60
-                if s > 0:
-                    entry_time = f"{h:02d}:{m:02d}:{s:02d}"
-                else:
-                    entry_time = f"{h:02d}:{m:02d}"
+        entry_time = legacy_time_string(metadata.get("time", ""))
 
     if entry_date is None:
         stem = md_file.stem

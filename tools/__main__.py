@@ -40,6 +40,7 @@ Commands:
               --cache-audit  Read-only cache version audit (JSON)
     import    Import provider (plan, run, status, rollback)
     index-tree  Index Tree Evidence Navigation
+    digest    Day digests: pending / prepare / write / show
     version   Show package and bootstrap manifest version info
 """
 
@@ -1037,6 +1038,7 @@ def main() -> None:
         "trajectory": "tools.trajectory.__main__",
         "import": "tools.ingest.__main__",
         "index-tree": "tools.index_tree.__main__",
+        "digest": "tools.digest.__main__",
     }
 
     if subcmd in cmd_map:
@@ -1101,6 +1103,7 @@ def print_usage() -> None:
     print("            --cache-audit  Read-only cache version audit (JSON)")
     print("  import    Import provider (plan, run, status, rollback)")
     print("  index-tree  Index Tree Evidence Navigation")
+    print("  digest    Day digests: pending / prepare / write / show")
     print("  version   Show package and bootstrap manifest version info")
     print()
     print("Run 'life-index <command> --help' for command-specific options.")
