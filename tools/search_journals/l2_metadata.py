@@ -6,10 +6,11 @@ Life Index - Search Journals Tool - L2 Metadata
 性能优化：使用SQLite元数据缓存避免重复解析
 """
 
+import json
 import os
 import re
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 # 导入配置 (relative imports from tools/lib)
 from ..lib.paths import get_user_data_dir, get_journals_dir
@@ -176,6 +177,102 @@ def _matches_filters(
     return True
 
 
+def _json_text(value: Any) -> str:
+    """The JSON text the cache column stores for one list item."""
+    return json.dumps(str(value), ensure_ascii=False)
+
+
+def _json_escaped_text(value: str) -> str:
+    """The body of that JSON text, i.e. the characters a JSON column holds.
+
+    A stored list item is JSON-encoded, so a quote, backslash or control
+    character in the item appears as an escape sequence and the item's plain
+    text is not a contiguous substring of the column. This form is.
+    """
+    return _json_text(value)[1:-1]
+
+
+def _sql_prefilter(
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    location: Optional[str] = None,
+    weather: Optional[str] = None,
+    topic: Optional[str] = None,
+    project: Optional[str] = None,
+    tags: Optional[List[str]] = None,
+    mood: Optional[List[str]] = None,
+    people: Optional[List[str]] = None,
+    query: Optional[str] = None,
+) -> Tuple[Optional[str], List[Any]]:
+    """Build a SQL pre-filter for the cached path (``None`` when nothing applies).
+
+    Every clause is *necessary* for ``_matches_filters`` to accept a row, never
+    sufficient: the predicate can only admit extra rows, so the Python rule
+    stays the decider and the result is exactly the unfiltered result. Text
+    containment uses the cache's ``l2_lower`` (Python's ``str.lower``), so it
+    is neither ASCII-only nor a different case rule; list equality is tested
+    against the stored JSON text, a superset of "this value is a list item".
+    """
+    clauses: List[str] = []
+    params: List[Any] = []
+
+    # Same date rule: the first 10 characters are compared.
+    if date_from:
+        clauses.append("substr(date, 1, 10) >= ?")
+        params.append(date_from[:10])
+    if date_to:
+        clauses.append("substr(date, 1, 10) <= ?")
+        params.append(date_to[:10])
+
+    if location:
+        clauses.append("instr(l2_lower(location), ?) > 0")
+        params.append(location.lower())
+    if weather:
+        clauses.append("instr(l2_lower(weather), ?) > 0")
+        params.append(weather.lower())
+
+    # topic/project/tags/mood/people are exact matches in Python; the stored
+    # JSON text narrows the candidates first.
+    if topic:
+        clauses.append("instr(topic, ?) > 0")
+        params.append(_json_text(topic))
+    if project:
+        clauses.append("project = ?")
+        params.append(project)
+    for column, values in (("tags", tags), ("mood", mood), ("people", people)):
+        if not values:
+            continue
+        value_clauses: List[str] = []
+        for value in values:
+            value_clauses.append(f"instr({column}, ?) > 0")
+            params.append(_json_text(value))
+        clauses.append("(" + " OR ".join(value_clauses) + ")")
+
+    if query:
+        token_clauses: List[str] = []
+        for token in query.split():
+            lowered = token.lower()
+            column_clauses = [
+                f"instr(l2_lower({column}), ?) > 0" for column in ("title", "abstract", "location")
+            ]
+            params.extend([lowered] * len(column_clauses))
+            # A tag match may need the JSON escaped form of the same text.
+            for pattern in dict.fromkeys((lowered, _json_escaped_text(lowered))):
+                column_clauses.append("instr(l2_lower(tags), ?) > 0")
+                params.append(pattern)
+            token_clauses.append("(" + " OR ".join(column_clauses) + ")")
+        if token_clauses:
+            clauses.append("(" + " OR ".join(token_clauses) + ")")
+        else:
+            # A query with no token ("   ") matches nothing in
+            # ``_matches_filters``; this pre-filter must agree.
+            clauses.append("0")
+
+    if not clauses:
+        return None, []
+    return " AND ".join(clauses), params
+
+
 def _search_with_cache(
     date_from: Optional[str] = None,
     date_to: Optional[str] = None,
@@ -191,8 +288,21 @@ def _search_with_cache(
     """使用缓存的元数据进行搜索（高性能路径）"""
     results: List[Dict[str, Any]] = []
 
-    # 获取所有缓存的元数据
-    cached_entries = get_all_cached_metadata()
+    # Narrow in SQL first: only rows that can still match are materialised
+    # (path fields + JSON decoding). ``_matches_filters`` remains the decider.
+    where_sql, params = _sql_prefilter(
+        date_from=date_from,
+        date_to=date_to,
+        location=location,
+        weather=weather,
+        topic=topic,
+        project=project,
+        tags=tags,
+        mood=mood,
+        people=people,
+        query=query,
+    )
+    cached_entries = get_all_cached_metadata(where_sql=where_sql, params=params)
 
     for entry in cached_entries:
         # 使用通用过滤函数

@@ -15,7 +15,7 @@ import hashlib
 import json
 import sqlite3
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 from .paths import get_cache_dir, get_metadata_db_path, get_journals_dir, get_user_data_dir
 from .frontmatter import (
     empty_indexable_metadata,
@@ -62,6 +62,37 @@ _memory_cache: Dict[str, Any] = {}
 _memory_cache_timestamp: float = 0
 _memory_cache_ttl: int = 60  # 内存缓存TTL（秒）
 
+# The platform-native Path class the reconcile scan builds (``Path()`` returns
+# a subclass on every platform), so the cheap key rule only applies to paths it
+# produced itself.
+_NATIVE_PATH_TYPE = type(Path())
+
+
+def _sql_lower(value: Any) -> str:
+    """Python ``str.lower`` exposed to SQL as the deterministic ``l2_lower``.
+
+    SQLite's built-in ``lower()`` folds ASCII only, so a pre-filter built on it
+    could exclude a row Python's ``.lower()`` would match (``"İ".lower()`` is
+    ``"i̇"``; SQLite leaves ``İ`` untouched). The L2 pre-filter therefore compares
+    cached text with the same rule the Python filter applies.
+    """
+    return value.lower() if isinstance(value, str) else ""
+
+
+def _cache_keys_for_scanned_path(file_path: Path) -> List[str]:
+    """Cache keys for a path the archive scan produced (reconcile hot loop).
+
+    Same values as ``_candidate_cache_keys`` for a platform-native ``Path``:
+    its string form is already normalized, so the normalized key is that string
+    with separators rewritten. Anything else (a ``Path`` of another flavour)
+    falls back to the path-contract rule, which stays the only decider.
+    """
+    if not isinstance(file_path, _NATIVE_PATH_TYPE):
+        return _candidate_cache_keys(file_path)
+    legacy = str(file_path)
+    normalized = legacy.replace("\\", "/")
+    return [normalized] if legacy == normalized else [normalized, legacy]
+
 
 def _candidate_cache_keys(file_path: Path) -> List[str]:
     """Return normalized and legacy cache keys for backward compatibility."""
@@ -82,6 +113,10 @@ def init_metadata_cache() -> sqlite3.Connection:
 
     conn = connect_wal(get_metadata_db_path())
     conn.row_factory = sqlite3.Row
+    # The exact Python case-folding rule for L2 pre-filter predicates (see
+    # ``_sql_lower``). Registered on every cache connection so a caller's
+    # ``WHERE`` clause can use it; no row is stored differently.
+    conn.create_function("l2_lower", 1, _sql_lower, deterministic=True)
     cursor = conn.cursor()
 
     # 创建元数据缓存表
@@ -428,10 +463,75 @@ def upsert_journal_cache_row(
         conn.close()
 
 
+def _cached_row_to_entry(row: sqlite3.Row) -> Dict[str, Any]:
+    """Materialise one cached row into the L2 entry shape.
+
+    Builds the path fields and JSON-decodes the list columns. Kept separate so
+    a filtered read pays this cost only for the rows the caller can use, and so
+    the cost can be counted (no hidden per-row work remains outside it).
+    """
+    normalized_fields = build_journal_path_fields(
+        row["file_path"],
+        journals_dir=get_journals_dir(),
+        user_data_dir=get_user_data_dir(),
+    )
+    return {
+        "file_path": normalized_fields["path"],
+        **normalized_fields,
+        "date": row["date"],
+        "title": row["title"],
+        "display_label": row["display_label"],
+        "location": row["location"],
+        "weather": row["weather"],
+        "topic": json.loads(row["topic"]) if row["topic"] else [],
+        "project": row["project"],
+        "tags": json.loads(row["tags"]) if row["tags"] else [],
+        "mood": json.loads(row["mood"]) if row["mood"] else [],
+        "people": json.loads(row["people"]) if row["people"] else [],
+        "abstract": row["abstract"],
+        "links": json.loads(row["links"]) if row["links"] else [],
+        "related_entries": (json.loads(row["related_entries"]) if row["related_entries"] else []),
+        "word_count": row["word_count"] if row["word_count"] is not None else 0,
+        "metadata": {
+            "date": row["date"],
+            "title": row["title"],
+            "location": row["location"],
+            "weather": row["weather"],
+            "topic": json.loads(row["topic"]) if row["topic"] else [],
+            "project": row["project"],
+            "tags": json.loads(row["tags"]) if row["tags"] else [],
+            "mood": json.loads(row["mood"]) if row["mood"] else [],
+            "people": json.loads(row["people"]) if row["people"] else [],
+            "abstract": row["abstract"],
+            "links": json.loads(row["links"]) if row["links"] else [],
+            "related_entries": (
+                json.loads(row["related_entries"]) if row["related_entries"] else []
+            ),
+            "word_count": row["word_count"] if row["word_count"] is not None else 0,
+        },
+    }
+
+
 def get_all_cached_metadata(
     conn: Optional[sqlite3.Connection] = None,
+    *,
+    where_sql: Optional[str] = None,
+    params: Iterable[Any] = (),
 ) -> List[Dict[str, Any]]:
-    """获取所有缓存的元数据（用于L2搜索）"""
+    """获取缓存的元数据（用于L2搜索）。
+
+    ``where_sql``/``params`` narrow the ``SELECT`` to a caller-supplied
+    predicate. It is a pre-filter, not the filter: the caller still applies its
+    exact rule to the returned rows. Rows the predicate excludes are never
+    materialised (no path fields, no JSON decoding), which is what makes a
+    selective L2 search cost less than a full pass over the cache. The clause
+    is built by trusted code from fixed fragments and bound parameters; user
+    values never enter it as text.
+
+    Without a predicate this is the unchanged full fetch (``SELECT *`` order).
+    With one, rows keep the same relative order (rowid order, the order a full
+    scan returns).
+    """
     close_conn = False
     if conn is None:
         ensure_cache_version_current()
@@ -440,56 +540,15 @@ def get_all_cached_metadata(
 
     try:
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM metadata_cache")
-
-        results = []
-        for row in cursor.fetchall():
-            normalized_fields = build_journal_path_fields(
-                row["file_path"],
-                journals_dir=get_journals_dir(),
-                user_data_dir=get_user_data_dir(),
+        if where_sql:
+            cursor.execute(
+                f"SELECT * FROM metadata_cache WHERE {where_sql} ORDER BY rowid",
+                tuple(params),
             )
-            results.append(
-                {
-                    "file_path": normalized_fields["path"],
-                    **normalized_fields,
-                    "date": row["date"],
-                    "title": row["title"],
-                    "display_label": row["display_label"],
-                    "location": row["location"],
-                    "weather": row["weather"],
-                    "topic": json.loads(row["topic"]) if row["topic"] else [],
-                    "project": row["project"],
-                    "tags": json.loads(row["tags"]) if row["tags"] else [],
-                    "mood": json.loads(row["mood"]) if row["mood"] else [],
-                    "people": json.loads(row["people"]) if row["people"] else [],
-                    "abstract": row["abstract"],
-                    "links": json.loads(row["links"]) if row["links"] else [],
-                    "related_entries": (
-                        json.loads(row["related_entries"]) if row["related_entries"] else []
-                    ),
-                    "word_count": row["word_count"] if row["word_count"] is not None else 0,
-                    "metadata": {
-                        "date": row["date"],
-                        "title": row["title"],
-                        "location": row["location"],
-                        "weather": row["weather"],
-                        "topic": json.loads(row["topic"]) if row["topic"] else [],
-                        "project": row["project"],
-                        "tags": json.loads(row["tags"]) if row["tags"] else [],
-                        "mood": json.loads(row["mood"]) if row["mood"] else [],
-                        "people": json.loads(row["people"]) if row["people"] else [],
-                        "abstract": row["abstract"],
-                        "links": json.loads(row["links"]) if row["links"] else [],
-                        "related_entries": (
-                            json.loads(row["related_entries"]) if row["related_entries"] else []
-                        ),
-                        "word_count": row["word_count"] if row["word_count"] is not None else 0,
-                    },
-                }
-            )
+        else:
+            cursor.execute("SELECT * FROM metadata_cache")
 
-        return results
+        return [_cached_row_to_entry(row) for row in cursor.fetchall()]
 
     finally:
         if close_conn:
@@ -958,7 +1017,7 @@ def reconcile_cache_with_files(
         for journal in scan.stats:
             journal_file = journal.path
             signature = (journal.mtime, journal.size)
-            keys = _candidate_cache_keys(journal_file)
+            keys = _cache_keys_for_scanned_path(journal_file)
             walked_keys.update(keys)
             cached_signature = next((rows.get(key) for key in keys if key in rows), None)
             if _row_is_current(journal_file, signature, cached_signature):
@@ -1009,7 +1068,7 @@ def _scan_row_file_freshness() -> Dict[str, int]:
         for journal in _walk_fragment_signatures().stats:
             journal_file = journal.path
             signature = (journal.mtime, journal.size)
-            keys = _candidate_cache_keys(journal_file)
+            keys = _cache_keys_for_scanned_path(journal_file)
             walked_keys.update(keys)
             cached_signature = next((rows.get(key) for key in keys if key in rows), None)
             if cached_signature is None:

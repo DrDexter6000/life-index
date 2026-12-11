@@ -12,6 +12,7 @@ Public API:
     result = build_all(incremental=True)
 """
 
+import sqlite3
 from typing import Dict, Any
 from pathlib import Path
 
@@ -29,6 +30,7 @@ from ..lib.index_manifest import (
     compute_fts_checksum,
 )
 from ..lib.metadata_cache import (
+    ensure_cache_version_current,
     get_cache_stats,
     invalidate_cache,
     init_metadata_cache,
@@ -100,6 +102,17 @@ def build_all(
                     rebuild_entry_relations(relation_conn)
                 finally:
                     relation_conn.close()
+            elif not derived_index_only:
+                # The metadata cache is the L2 source of every search, so an
+                # incremental build keeps it current too — same rebuild/stat
+                # reconcile decision the search path uses, no second
+                # population path. Otherwise the next search would parse the
+                # whole archive once for the rows this build already saw.
+                try:
+                    result["metadata_cache"] = ensure_cache_version_current()
+                except (sqlite3.Error, OSError) as exc:
+                    logger.warning(f"  ✗ Metadata cache refresh failed: {exc}")
+                    result["warnings"].append(f"metadata_cache_refresh_failed: {exc}")
 
             # Update the FTS index. Snapshot the pending queue first: every
             # queued path is force-read by the scan (its signature cannot be

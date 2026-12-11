@@ -814,7 +814,16 @@ Metadata cache 的新鲜度不再依赖全库内容哈希：
   文件做**单次**目录扫描（stat 事实来自 `os.scandir` 的 `DirEntry.stat()`，在 Windows 上
   不产生额外系统调用），逐行比较 `(mtime, size)`——与 `is_cache_valid` 同一判据——只解析
   新增/变更文件（复用 `parse_and_cache_journal`），并删除文件已消失的行。未变更日志的内容
-  永不被读取；`_scan_row_file_freshness` 的 dry-run 使用同一次扫描实现。
+  永不被读取；`_scan_row_file_freshness` 的 dry-run 使用同一次扫描实现。增量
+  `life-index index` 在非重建时也执行同一 reconcile，因此 index 之后的首个搜索不再解析
+  整库；`--rebuild` 仍走上面的全量重建。
+- **L2 读取（先收窄，再构建）**：缓存搜索不物化整张表。`_search_with_cache` 先用
+  `l2_metadata._sql_prefilter()` 把日期范围、`query` 子串（CJK/大小写规则与 Python 相同）、
+  topic/project/tags/mood/people 的包含关系与 location/weather 子串编译成一个 SQL
+  **超集**谓词（大小写比较用缓存连接注册的 `l2_lower`，即 Python `str.lower`；列表项按写入
+  时存储的 JSON 文本匹配），`get_all_cached_metadata(where_sql=..., params=...)` 只对谓词
+  放行的行构建路径字段并解码 JSON 列。`_matches_filters` 仍是唯一判定者，结果集、顺序与
+  每个字段都与整表读取后过滤一致。
 - **`health --cache-audit` / `run_cache_audit()`**：以同一行级对比的 dry-run 形式输出
   `valid / stale / incompatible / missing` 与行级计数，不写任何文件。
 - **可索引元数据与不可解析 frontmatter（两个派生存储共用一条规则）**：FTS 行构建与

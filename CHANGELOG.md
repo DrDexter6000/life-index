@@ -8,6 +8,22 @@ Versioning follows [`docs/VERSIONING.md`](docs/VERSIONING.md). Earlier explorato
 
 ### What users get
 
+- **A search no longer walks the whole metadata cache.** The cached L2 layer now
+  narrows candidates in SQL (date range, `query` substring over title/abstract/
+  tags/location, and the topic/project/tags/mood/people/location/weather
+  filters) and builds path fields and decoded JSON only for the rows that can
+  still match; the existing Python filter stays the decider, so the result set,
+  its order and every field are unchanged. Incremental `life-index index` (not
+  just `--rebuild`) now also leaves a current metadata-cache row for every live
+  fragment, so the first search after it no longer re-parses the archive. On
+  synthetic archives (median of 5; whole-process wall clock / in-process
+  pipeline): 10,000 fragments 2.55s / 1.46s → 1.35s / 0.36s for a warm rare-word
+  search; 100,000 fragments 17.4s / 15.1s → 5.9s / 3.7s, with the L2 metadata
+  part 13.0s → 1.9s. What remains at that size is the per-search per-fragment
+  `(mtime, size)` freshness reconciliation — one directory walk for the FTS
+  index and one for the metadata cache — plus interpreter start-up and
+  tokenizer loading.
+
 - **The docs now state where Life Index stands on cloud backups.** Mirroring the
   data directory to a cloud drive is no longer listed under `CHARTER.md` §1.1
   "explicitly allowed": the charter now states the user's freedom to decide how

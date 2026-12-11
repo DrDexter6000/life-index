@@ -24,7 +24,7 @@ Life Index CLI 向 L3/L4 模块提供**确定性、稳定、可组合的基础�
 
 | 指标 | 目标 | 基线 |
 |------|------|------|
-| `search` p95 延迟 | ≤ 500ms | ~20ms (keyword-only) |
+| `search` p95 延迟 | ≤ 500ms（warm keyword-only，≤ 10,000 fragments） | 10,000：359ms；100,000：3.7s |
 | `smart-search` 默认路径 p95 | ≤ 8s | 降级模式 ≤ 500ms |
 | 公开合成 Core recall assertion | 必须执行且通过 | 仓库内合成 fixture |
 | 本地 / 私有 eval | advisory | 仅存于公开制品之外的 operator evidence |
@@ -3091,7 +3091,7 @@ child 与正确链接 manifest **同时**为 non-retryable `rollback_failed` 且
 - `display_summary`: human-readable count such as "Showing 5 of 56 results" or "Showing all 20 results" (when `--limit 0` or no truncation applied).
 - `query_params`: exact echo of all CLI inputs, including defaults filled in.
 - `entity_expansion`: caller-facing attribution for Entity Graph query expansion. `applied` is true when at least one expansion was applied; `expansions[]` entries contain `from`, `to`, `via`, `entity_id`, and `primary_name`. S1 emits `via: "alias"`; relation attribution uses the same shape when relation-aware expansion is enabled. This field is a hint, not a gate, and is block-level attribution rather than per-result attribution.
-- `performance.total_time_ms`: end-to-end search wall-clock time in milliseconds.
+- `performance.total_time_ms`: wall-clock time of the in-process retrieval pipeline, in milliseconds — from the search entry point to the finished response envelope. It is not the whole-process wall clock: interpreter start-up, module import and tokenizer (jieba) loading happen before the entry point and are not included. It also excludes post-retrieval presentation of the CLI process (e.g. the `events` block).
 - `index_status`: two mutually exclusive paths — `freshness` (no pending writes) or `pending_before_search`/`auto_updated`/`pending_consumed` (writes in queue).
 - `search_plan.intent_type`: `recall` / `count` / `compare` / `summarize` / `unknown`.
 - `ambiguity.has_ambiguity`: signal only; Agent decides final interpretation.
@@ -3111,7 +3111,19 @@ Note: `E0303` / empty results indicate successful execution with no matches; cal
 
 #### SLO / Performance Expectation
 
-- **p95 latency ≤ 500ms** (keyword-only path). Baseline: ~20ms.
+- **p95 latency ≤ 500ms** for a warm keyword-only `search` on archives with up to
+  10,000 fragments. Reference measurement (synthetic fragments, one rare word,
+  five runs): 10,000 fragments — pipeline median 359ms, max 386ms, whole-process
+  wall clock median 1.35s. The same query on 100,000 fragments: pipeline median
+  3.7s, whole-process wall clock median 5.9s.
+- What dominates the pipeline is the per-fragment freshness check, not the result
+  set: every search reconciles the FTS index and the metadata cache against the
+  archive's `(mtime, size)` signatures (one stat-only directory walk each; see
+  `docs/ARCHITECTURE.md`, *Metadata cache freshness* / *FTS index freshness*).
+  The L2 metadata layer materialises only rows its SQL pre-filter admits — for a
+  query-only search on a 100,000-fragment archive, none of them. A bigger archive
+  therefore grows with those walks (and with answer size), not with the metadata
+  cache row count.
 - SLO is a monitoring target, not a unit-test gate.
 
 #### schema_version Policy
