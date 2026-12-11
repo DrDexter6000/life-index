@@ -1039,6 +1039,7 @@ def main() -> None:
         "import": "tools.ingest.__main__",
         "index-tree": "tools.index_tree.__main__",
         "digest": "tools.digest.__main__",
+        "steward": "tools.steward.__main__",
     }
 
     if subcmd in cmd_map:

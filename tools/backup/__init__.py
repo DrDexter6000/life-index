@@ -255,6 +255,12 @@ def _artifact_path_policy(raw_path: Any) -> ArtifactPathPolicy:
     first = parts[0]
     if path == "entity_graph.yaml":
         return ArtifactPathPolicy(path, CANONICAL_SOURCE, True, True)
+    if path == "alfred.md":
+        # The user-owned standing document (C8) and the stored revisions of
+        # its previous versions under the data-root .revisions/ directory.
+        return ArtifactPathPolicy(path, CANONICAL_SOURCE, True, True)
+    if first == ".revisions" and len(parts) > 1:
+        return ArtifactPathPolicy(path, CANONICAL_SOURCE, True, True)
     if first == "attachments" and len(parts) > 1:
         return ArtifactPathPolicy(path, CANONICAL_SOURCE, True, True)
     if first == "Journals" and len(parts) > 1:
@@ -382,6 +388,20 @@ def _canonical_source_inventory(data_root: Path) -> Dict[str, Path]:
     entity_graph = data_root / "entity_graph.yaml"
     if entity_graph.is_file() and _artifact_path_policy("entity_graph.yaml").canonical_required:
         inventory["entity_graph.yaml"] = entity_graph
+    steward = data_root / "alfred.md"
+    if steward.is_file() and _artifact_path_policy("alfred.md").canonical_required:
+        inventory["alfred.md"] = steward
+    revisions_root = data_root / ".revisions"
+    if revisions_root.is_dir():
+        # Staging temps are never canonical: a dot-named entry (a mid-backup
+        # `.steward-*` or `.steward-revision-*` temp) is skipped here and in
+        # the copy walk, so the full-backup inventory-equality check stays
+        # stable against a concurrent steward write.
+        for file_path in sorted(revisions_root.iterdir()):
+            if file_path.is_file() and not file_path.name.startswith("."):
+                relative = file_path.relative_to(data_root).as_posix()
+                if _artifact_path_policy(relative).canonical_required:
+                    inventory[relative] = file_path
     return dict(sorted(inventory.items()))
 
 
@@ -521,6 +541,98 @@ def _validate_recovery_manifest(
             raise ValueError(f"recovery destination escapes requested root: {policy.path}") from exc
         restore_files.append((source_file, destination_file))
     return restore_files
+
+
+def _backup_steward_artifacts(
+    *,
+    data_root: Path,
+    backup_subdir: Path,
+    caller_exclude_patterns: List[str],
+    manifest: Dict[str, Any],
+    pending_file_entries: Dict[str, Dict[str, Any]],
+    recovery_artifacts: List[Dict[str, Any]],
+    result: Dict[str, Any],
+    dry_run: bool,
+    full: bool,
+) -> None:
+    """Back up ``alfred.md`` and its stored root ``.revisions/`` revisions.
+
+    Both are canonical source (the recovery schema admits them). Dot-named
+    entries in ``.revisions/`` are staging temps, never canonical: the
+    canonical inventory skips them, so the copy walk must too — otherwise a
+    mid-backup staging race would break the full-backup inventory-equality
+    check.
+    """
+    steward_file = data_root / "alfred.md"
+    if steward_file.is_file():
+        if _is_excluded_relative_path(Path("alfred.md"), caller_exclude_patterns):
+            result["files_excluded"] += 1
+        else:
+            try:
+                _assert_contained_without_reparse(data_root, steward_file)
+                destination = backup_subdir / "alfred.md"
+                if not dry_run:
+                    shutil.copy2(steward_file, destination)
+                    recovery_artifacts.append(
+                        _artifact_record(
+                            path="alfred.md",
+                            file_path=destination,
+                        )
+                    )
+                result["files_backed_up"] += 1
+                file_entry = {
+                    "hash": calculate_file_hash(steward_file),
+                    "mtime": steward_file.stat().st_mtime,
+                    "size": steward_file.stat().st_size,
+                }
+                manifest["files"]["alfred.md"] = file_entry
+                pending_file_entries["alfred.md"] = file_entry
+            except (IOError, OSError, ValueError) as e:
+                error_msg = f"备份失败 {steward_file}: {e}"
+                logger.error(error_msg)
+                result["errors"].append(error_msg)
+
+    revisions_root = data_root / ".revisions"
+    if not revisions_root.is_dir():
+        return
+    for file_path in sorted(revisions_root.iterdir()):
+        if not file_path.is_file() or file_path.name.startswith("."):
+            continue
+        relative_path = Path(".revisions") / file_path.name
+        if _is_excluded_relative_path(relative_path, caller_exclude_patterns):
+            result["files_excluded"] += 1
+            continue
+        file_key = relative_path.as_posix()
+        try:
+            _assert_contained_without_reparse(revisions_root, file_path)
+            destination = backup_subdir / ".revisions" / file_path.name
+            file_hash = calculate_file_hash(file_path)
+            if not full and file_key in manifest.get("files", {}):
+                old_hash = manifest["files"][file_key].get("hash", "")
+                if old_hash == file_hash:
+                    result["files_skipped"] += 1
+                    continue
+            if not dry_run:
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(file_path, destination)
+                recovery_artifacts.append(
+                    _artifact_record(
+                        path=file_key,
+                        file_path=destination,
+                    )
+                )
+            result["files_backed_up"] += 1
+            file_entry = {
+                "hash": file_hash,
+                "mtime": file_path.stat().st_mtime,
+                "size": file_path.stat().st_size,
+            }
+            manifest["files"][file_key] = file_entry
+            pending_file_entries[file_key] = file_entry
+        except (IOError, OSError, ValueError) as e:
+            error_msg = f"备份失败 {file_path}: {e}"
+            logger.error(error_msg)
+            result["errors"].append(error_msg)
 
 
 def create_backup(
@@ -701,6 +813,18 @@ def create_backup(
                     error_msg = f"备份失败 {entity_graph}: {e}"
                     logger.error(error_msg)
                     result["errors"].append(error_msg)
+
+        _backup_steward_artifacts(
+            data_root=data_root,
+            backup_subdir=backup_subdir,
+            caller_exclude_patterns=caller_exclude_patterns,
+            manifest=manifest,
+            pending_file_entries=pending_file_entries,
+            recovery_artifacts=recovery_artifacts,
+            result=result,
+            dry_run=dry_run,
+            full=full,
+        )
 
         index_dir = get_user_data_dir() / ".index"
         if index_dir.exists():

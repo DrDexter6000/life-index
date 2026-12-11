@@ -165,6 +165,7 @@ surface exists.
 | recall | Core | C3 |
 | search | Core | C3 |
 | smart-search | Core | C3 |
+| steward | Core | C2, C8 |
 | sync-skill | Non-Core — Distribution/Host Operations | Distribution/Host Operations |
 | timeline | Core | C3 |
 | trajectory | Core | C4 |
@@ -473,7 +474,8 @@ contributors no relicensing authority.
 ~/Documents/Life-Index/           # 用户数据目录
 ├── .life-index/index-b/          # canonical deterministic navigation docs
 ├── INDEX.md                      # legacy generated root index
-├── alfred.md                     # 档案馆管理员 Alfred 的档案（C8，待实现）
+├── alfred.md                     # 用户的常设文档（C8，steward 命令，见 §4.13）
+├── .revisions/                   # 数据根修订目录：alfred.rev<N>[.<sha12>].md（steward 上一版）
 ├── Journals/                     # 日志文件存储
 │   └── YYYY/                     # 按年分层
 │       ├── index_YYYY.md         # 年度索引
@@ -498,7 +500,7 @@ CHARTER §1.10 C8 管辖的文档逐份列在这里；新增一份须经 §5.2 �
 
 | 文件 | 内容 | 状态 |
 |---|---|---|
-| `alfred.md`（用户数据目录根） | 档案馆管理员 Alfred 的档案：人格设定、长期吩咐、待办；每条引用用户原话并指回所在碎片 | 待实现 |
+| `alfred.md`（用户数据目录根） | 档案馆管理员 Alfred 的档案：人格设定、长期吩咐、待办；每条引用用户原话并指回所在碎片 | 已实现（`steward show` / `steward write`，存储形态见 §4.13） |
 
 Alfred 是档案馆管理员这个角色的名字。用户可以为它另设人格与称呼，文件名不变。
 
@@ -946,6 +948,119 @@ digest **不记录**"我是不是还新鲜"：没有任何字段、缓存或后�
   §4.10 的同一个两目录规则筛出当天），每个碎片文件与每个存储修订最多读一次；
   `pending` 同样是一遍碎片、一遍 digest。
 
+### 4.13 Steward 存储形态（steward stored form）
+
+**alfred.md** 是一份用户拥有的常设文档（§4.1，C8）：五段固定结构，装着人格设定、
+长期背景、要留意的事、长期吩咐与未完事项。用户拥有内容并可以**手改**；工具守护
+形状与引用，从不评判、从不修复、从不揣测内容。形状规则只在本节描述（实现是
+`tools/steward/files.py`；`docs/API.md` 的 `steward` 一节只写命令契约）：
+
+- **位置**：数据目录根的 `alfred.md`，全档恰一份；没有按月/按日放置。
+- **字节**：UTF-8、无 BOM、只用 LF、恰好一个结尾换行、行尾无空白。
+- **frontmatter 是封闭四键集，全部由工具写入、调用方给的值一律忽略**：
+  `schema_version`（恒为 `1`）、`revision`（整数 ≥ 1，首次为 1）、`written_at`
+  （带 offset 的 ISO 8601 日期时间，秒精度，本机时区）、`body_sha256`——**本次
+  写入的 body 区字节**（闭合 `---` 分隔行之后的一切，含结尾换行）的 sha256。它是
+  文件自带的唯一完整性事实：`show` 每次读取重算（`written_bytes_verified`），
+  `write` 也重算；不成立即"这些字节不是上一次工具写下的"（手改过）。没有额外的
+  状态文件要备份、恢复或丢失，状态随每一份拷贝与每一次恢复走。
+- **结构**：区块 + 空行 + 五段固定顺序 `## persona`、`## about`、`## watch`、
+  `## rules`、`## open`（标题行必须逐字是这个形状，多字、换级、乱序、缺失、重复
+  都是命名问题）。
+- **`persona` 段**是自由散文（0 行或多行，逐字保留）；这一段里 `- ` 开头的行是
+  普通散文，**永不**解析成条目。
+- **四个条目段**（`about` / `watch` / `rules` / `open`）：每行一个条目；空行忽略；
+  其余任何行（散文、标题、非条目 Markdown）都是命名问题（`stray_line`，带 1 基
+  行号）——读照样返回原文，写拒绝，工具绝不修复。
+- **条目行**（一行一个条目，diff 可读）：`- <8位小写hex id> <text> ⤷ <source>`。
+  分隔符是 ` ⤷ `（U+2937，两侧各一个空格；选它如 digest 选 〔〕一样只为罕见）。
+  text 逐字保留（双空格、内嵌标点都保留），可以为空（纯指针条目），但**不得含
+  ⤷ 字符**（含即 `separator_in_text`，fail-closed，绝不重切分）；id 由调用方
+  （宿主 agent）新造（`uuid4().hex[:8]` 式随机 8 位小写十六进制）。工具检查的
+  只有两条：同一请求内一个 id 不得出现两次；`withdrawn` 点名的 id 不得出现在
+  同一请求里。工具不追踪历史，因此**不**承诺 id 跨请求不复用；指针检查对
+  请求里的每一条指针生效（见下），所以一次写入不可能留下悬空指针。
+  source 按序匹配：
+  1. **碎片来源（存储形态）**：`<32位hex> ⤷ <64位hex> ⤷ <quote>`——碎片 id、该
+     碎片**被工具核验当时**全文件字节的 sha256、用户原话逐字。quote 是**行剩余
+     部分**，没有闭合符：可以含 ` ⤷ `、`→`、`〔`、`〕` 与除换行外的一切字符
+     （一行一个条目，多行引用因而不可能）。
+  2. **碎片来源（仅请求的 pending 形态）**：`<32位hex> ⤷ - ⤷ <quote>`——sha 槽
+     是字面 `-`，只在 `steward write` 请求里合法：工具解析碎片、核验逐字后把当前
+     文件 sha256 盖进去再存储。**存储文件**里出现 `-` 即命名问题（`pending_sha`）。
+  3. **`inferred`**：固定字面。管家自己形成的条目，用户没有直说过；它绝不声称来源。
+  4. **`hand`**：固定字面。无碎片出处的条目（通常是手改引入）。命令可以**带过**
+     已有的 `hand` 条目，但**拒绝凭空新建**（E1002 `hand_created`）：命令不能诚实地
+     "声称"一条手写条目。唯一的入口是**收养**——新 `hand` 条目的 text 恰等于存储
+     文件里某条 bare line 的文本（右去空白后精确相等），或同一 id 此前就带
+     `hand`。
+  5. **`→<8位hex>`**：纯指针条目；目标 id 必须在写入后的文件里存在（否则 E1002
+     `pointer_dangling`）。
+  引文为空是形状问题（`bad_source`）；text 为空合法。
+- **bare line（手改的入口，L2）**：条目段里**不带** id + 来源形状的列表行
+  （`- 某句话`）是合法存储语法，解析为 `{kind: "bare", text, line}`——**不是**
+  问题，不阻塞读写。`steward show` 单独列出（`bare_lines`）；`steward write`
+  请求**不得**携带 bare line（E1001，点名该行）：管家要么收养它（新 id +
+  `hand`），要么不带上它——被略去的存储 bare line 在成功 envelope 里以
+  `bare_lines_dropped` 报告（上一版本在 `.revisions/` 里，什么都不会丢）。条目段
+  里的**非列表散文**仍是命名问题（`stray_line`）。
+- **转义**：没有。条目行里任何地方都没有转义序列。语法之所以安全，是因为两个
+  可能歧义的区域都被位置锚定：text 区不允许出现 ⤷（出现即拒绝），quote 是行剩余
+  部分、可以容纳一切。
+- **读的宽容（只用于解析，绝不原样写回）**：前导 BOM 被剥掉、CR 归一为 LF——
+  都**只用于解析与形状检查**；`show` 以 `has_bom` / `crlf` 如实报告，并始终返回
+  原样解码文本与原字节 sha256。BOM 与 CRLF 因此**不是**形状问题，下一次工具写入
+  会安静地按规范形态重渲染（调用方的 payload 定义内容，工具的渲染是规范的——与
+  digest 同一哲学，§4.8）。
+- **空文件状态**：空段是标题行后直接接下一个标题或 EOF；初始文件是 frontmatter +
+  五个空段。没有硬性大小限制；`show` 报 `line_count`、`byte_count`，超过 200 行
+  （参考值，不是上限）报 `long: true`。
+- **按 id 解析来源**：`show` 与 `write` 都用 `tools/steward/files.py` 的
+  `resolve_fragments()`——一次只读遍历 live 碎片、每个候选文件只读一次
+  （`journal get --id` 同款机制：metadata cache 无 id 列、FTS 表无 id 字段，因此
+  没有更便宜的诚实机制）；未引用任何碎片的文件完全不触发遍历。遍历读不出任何
+  候选（文件或目录）即 `sources_complete: false`，此时**没有任何条目**可以报
+  `missing`——缺失的答案绝不伪装成空答案（与 digest `E0909` 同一诚实规则）。
+- **修订（L1：没有修订链拒绝）**：重写在 journals 锁内先把**上一版本的原字节**
+  以 create-only 方式落到数据根 `.revisions/alfred.rev<N>.md`（`N` 是**被替换文件
+  自己 frontmatter 的 revision**；名字只给发布一个目标，发现按文件 frontmatter
+  的 `revision` 值，绝不按文件名）。新 revision = max(现役 revision，已存最高
+  revision) + 1——修订号丢失或被手改都**不阻塞写入**；`revision` 不是可用整数才
+  是普通形状问题。主名 `.revisions/alfred.rev<N>.md` 已存在且字节相同（发布后、
+  替换前崩溃）视为已发布并复用；已存在且**字节不同**（一次改名碰撞，L1：绝不
+  阻塞写入）时，上一版本的原字节改以 create-only 方式落到
+  `.revisions/alfred.rev<N>.<sha 前 12 位>.md`（该名已有相同字节则复用），两个
+  文件都绝不覆盖；响应的 `revision_rel_path` 点名实际写入的那份。唯一剩下的
+  `E1000 revision_sidecar_conflict` 原因：连 suffixed 名都已有不同字节（手工
+  伪造的碰撞）。发现一律按 frontmatter 的 `revision` 值，suffixed 名由与
+  `show` 列表、Data Doctor 共用的同一个名字模式（`tools/steward/files.py` 的
+  `STEWARD_REVISION_NAME_RE`）覆盖。发布原语与 digest 同源
+  （`tools/lib/staging.py` 的 stage → `os.link` → unlink → fsync_directory），实现
+  放在 `tools/steward/files.py`（数据根家族不进 journal-tree 的
+  `tools/lib/revisions.py`）。
+- **写前自检与发布次序**（与 §4.8 同款）：渲染出的字节必须能被切分、区块逐字节
+  等于重新渲染的区块、重新解析的 mapping 类型敏感相等、`body_sha256` 重算相等，
+  失败即 `E0202 not_round_trippable` 零写入；然后 stage → 存上一修订 →
+  `os.replace` → 清理 → fsync。整个事务在 journals 锁内（与每一条被引用碎片的
+  quote 检查互斥于 `edit`/`digest write`）。
+- **不入派生存储**：steward 文档不产生 FTS 行、metadata cache 行、生成索引条目
+  或 `pending_writes` 条目；它不被搜索（在 `Journals/` 之外，kinds 规则与
+  `is_live_fragment_path()` 准入谓词天然看不到它），`steward write` 也碰不到任何
+  派生存储。`verify` 的 `steward_file` 检查（check 7）只看**结构**：文件缺失是
+  正常的首写前状态、绝不是 issue；来源过期是 `show` 的报告，不是完整性缺陷；
+  手改文件不是问题——只有存储语法读不出的行才是 warning。
+- **备份/恢复**：`alfred.md` 与数据根 `.revisions/` 下的存储修订都是
+  `canonical_source`（recovery schema 已扩展），`backup --full` 带着它们走
+  manifest 验证恢复；staging 临时文件（`.` 开头）不进 canonical 清单也不进拷贝。
+  B3 之前的 legacy 备份不可能含有 `alfred.md`，legacy 恢复路径因此**不**扩宽。
+- **Data Doctor**：数据根 `.revisions/` 的存储修订（主名与 sha-suffixed
+  碰撞名，同一 `STEWARD_REVISION_NAME_RE` 模式）从 `loose_revision_candidate`
+  建议器中排除（它们是 canonical，不是散落的孤儿）；崩溃残留的 `.steward-*.tmp`
+  照常报告——数据根 `.revisions/` 下的与 `steward write` 在数据根 staging 留下的
+  都报告。advisory 文本/链接/隐私检测器会扫到
+  steward 内容（引用的用户原话可能形似敏感串）——按 advisory 噪音接受，Data
+  Doctor 只读不拦（§4.5 宪章边界）。
+
 ---
 
 ## 5. 基础设施增强
@@ -1310,7 +1425,9 @@ exactly as `fragment add` does.
 
 A full `backup` creates a self-contained timestamped directory and an atomic
 `.life-index-recovery-manifest.json`. Its sorted SHA-256 artifact inventory marks
-journals, attachments, and `entity_graph.yaml` as `canonical_source`; discovered
+journals, attachments, and `entity_graph.yaml` as `canonical_source`, along with
+the steward document `alfred.md` and its stored revisions under the data-root
+`.revisions/`; discovered
 `.index/` files are `rebuildable_derived` with `included: false`. Generated journal
 indexes and `by-topic/` compatibility views may be copied for compatibility, but
 remain classified as rebuildable rather than source truth.

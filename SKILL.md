@@ -77,8 +77,8 @@ triggers:
 .venv/bin/life-index entity maintain --normalize --preview --json
 .venv/bin/life-index abstract --month 2026-03
 .venv/bin/life-index weather --location "Lagos,Nigeria"
-.venv/bin/life-index digest pending  # 一天的整理稿：哪些天还没写 / 已过期（只读）
-.venv/bin/life-index digest prepare --date 2026-03-07  # 只读快照；digest write 时 snapshot 原样回传
+.venv/bin/life-index digest pending  # 一天的整理稿：pending 哪些天没写/已过期；prepare --date <日> 只读快照（write 时 snapshot 原样回传）
+.venv/bin/life-index steward show  # 用户的常设文档 alfred.md：会话开头先读（只读、不创建）；steward write 整文件更新
 .venv/bin/life-index index           # 增量更新
 .venv/bin/life-index index --rebuild # 全量重建
 .venv/bin/life-index sync-skill      # 刷新 host agent 的 SKILL.md + references/
@@ -561,6 +561,7 @@ Aggregation And Heuristic Evidence。不得把 `search_journals.total_found` 直
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) | 架构设计、核心原则、关键决策；**§1.5 定义人-Agent-CLI 三层信息流交互范式** |
 | [FRAGMENT_PLAYBOOK.md](references/FRAGMENT_PLAYBOOK.md) | 碎片记录与 `fragment note` 更正的边界、读回与幂等细节 |
 | [DIGEST_PLAYBOOK.md](references/DIGEST_PLAYBOOK.md) | 一天的整理稿（`digest`）：循环、引用标记、回复、红线 |
+| [STEWARD_PLAYBOOK.md](references/STEWARD_PLAYBOOK.md) | 用户的常设文档 alfred.md（`steward`）：会话开头、条目语法、收养手写行、红线 |
 | [WEATHER_FLOW.md](references/WEATHER_FLOW.md) | 天气处理详细流程与故障 Fallback（仅 `write` 流程） |
 
 ---

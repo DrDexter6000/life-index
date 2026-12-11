@@ -23,6 +23,7 @@ from ..lib.journal_files import (
 from ..lib.path_contract import build_journal_path_fields
 from ..lib.paths import get_by_topic_dir, get_journals_dir, get_user_data_dir
 from ..digest.files import DigestFileReadError, read_digest_file
+from ..steward.files import StewardFileReadError, read_steward_file
 
 
 @dataclass
@@ -245,6 +246,39 @@ def _digest_problem_text(problems: Any) -> List[str]:
     return text
 
 
+def _steward_check() -> tuple[Dict[str, Any], int]:
+    """The steward-file structural check (rules: ARCHITECTURE, *Steward stored form*).
+
+    A missing ``alfred.md`` is the normal pre-first-write state and never an
+    issue (decided). A present file is checked for structure only — source
+    staleness is ``steward show``'s report, not an integrity defect, and a
+    hand edit is the user's right: only a line the stored grammar cannot
+    read (or unreadable bytes) is a warning here.
+    """
+    check = CheckResult(name="steward_file", status="ok", count=0)
+    try:
+        file = read_steward_file()
+    except StewardFileReadError:
+        check.status = "warning"
+        check.count = 1
+        check.issues.append("alfred.md: unreadable steward file")
+        return asdict(check), 1
+    if file is None:
+        return asdict(check), 0
+    check.count = 1
+    if not file.problems:
+        return asdict(check), 1
+    check.status = "warning"
+    for problem in file.problems:
+        kind = str(problem.get("kind"))
+        detail = str(problem.get("detail") or problem.get("field") or "")
+        line = problem.get("line")
+        suffix = f" (line {line})" if isinstance(line, int) and line > 1 else ""
+        extra = f": {detail}" if detail else ""
+        check.issues.append(f"alfred.md: {kind}{suffix}{extra}")
+    return asdict(check), 1
+
+
 def _load_fts_paths() -> set[str]:
     db_path = get_user_data_dir() / ".index" / "journals_fts.db"
     if not db_path.exists():
@@ -420,6 +454,12 @@ def run_verify() -> Dict[str, Any]:
     digest_check, total_digests = _digest_check()
     result["checks"].append(digest_check)
     result["total_digests"] = total_digests
+
+    # Check 7: the steward document (structure only; a hand edit is never an
+    # issue, a missing file is the normal pre-first-write state)
+    steward_check, total_steward = _steward_check()
+    result["checks"].append(steward_check)
+    result["total_steward_files"] = total_steward
 
     # Count total issues
     total_issues = sum(len(c.get("issues", [])) for c in result["checks"])

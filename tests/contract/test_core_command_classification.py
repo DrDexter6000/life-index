@@ -23,7 +23,7 @@ HOST_OPERATIONS = "Non-Core — Distribution/Host Operations"
 LEGACY_ADAPTER = "Legacy External Adapter"
 HELP_ALIASES = frozenset({"help", "-h", "--help"})
 VERSION_ALIASES = frozenset({"version", "-V", "--version"})
-CORE_DOMAIN_IDS = frozenset({f"C{number}" for number in range(1, 8)})
+CORE_DOMAIN_IDS = frozenset({f"C{number}" for number in range(1, 9)})
 
 CORE_DOMAIN_NAMES = (
     "Canonical journal and attachment mutation",
@@ -33,6 +33,7 @@ CORE_DOMAIN_NAMES = (
     "Entity graph",
     "Integrity, health, backup, restore, and recovery",
     "Deterministic contract and eval verification",
+    "User-owned standing documents",
 )
 
 EXPECTED_CORE_REFS = {
@@ -60,6 +61,7 @@ EXPECTED_CORE_REFS = {
     "recall": ("C3",),
     "search": ("C3",),
     "smart-search": ("C3",),
+    "steward": ("C2", "C8"),
     "timeline": ("C3",),
     "trajectory": ("C4",),
     "verify": ("C6",),
@@ -564,7 +566,7 @@ def test_validator_rejects_duplicate_command_row() -> None:
 
 
 def test_validator_rejects_unknown_core_domain_id() -> None:
-    rows = _replace_row(_expected_rows(), "search", ("search", CORE, "C8"))
+    rows = _replace_row(_expected_rows(), "search", ("search", CORE, "C9"))
     with pytest.raises(AssertionError, match="unknown or empty Core authority refs"):
         _validate_public_command_classification(
             CLI_ENTRYPOINT.read_text(encoding="utf-8"), _render_future_architecture(rows)

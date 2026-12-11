@@ -125,8 +125,8 @@ class TestVerifyCommand:
         assert result["success"] is True
         assert result["issues_count"] == 0
         # frontmatter, required fields, FTS, attachments, by-topic, entry ids,
-        # day digests
-        assert len(result["checks"]) == 7
+        # day digests, the steward document
+        assert len(result["checks"]) == 8
         entry_id_check = _check(result, "entry_ids")
         assert entry_id_check["status"] == "ok"
         assert entry_id_check["issues"] == []

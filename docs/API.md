@@ -116,6 +116,7 @@ python -m tools health
 | Web | E07xx | Web GUI / URL 下载 / LLM 提供方 / 地理定位相关错误 |
 | 迁移 | E08xx | **Reserved / 未实现** — Schema 迁移错误码已预留，但当前 runtime 不发射结构化 E08xx 码 |
 | digest | E09xx | day digest 命令（`pending` / `prepare` / `write` / `show`） |
+| steward | E10xx | 常设文档 `alfred.md`（`show` / `write`） |
 
 ### Closed Host-Agent tool channel and optional MCP projection
 
@@ -604,6 +605,15 @@ relationships:
 | E0907 | 请求的修订没有存过 | ask_user |
 | E0908 | 多个 digest 带同一个 id，不做猜测 | ask_user |
 | E0909 | 没有 digest 带这个 id，但扫描不完整，答案不完整 | ask_user |
+
+### Steward 模块 (E10xx)
+
+| 代码 | 说明 | 恢复策略 |
+|------|------|----------|
+| E1000 | `alfred.md` 不是本次请求预期的版本（首写冲突 / 文件缺失 / 指纹变了 / 发布碰撞 / 修订副本冲突）；未写入 | ask_user |
+| E1001 | 既有 steward 文件（或请求正文）违反存储语法，点名行号；坏文件绝不重写、绝不修复 | fail |
+| E1002 | 一条新增 / 变更的条目没有通过来源或身份检查（来源缺失 / 歧义 / 引文不逐字 / 指纹过期 / 指针悬空 / 新建 hand / 同请求内 id 重复 / `withdrawn` 点名的 id 又出现在同请求里）；未写入 | ask_user |
+| E1003 | `withdrawn` 列表与实际移除的条目不完全一致（漏报或多报）；未写入 | ask_user |
 
 ## JSON 返回示例
 
@@ -1696,6 +1706,225 @@ fingerprint）、已存的历史修订清单、正文里声明的引用及其现
 `show` 从不修复、重指向或删除任何东西；一个所有来源都消失的 digest 照样服务，
 只是 `stale_reasons` 每个输入一条 `missing`。它也不判定正文好坏：引用解析给出的是
 “这句话还是不是被引碎片的逐字原文”，不是评价。
+
+---
+
+## steward
+
+### 端点
+
+```bash
+life-index steward show
+life-index steward write --data '<json>'
+life-index steward write --data-file <path>
+life-index steward write --data -            # JSON on stdin
+life-index steward write --data @file        # '@' 前缀，与 fragment 相同的加载器
+python -m tools steward show
+```
+
+`alfred.md` 是一份**用户拥有的常设文档**（数据目录根，C8）：五段固定结构
+（`persona` / `about` / `watch` / `rules` / `open`），装着人格设定、长期背景、要
+留意的事、长期吩咐与未完事项。用户拥有内容并可以手改；工具守护**形状与引用**，
+从不评判内容、从不修复、从不替用户解释它。存储形态与条目行语法只由
+`docs/ARCHITECTURE.md` §4.13 描述，本节只写命令契约；宿主 agent 的使用手册是
+[STEWARD_PLAYBOOK.md](../references/STEWARD_PLAYBOOK.md)。
+
+两个命令都只在 stdout 打印**一个** JSON 对象并以 `0`（成功）/`1`（拒绝）退出；
+envelope 都带 `schema_version: "m16.steward.v1"`。控制台编码无法表示输出时
+（例如 Windows 的 GBK 无法表示 `⤷` 或中文），JSON 以 `ensure_ascii=True` 重新
+序列化，stdout 因此始终可直接解析。`--data -` 读 stdin **字节**并按 UTF-8 解码，
+不是合法 UTF-8 时以 `E0001` 拒绝，绝不按控制台代码页猜。
+
+`show` 是**只读**命令：不取锁、不写文件、不创建任何目录——文件缺失是正常的
+首写前状态，`show` 如实报告 `exists: false`，什么都不创建。
+
+### `steward show`
+
+```json
+{
+  "success": true,
+  "schema_version": "m16.steward.v1",
+  "exists": true,
+  "current_time": "2026-12-11T10:00:00+08:00",
+  "revision": 2,
+  "written_at": "2026-12-11T09:30:00+08:00",
+  "rel_path": "alfred.md",
+  "path": "C:/…/Life-Index/alfred.md",
+  "file_sha256": "8c1d…",
+  "text": "…原样解码的文件全文…",
+  "has_bom": false,
+  "crlf": false,
+  "line_count": 14,
+  "byte_count": 912,
+  "long": false,
+  "long_reference": 200,
+  "written_bytes_verified": true,
+  "structure_valid": true,
+  "problems": [],
+  "items": [
+    {"id": "b1c2d3e4", "section": "about", "text": "每周三傍晚去做志愿者。", "line": 7,
+     "source": {"kind": "fragment", "fragment_id": "5bad8594aa11bb22cc33dd44ee55ff66",
+                "sha256": "3f2a6d…", "quote": "每周三傍晚去做志愿者。"},
+     "source_state": "unchanged", "source_path": "Journals/2026/03/life-index_2026-03-07_001.md"},
+    {"id": "e4f5a6b7", "section": "watch", "text": "", "line": 9,
+     "source": {"kind": "pointer", "target_id": "b1c2d3e4"},
+     "source_state": null, "source_path": null, "target_present": true},
+    {"id": "d3e4f5a6", "section": "about", "text": "…", "line": 10,
+     "source": {"kind": "inferred"}, "source_state": null, "source_path": null}
+  ],
+  "items_total": 3,
+  "bare_lines": [],
+  "revisions": [
+    {"revision": 1, "rel_path": ".revisions/alfred.rev1.md", "file_sha256": "…", "problems": []}
+  ],
+  "sources_complete": true,
+  "unreadable_paths": [],
+  "error": null
+}
+```
+
+字段规则：
+
+- **`source_state`**（仅 `kind: "fragment"` 的条目）：`unchanged`（该碎片当前
+  全文件 sha256 等于条目里存的三元组 sha）、`changed`（不同——例如后来补了一条
+  note 或改了原话）、`missing`（扫描完整且没有任何 live 碎片带这个 id）、
+  `ambiguous`（多个 live 碎片带同一 id，另加一条 `ambiguous_source` problem，
+  绝不任选）。`inferred` / `hand` 条目没有可查的来源，恒为 `null`；指针条目改为
+  报 `target_present`。**扫描不完整时没有任何条目可以报 `missing`**：全部置
+  `null` 并各加一条 `source_scan_incomplete` problem，`sources_complete` 为
+  `false`，`unreadable_paths` 点名读不出的路径——缺失的答案绝不伪装成空答案。
+- **`written_bytes_verified`**：重算 body 区 sha256 对照 frontmatter `body_sha256`
+  的结果。`false` = 文件在命令之外被改过（用户手改是**用户的权利**，不是错误）；
+  `null` = 文件缺失、不是合法 UTF-8 或 frontmatter 读不出，检查无法运行。
+  `true` 不排除手改发生在 frontmatter 之外但 body 区未动的情形（例如只在标题行
+  之外加了 BOM——`has_bom` 如实报告）。
+- **语法损坏的文件照常服务**：`success: true`、`structure_valid: false`、
+  `problems` 逐条带 1 基行号（`stray_line` / `bad_item_id` / `bad_source` /
+  `pending_sha` / `missing_section` / `section_order` / `duplicate_section` /
+  `unexpected_field` / `bad_revision` / …），`text` 始终是原样解码全文，`items`
+  带出损坏行之前解析成功的每一条。读**绝不**拒绝、**绝不**修复；损坏行的修复是
+  用户（或经用户明确委托的宿主 agent）的事。
+- **重复的条目 id 是内容缺陷，不是语法损坏**：`problems` 里多一条
+  `duplicate_id`（`lines` 带两个行号），`structure_valid` 保持 `true`，修好重复
+  （给其中一行新 id）的写入照常接受。
+- **bare line 单独列出**：条目段里不带 id + 来源形状的手写列表行是合法存储语法，
+  在 `bare_lines: [{section, line, text}]` 里报告，不算问题。
+- **文件缺失**：成功返回 `exists: false`（`text`、`revision`、`written_at`、
+  `file_sha256` 为 `null`，`items`/`problems`/`bare_lines` 为空）——并且**什么都不
+  创建**。这与 digest 的 `E0906` 有意不同：一个已知日子缺 digest 是异常，缺
+  steward 文件是首写前的常态。
+- **成本契约**：`show` 是会话开头的第一个调用。没有任何条目引用碎片时（以及文件
+  缺失时），它**完全不打开任何碎片文件**；有引用时用一次只读遍历解析全部被引用
+  id（`journal get --id` 同款机制——metadata cache 无 id 列、FTS 表无 id 字段），
+  每个碎片文件至多读一次。
+
+### `steward write`
+
+**请求**（整文件往返：调用方把它最后读到的全文加 sha 交回来）：
+
+| 字段 | 类型 | 必填 | 规则 |
+|------|------|------|------|
+| text | string | 是 | 完整的 steward 文件文本：`steward show` 服务的那份（frontmatter 可带可不带——**带了也忽略**，工具自己重新推导每个 frontmatter 键），或只有五段正文。LF 归一解析；正文区违反语法即拒绝（`E0001` 形状 / `E1001` 语法）。请求**不得**携带 bare line（E1001 点名该行）：管家要么收养它（新 id + `hand`），要么不带上它 |
+| expected_sha256 | string \| null | 是 | 调用方最后一次读到的 `file_sha256`；**恰好在文件不存在时**为 `null`（首写） |
+| withdrawn | array | 是 | 本次移除的条目 id（8 位小写十六进制）。必须**恰好等于** `text` 里消失的既有 id（没有移除时为空列表） |
+
+未知顶层键按 `E0001` 点名。没有保留键：frontmatter 在 `text` 里且被忽略，调用方
+给不出工具写入的键。
+
+#### 顺序（normative）
+
+读既存文件与碎片的一切动作都在 **journals 锁内**完成：校验 payload 形状（锁外，
+`E0001`）→ `ensure_dirs()` → 取锁（超时 `E0005`）→ 一次性读取既存 `alfred.md`
+（语法损坏 → `E1001`，**绝不重写、绝不修复**）→ sha 前置条件（`E1000`）→ 请求
+正文语法（`E1001`，行号相对请求文本）→ 条目 id 完整性（`E1002`）→ withdrawn
+集合相等（`E1003`）→ 指针完整性（请求里的**每一条**指针都必须指向请求保留的
+id，无 I/O，`E1002`）→ 差异 → 来源核验（**只核验新增 + 变更的条目**；未变更
+条目永不重验——它们的来源后来漂移了，那是 `show` 的报告，不是写阻塞）→ 重放
+判定（按字节）→ 渲染并自检（`E0202`）→ 发布（stage → 上一修订 create-only 落盘
+→ **重读 `alfred.md` 一次**：字节已变（编辑器不取锁，手改发生在本次写入运行
+中）即拒绝 `E1000 sha_changed`，上一修订已安全存好，手改一字不丢 → 原子替换）。
+
+#### 幂等（重放）
+
+本次请求**将要存储的正文区字节**（第 7 步的 sha 盖章之后）与既有文件的正文区
+逐字节相同、且 `withdrawn` 为空，且 sha 前置条件已通过 → 成功返回
+`deduplicated: true`，**零写入**、无新修订、所有 side effects `skipped`（reason:
+already stored）。按字节判定意味着：把一条条目挪到另一段、只在 persona 增删一个
+空行，都解析相等但字节不同——都是真实写入；把已存条目以 `-` 形态原样重发、且
+被引碎片未变，盖章后的字节相同——是重放。指纹过期的请求早已在 sha 前置条件处
+被拒——重放绝不绕过前置条件。
+
+#### 返回值（非重放）
+
+```json
+{
+  "success": true,
+  "schema_version": "m16.steward.v1",
+  "revision": 3,
+  "rel_path": "alfred.md",
+  "path": "C:/…/Life-Index/alfred.md",
+  "file_sha256": "…",
+  "revision_rel_path": ".revisions/alfred.rev2.md",
+  "written_at": "2026-12-11T10:05:00+08:00",
+  "added": ["c9d8e7f6"],
+  "changed": ["b1c2d3e4"],
+  "withdrawn": ["b7c8d9e0"],
+  "items_total": 5,
+  "deduplicated": false,
+  "replaced_hand_edited": false,
+  "bare_lines_dropped": [],
+  "side_effects": [
+    {"name": "revision_publish", "phase": "commit", "status": "complete", "blocking": true},
+    {"name": "file_commit", "phase": "commit", "status": "complete", "blocking": true},
+    {"name": "search_index", "phase": "post_commit", "status": "skipped", "blocking": false,
+     "reason": "a steward document is never indexed (search, metadata cache, generated indexes)"}
+  ],
+  "write_outcome": "success",
+  "index_status": "not_started",
+  "side_effects_status": "complete",
+  "error": null,
+  "metrics": {"total_ms": 12.3}
+}
+```
+
+- 首次写入：`revision` 为 `1`、`revision_rel_path` 为 `null`、`revision_publish`
+  记 `skipped`（reason：first write has no previous revision）。
+- **修订号（L1）**：新 revision = max(现役 revision，已存最高 revision) + 1——
+  修订号丢失或被手改都不阻塞写入。上一版本的原字节以 create-only 方式落到
+  `.revisions/alfred.rev<现役 revision>.md`；主名已有相同字节（崩溃后重试）则
+  复用，已有**不同**字节（改名碰撞）时改落 sha-suffixed 名
+  `.revisions/alfred.rev<N>.<sha 前 12 位>.md`（同名同字节复用），两个文件都
+  绝不覆盖；`revision_rel_path` 点名实际写入的那份。`E1000
+  revision_sidecar_conflict` 只剩一个原因：suffixed 名也已存在且字节不同。
+- **`replaced_hand_edited`**（L3，文件级）：本次替换的旧文件 `body_sha256` 没有校
+ 验通过（即文件在命令之外被改过）时为 `true`。没有逐条目归因，没有状态文件。
+- **`bare_lines_dropped`**（L2）：被略去的存储 bare line 的文本列表（上一版本在
+  `.revisions/` 里，什么都不会丢）。
+- steward 写不碰任何派生存储：无 FTS 行、无 metadata cache 行、无生成索引条目、
+  无 pending_writes 条目；`index_status` 恒为 `not_started`，`search_index` 恒为
+  `skipped`。
+
+#### 拒绝
+
+| 情形 | 代码 | `details` |
+|------|------|-----------|
+| JSON 解析失败 / 非法 UTF-8 / payload 文件缺失 | E0001 / E0100 | 与 digest 同款 |
+| 未知顶层键 / 字段形状错误 | E0001 | `{"unknown_keys": [...], "field": "<第一个>"}` 或 `{"field": "text"｜"expected_sha256"｜"withdrawn[0]", …}` |
+| 既存文件读不出或语法损坏；请求正文语法损坏（含 bare line） | E1001 | `{"path"｜"field": "text", "problems": [{"line", "kind", "detail"}]}`——`kind` 含 `bare_line`（点名该行） |
+| sha 前置条件不成立；发布碰撞；修订副本冲突 | E1000 | `{"path", "reason": "first_write_conflict"｜"file_missing"｜"sha_changed"｜"publish_collision"｜"revision_sidecar_conflict", "expected": {…}, "actual": {…}}` |
+| 新增/变更条目来源或身份检查失败 | E1002 | `{"reason": "source_missing"｜"source_ambiguous"｜"quote_not_found"｜"source_sha_changed"｜"pointer_dangling"｜"hand_created"｜"id_duplicate"｜"id_reuse", "item_id", "fragment_id"?, "quote"?, "path"?, "rel_paths"?}` |
+| withdrawn 命名不一致 | E1003 | `{"reason": "withdrawn_unnamed"｜"withdrawn_unknown", "missing"｜"unknown": [<id>…]}` |
+| 取锁超时 | E0005 | `{"lock_path", "timeout"}` |
+| 渲染自检失败（工具 bug 领域） | E0202 | `{"path", "reason": "not_round_trippable"}` |
+| staging / 发布时的文件系统失败 | E0200 | `{"path", "os_error"}` |
+
+两条约定：
+
+- **空引文是请求语法问题**（`E1001 bad_source`），不是来源核验问题：语法检查先于
+  来源核验，因此拒绝表里没有 `quote_empty` 这一 `E1002` 原因。
+- 引文核验用与 `fragment note`、digest 同一条规则
+  （`tools/lib/quote_check.py`）：逐字、无空白/大小写/Unicode 折叠；只存在于
+  note 区的文字永远不能被引用。
 
 ---
 
@@ -6511,7 +6740,10 @@ python -m tools.backup [options]
   `schema_version: "life-index.backup-manifest.v1"`、`hash_algorithm: "sha256"`
   和按相对路径排序的 `artifacts[]`。每项包含 `path`、`classification`、
   `included`、`sha256`、`size`。
-- journals、attachments 与 `entity_graph.yaml` 分类为 `canonical_source`。
+- journals、attachments 与 `entity_graph.yaml` 分类为 `canonical_source`；常设
+  文档 `alfred.md` 与数据根 `.revisions/` 下的存储修订（`alfred.rev<N>.md`）同样
+  是 `canonical_source`。staging 临时文件（`.` 开头）不进 canonical 清单也不进拷贝；
+  B3 之前的 legacy 备份不可能含有 `alfred.md`，legacy 恢复路径不扩宽。
   已发现的 `.index/` 文件分类为 `rebuildable_derived` 且 `included: false`；
   restore 后用 `life-index index --rebuild` 重建，不把旧机器缓存恢复为真相源。
 - full backup 不允许 caller exclusion 移除任何 canonical source；这种

@@ -1013,8 +1013,9 @@ class TestMalformedRegion:
         frontmatter = next(c for c in result["checks"] if c["name"] == "frontmatter_valid")
         assert frontmatter["status"] == "warning"
         assert any("malformed notes region" in i for i in frontmatter["issues"])
-        # seven checks: the six historical ones plus the day-digest check
-        assert len(result["checks"]) == 7, "no new check slot: folded into frontmatter_valid"
+        # eight checks: the six historical ones, the day-digest check and the
+        # steward check
+        assert len(result["checks"]) == 8, "no new check slot: folded into frontmatter_valid"
 
     def test_well_formed_region_is_not_an_issue(self, data_dir):
         target = _fragment()

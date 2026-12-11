@@ -558,9 +558,35 @@ def _detect_revisions(data_dir: Path) -> list[Issue]:
             }
         )
 
+    # A steward write stages its bytes at the data root; a leftover
+    # `.steward-*.tmp` there is a crash orphan, reported the same way.
+    for path in sorted(data_dir.glob(".steward-*.tmp")):
+        if path.is_file():
+            issues.append(
+                _issue(
+                    domain="revisions",
+                    issue_type="loose_revision_candidate",
+                    evidence_path=_rel_path(data_dir, path),
+                    evidence_kind="orphan_candidate",
+                    message=(
+                        "Steward staging temp left by an interrupted write;"
+                        " review before deleting."
+                    ),
+                    risk="medium",
+                    repair_class="review",
+                    repairable=False,
+                )
+            )
     revisions_root = data_dir / ".revisions"
     if not revisions_root.exists():
         return issues
+    # Stored steward revisions (alfred.rev<N>.md and the sha-suffixed
+    # collision form) are canonical: the steward file's previous versions are
+    # published there create-only, so they are not loose junk and stay out of
+    # this advisory detector — matched through the one shared pattern.
+    # Crash-orphaned staging temps (.steward-*.tmp) keep being reported.
+    from tools.steward.files import STEWARD_REVISION_NAME_RE
+
     issues.extend(
         [
             _issue(
@@ -574,8 +600,10 @@ def _detect_revisions(data_dir: Path) -> list[Issue]:
                 repairable=False,
             )
             for path in sorted(p for p in revisions_root.rglob("*") if p.is_file())
+            if STEWARD_REVISION_NAME_RE.fullmatch(path.name) is None
         ]
     )
+
     return issues
 
 

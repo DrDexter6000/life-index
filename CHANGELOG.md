@@ -8,6 +8,33 @@ Versioning follows [`docs/VERSIONING.md`](docs/VERSIONING.md). Earlier explorato
 
 ### What users get
 
+- **A standing personal file the assistant can actually keep.** The new
+  `steward` route manages `alfred.md`, a user-owned document at the data
+  directory root with five fixed sections (persona, about, watch, rules,
+  open) that a host agent reads at the start of every session with
+  `life-index steward show` — a read-only command that creates nothing and,
+  when no item cites a fragment, opens no fragment file at all. Item lines
+  cite the user's own words verbatim and point back at the fragment that
+  carries them; a paraphrase is refused (`E1002 quote_not_found`) with the
+  same verbatim rule `fragment note` and digests already use.
+  `life-index steward write` replaces the whole file from the caller's last
+  read: it refuses a stale fingerprint (`E1000`), a file whose stored grammar
+  is broken — and never repairs or rewrites one (`E1001`), an unnamed removal
+  (`E1003`) and a quote it cannot verify; an identical retry is a no-write
+  replay (`deduplicated: true`). Hand edits are a first-class path, not an
+  error: a hand-written list line without an id is valid stored grammar
+  (reported as a bare line, adoptable by giving it a fresh id and the `hand`
+  source), a lost or hand-bumped revision number never blocks a write, and a
+  file edited outside the commands is reported file-level
+  (`written_bytes_verified` on `show`, `replaced_hand_edited` on the next
+  write). Every rewrite stores the previous bytes create-only under
+  `.revisions/alfred.rev<N>.md`; `backup --full` carries the file and its
+  stored revisions as canonical source through manifest-verified restore;
+  `verify` gains a `steward_file` structure check (a missing file is the
+  normal pre-first-write state and never an issue). The JSON emitter every
+  JSON-per-invocation command uses now lives in one shared helper
+  (`tools/lib/json_output.py`; digest output is unchanged). The host-agent
+  manual is `references/STEWARD_PLAYBOOK.md`.
 - **Day digests can be prepared and written, read back and listed.** The new
   `digest` route ships its four subcommands. `life-index digest prepare --date
   YYYY-MM-DD` is read-only — no lock, no writes, no directory creation — and

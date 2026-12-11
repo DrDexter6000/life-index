@@ -127,6 +127,14 @@ class ErrorCode:
     DIGEST_ID_AMBIGUOUS = "E0908"
     DIGEST_LOOKUP_INCOMPLETE = "E0909"
 
+    # ========== Steward Module (10xx) ==========
+    # The user-owned standing document `alfred.md`: `steward show` /
+    # `steward write` (docs/API.md, "Steward 模块").
+    STEWARD_WRITE_CONFLICT = "E1000"
+    STEWARD_FILE_INVALID = "E1001"
+    STEWARD_ITEM_INVALID = "E1002"
+    STEWARD_WITHDRAWN_INCOMPLETE = "E1003"
+
 
 class LifeIndexError(Exception):
     """
@@ -212,6 +220,11 @@ class LifeIndexError(Exception):
         ErrorCode.DIGEST_REVISION_NOT_STORED: RecoveryStrategy.ASK_USER,
         ErrorCode.DIGEST_ID_AMBIGUOUS: RecoveryStrategy.ASK_USER,
         ErrorCode.DIGEST_LOOKUP_INCOMPLETE: RecoveryStrategy.ASK_USER,
+        # Steward errors: the file or the request must be re-read by the caller.
+        ErrorCode.STEWARD_WRITE_CONFLICT: RecoveryStrategy.ASK_USER,
+        ErrorCode.STEWARD_FILE_INVALID: RecoveryStrategy.FAIL,
+        ErrorCode.STEWARD_ITEM_INVALID: RecoveryStrategy.ASK_USER,
+        ErrorCode.STEWARD_WITHDRAWN_INCOMPLETE: RecoveryStrategy.ASK_USER,
     }
 
     def __init__(
@@ -353,6 +366,22 @@ ERROR_DESCRIPTIONS = {
     ErrorCode.DIGEST_LOOKUP_INCOMPLETE: (
         "No day digest carries this id, but the archive scan could not read every"
         " digest file, so the answer is incomplete"
+    ),
+    # Steward
+    ErrorCode.STEWARD_WRITE_CONFLICT: (
+        "The steward file is not the version (or the state) this request expected;"
+        " nothing was written"
+    ),
+    ErrorCode.STEWARD_FILE_INVALID: (
+        "An existing steward file (or a steward write request body) breaks the"
+        " stored grammar and will not be rewritten"
+    ),
+    ErrorCode.STEWARD_ITEM_INVALID: (
+        "A new or changed steward item failed its source or identity check;" " nothing was written"
+    ),
+    ErrorCode.STEWARD_WITHDRAWN_INCOMPLETE: (
+        "The request's withdrawn list does not exactly match the removed items;"
+        " nothing was written"
     ),
 }
 

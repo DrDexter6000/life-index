@@ -8,7 +8,8 @@ snapshot of one day), ``write`` (publish the day's digest) and ``show``
 Every invocation prints exactly one JSON object on stdout and exits 0 on
 success / 1 on a refusal. The dump falls back to ``ensure_ascii=True`` when the
 console encoding cannot represent the payload (Windows GBK cannot carry ``〔``
-``〕`` or a CJK body), so the output is always parseable JSON.
+``〕`` or a CJK body), so the output is always parseable JSON. The one emitter
+lives in ``tools/lib/json_output.py`` (shared with the steward commands).
 """
 
 import argparse
@@ -18,23 +19,13 @@ from typing import Any, Dict
 
 from ..lib.config import ensure_dirs
 from ..lib.errors import ErrorCode
+from ..lib.json_output import emit_json
 from ..lib.stdin_text import read_stdin_utf8
 from .files import error_envelope
 from .pending import pending_digests
 from .prepare import prepare_day
 from .show import show_digest
 from .write import write_digest
-
-
-def _emit_json(payload: Dict[str, Any]) -> None:
-    """Print one JSON object, falling back to an ASCII dump when needed."""
-    text = json.dumps(payload, ensure_ascii=False, indent=2)
-    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
-    try:
-        text.encode(encoding)
-    except (UnicodeEncodeError, LookupError):
-        text = json.dumps(payload, ensure_ascii=True, indent=2)
-    print(text)
 
 
 def _load_payload(args: argparse.Namespace) -> Dict[str, Any]:
@@ -85,7 +76,7 @@ def _payload_error(args: argparse.Namespace, exc: Exception) -> Dict[str, Any]:
 def _cmd_prepare(args: argparse.Namespace) -> int:
     """Execute digest prepare (read-only: no lock, no writes, no directories)."""
     result = prepare_day(args.date)
-    _emit_json(result)
+    emit_json(result)
     return 0 if result.get("success") else 1
 
 
@@ -96,24 +87,24 @@ def _cmd_write(args: argparse.Namespace) -> int:
         data = _load_payload(args)
     except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
         # FileNotFoundError is an OSError; the shared helper reports it as E0100.
-        _emit_json(_payload_error(args, exc))
+        emit_json(_payload_error(args, exc))
         return 1
     result = write_digest(data)
-    _emit_json(result)
+    emit_json(result)
     return 0 if result.get("success") else 1
 
 
 def _cmd_show(args: argparse.Namespace) -> int:
     """Execute digest show (read-only: no lock, no writes, no directories)."""
     result = show_digest(date_text=args.date, id_text=args.id, revision_text=args.revision)
-    _emit_json(result)
+    emit_json(result)
     return 0 if result.get("success") else 1
 
 
 def _cmd_pending(args: argparse.Namespace) -> int:
     """Execute digest pending (read-only: no lock, no writes, no directories)."""
     result = pending_digests(args.range)
-    _emit_json(result)
+    emit_json(result)
     return 0 if result.get("success") else 1
 
 
