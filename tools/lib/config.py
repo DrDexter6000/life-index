@@ -229,25 +229,14 @@ def save_default_location(location: str) -> None:
 # ordering*); the setting key is documented in ``docs/API.md``.
 DEFAULT_DAY_BOUNDARY = "04:00"
 
+# DayBoundaryConfigError lives in tools.lib.errors: this module is reloaded by
+# callers that re-read configuration, and an exception class defined here would
+# get a new identity on every reload, escaping `except` clauses bound earlier.
+from .errors import DayBoundaryConfigError  # noqa: E402
+
 _DAY_BOUNDARY_RE = re.compile(r"^([0-9]{1,2}):([0-9]{2})$")
 _DAY_BOUNDARY_MAX_HOUR = 23
 _DAY_BOUNDARY_MAX_MINUTE = 59
-
-
-class DayBoundaryConfigError(ValueError):
-    """The ``digest.day_boundary`` setting is not a canonical ``HH:MM`` time.
-
-    ``value`` is the setting exactly as the config file carried it, so the
-    caller can report it without re-reading the file.
-    """
-
-    def __init__(self, value: Any, config_file: str):
-        super().__init__(
-            f"digest.day_boundary must be a quoted HH:MM time between 00:00 and 23:59,"
-            f" got {value!r} in {config_file}"
-        )
-        self.value = value
-        self.config_file = config_file
 
 
 def get_day_boundary() -> str:

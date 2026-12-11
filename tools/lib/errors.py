@@ -406,3 +406,19 @@ def is_recoverable(code: str) -> bool:
         RecoveryStrategy.CONTINUE,
         RecoveryStrategy.CONTINUE_EMPTY,
     )
+
+
+class DayBoundaryConfigError(ValueError):
+    """The ``digest.day_boundary`` setting is not a canonical ``HH:MM`` time.
+
+    ``value`` is the setting exactly as the config file carried it, so the
+    caller can report it without re-reading the file.
+    """
+
+    def __init__(self, value: Any, config_file: str):
+        super().__init__(
+            f"digest.day_boundary must be a quoted HH:MM time between 00:00 and 23:59,"
+            f" got {value!r} in {config_file}"
+        )
+        self.value = value
+        self.config_file = config_file
