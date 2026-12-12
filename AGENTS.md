@@ -63,9 +63,14 @@ historical research.
 
 ## Working Rules
 
-- Scale process to blast radius. Tiny docs or hygiene edits need one focused
-  pass. Runtime, contract, CI, schema, or data-boundary work needs explicit
-  verification and review.
+- Prioritize a declared, demonstrable user outcome, keep each work item bounded
+  to it, and scale process to blast radius. Tiny docs or hygiene edits need one
+  focused pass; runtime, contract, CI, schema, or data-boundary work needs
+  explicit verification and review. Authorization to explore is not a mandate
+  to continue an unbounded side quest.
+- Integrate external host-agent runtimes through detect, invoke, and report
+  only. Report incompatibility honestly; do not absorb runtime installation,
+  upgrade, repair, credentials, or persistent configuration into Life Index.
 - Inspect the Git state before editing. Do not overwrite, revert, stage, or
   format work you do not own.
 - Use explicit path staging. Do not use broad staging commands for mixed work.
