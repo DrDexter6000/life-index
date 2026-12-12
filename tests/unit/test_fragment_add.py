@@ -528,7 +528,7 @@ class TestNoOverwrite:
     def test_file_appearing_at_allocated_path_is_not_replaced(self, data_dir, monkeypatch):
         from tools.fragment import core as fragment_core
 
-        original = fragment_core._generate_journal_path
+        original = fragment_core.generate_journal_path
         decoy_bytes = b"decoy journal written by a racing importer\n"
 
         def racing_allocator(date_str, timer):
@@ -539,7 +539,7 @@ class TestNoOverwrite:
             journal_path.write_bytes(decoy_bytes)
             return journal_path, month_dir, year, month
 
-        monkeypatch.setattr(fragment_core, "_generate_journal_path", racing_allocator)
+        monkeypatch.setattr(fragment_core, "generate_journal_path", racing_allocator)
 
         result = add_fragment({"text": "撞路径的碎片", "expressed_at": EXPRESSED})
         assert result["success"] is True
@@ -566,6 +566,109 @@ def test_published_file_mode_follows_process_umask(data_dir, umask):
     assert result["success"] is True
     published_mode = stat.S_IMODE(Path(result["journal_path"]).stat().st_mode)
     assert published_mode == 0o666 & ~umask
+
+
+# ---------------------------------------------------------------------------
+# 6b. The fragment temp is staged by the one shared same-directory primitive
+# ---------------------------------------------------------------------------
+
+
+class TestSharedStaging:
+    def test_write_temp_bytes_delegates_to_shared_stage_bytes(self, data_dir, monkeypatch):
+        """`_write_temp_bytes` stages through tools/lib/staging with the fragment prefix."""
+        from tools.fragment import core as fragment_core
+        from tools.lib import staging as staging_lib
+
+        calls: list[dict] = []
+        real_stage_bytes = staging_lib.stage_bytes
+
+        def spying_stage_bytes(directory, content, *, prefix):
+            calls.append({"directory": directory, "content": content, "prefix": prefix})
+            return real_stage_bytes(directory, content, prefix=prefix)
+
+        monkeypatch.setattr(fragment_core, "stage_bytes", spying_stage_bytes)
+
+        month_dir = data_dir / "Journals" / "2026" / "11"
+        content = b"---\nkind: fragment\n---\n\nthe words\n"
+        temp_path = fragment_core._write_temp_bytes(month_dir, content)
+
+        assert len(calls) == 1, "exactly one staging call"
+        assert calls[0]["prefix"] == ".fragment-", "the fragment temp name rule is unchanged"
+        assert calls[0]["directory"] == month_dir
+        assert calls[0]["content"] == content
+        assert temp_path.parent == month_dir
+        assert temp_path.name.startswith(".fragment-") and temp_path.name.endswith(".tmp")
+        assert temp_path.read_bytes() == content, "the staged bytes read back unchanged"
+
+    def test_write_temp_bytes_refuses_bytes_that_do_not_read_back(self, data_dir, monkeypatch):
+        """A temp whose bytes did not read back unchanged is refused and removed."""
+        from tools.fragment import core as fragment_core
+
+        real_fdopen = os.fdopen
+
+        class _CorruptingHandle:
+            """Writes different bytes than asked, like a silent filesystem fault."""
+
+            def __init__(self, handle):
+                self._handle = handle
+
+            def __enter__(self):
+                self._handle.__enter__()
+                return self
+
+            def __exit__(self, *args):
+                return self._handle.__exit__(*args)
+
+            def write(self, data):
+                self._handle.write(b"\x00corrupted")
+
+            def flush(self):
+                self._handle.flush()
+
+            def fileno(self):
+                return self._handle.fileno()
+
+        def corrupting_fdopen(fd, mode="wb"):
+            return _CorruptingHandle(real_fdopen(fd, mode))
+
+        monkeypatch.setattr(os, "fdopen", corrupting_fdopen)
+
+        month_dir = data_dir / "Journals" / "2026" / "11"
+        with pytest.raises(OSError, match="did not read back"):
+            fragment_core._write_temp_bytes(month_dir, b"---\nkind: fragment\n---\n\nthe words\n")
+
+        assert list(month_dir.iterdir()) == [], "the refused temp must not be left behind"
+
+    def test_stage_bytes_cleans_temp_when_fdopen_or_readback_raises(self, data_dir, monkeypatch):
+        """Both fdopen failure and read_bytes PermissionError must clean up temp and fd."""
+        from tools.lib import staging as staging_lib
+
+        month_dir = data_dir / "Journals" / "2026" / "11"
+        closed_fds: list[int] = []
+        real_close = os.close
+
+        def tracking_close(fd: int) -> None:
+            closed_fds.append(fd)
+            real_close(fd)
+
+        monkeypatch.setattr(os, "close", tracking_close)
+        monkeypatch.setattr(
+            os, "fdopen", lambda *a, **k: (_ for _ in ()).throw(OSError("fdopen failed"))
+        )
+        with pytest.raises(OSError, match="fdopen failed"):
+            staging_lib.stage_bytes(month_dir, b"abc", prefix=".fragment-")
+        assert len(closed_fds) == 1, "raw descriptor must be closed when fdopen fails"
+        assert list(month_dir.iterdir()) == [], "temp file must not leak on fdopen error"
+
+        monkeypatch.undo()
+        monkeypatch.setattr(
+            Path,
+            "read_bytes",
+            lambda self: (_ for _ in ()).throw(PermissionError("readback denied")),
+        )
+        with pytest.raises(PermissionError, match="readback denied"):
+            staging_lib.stage_bytes(month_dir, b"abc", prefix=".fragment-")
+        assert list(month_dir.iterdir()) == [], "temp file must not leak on read_bytes error"
 
 
 # ---------------------------------------------------------------------------

@@ -6,7 +6,7 @@ StrEnum values are plain strings — fully backward compatible with existing JSO
 """
 
 from enum import StrEnum
-from typing import Any, Sequence
+from typing import Any, Dict, Sequence
 
 
 class WriteOutcome(StrEnum):
@@ -55,6 +55,57 @@ INDEX_SIDE_EFFECT_NAMES = frozenset(
         "auto_index",
     }
 )
+
+
+def record_side_effect(
+    result: Dict[str, Any],
+    *,
+    name: str,
+    phase: str,
+    status: SideEffectExecutionStatus,
+    blocking: bool,
+    error: str | None = None,
+    recovery_strategy: str | None = None,
+) -> None:
+    """Append one machine-readable execution fact to the write result."""
+    record: Dict[str, Any] = {
+        "name": name,
+        "phase": phase,
+        "status": status,
+        "blocking": blocking,
+    }
+    if error is not None:
+        record["error"] = error
+    if recovery_strategy is not None:
+        record["recovery_strategy"] = recovery_strategy
+    result["side_effects"].append(record)
+
+
+def update_side_effect_record(
+    result: Dict[str, Any],
+    *,
+    name: str,
+    status: SideEffectExecutionStatus,
+    error: str | None = None,
+    recovery_strategy: str | None = None,
+    phase: str | None = None,
+    blocking: bool | None = None,
+) -> None:
+    """Update the final state of an already-recorded side effect."""
+    record = next(item for item in reversed(result["side_effects"]) if item["name"] == name)
+    record["status"] = status
+    if phase is not None:
+        record["phase"] = phase
+    if blocking is not None:
+        record["blocking"] = blocking
+    if error is None:
+        record.pop("error", None)
+    else:
+        record["error"] = error
+    if recovery_strategy is None:
+        record.pop("recovery_strategy", None)
+    else:
+        record["recovery_strategy"] = recovery_strategy
 
 
 def derive_write_statuses(

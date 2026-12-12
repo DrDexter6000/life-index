@@ -37,8 +37,14 @@ from ..lib.path_contract import build_journal_path_fields
 from ..lib.paths import get_journals_dir
 from ..lib.pending_writes import mark_pending
 from ..lib.search_index import upsert_fts_row
+from ..lib.staging import stage_bytes
 from ..lib.timing import Timer
-from ..lib.workflow_signals import SideEffectExecutionStatus, derive_write_statuses
+from ..lib.workflow_signals import (
+    SideEffectExecutionStatus,
+    derive_write_statuses,
+    record_side_effect,
+    update_side_effect_record,
+)
 from ..write_journal.attachments import (
     AttachmentStaging,
     compensate_published_attachments,
@@ -46,11 +52,7 @@ from ..write_journal.attachments import (
     publish_staged_attachments,
     stage_attachments,
 )
-from ..write_journal.core import (
-    _generate_journal_path,
-    _record_side_effect,
-    _update_side_effect_record,
-)
+from ..write_journal.core import generate_journal_path
 from ..write_journal.utils import generate_filename, get_next_sequence
 
 logger = get_logger(__name__)
@@ -171,7 +173,6 @@ _OCCURRED_SHAPES = (
 
 # 发布冲突时的有界重试次数（每次顺延一个序号；绝不 replace 既有文件）。
 _MAX_PUBLISH_ATTEMPTS = 8
-_MAX_TEMP_NAME_ATTEMPTS = 8
 
 _DEDUPE_CHECK_COMPLETE = "complete"
 _DEDUPE_CHECK_INCOMPLETE = "incomplete"
@@ -586,30 +587,12 @@ def _render_fragment_file(payload: Dict[str, Any], text: str) -> bytes:
 
 
 def _write_temp_bytes(month_dir: Path, content: bytes) -> Path:
-    """Stage the fragment bytes beside the final path, fsynced, binary mode."""
-    month_dir.mkdir(parents=True, exist_ok=True)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
-    for _ in range(_MAX_TEMP_NAME_ATTEMPTS):
-        temp_path = month_dir / f".fragment-{os.urandom(8).hex()}.tmp"
-        try:
-            fd = os.open(temp_path, flags, 0o666)
-        except FileExistsError:
-            continue
-        break
-    else:
-        raise FileExistsError("could not allocate a unique temporary fragment path")
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(content)
-            handle.flush()
-            os.fsync(handle.fileno())
-    except (OSError, IOError):
-        try:
-            temp_path.unlink()
-        except OSError as cleanup_exc:
-            logger.error("fragment temp cleanup failed: %s", cleanup_exc)
-        raise
-    return temp_path
+    """Stage the fragment bytes beside the final path, fsynced, binary mode.
+
+    Delegates to the one shared same-directory staging primitive; the
+    ``.fragment-`` prefix keeps the fragment temp name rule unchanged.
+    """
+    return stage_bytes(month_dir, content, prefix=".fragment-")
 
 
 def _publish_create_only(temp_path: Path, final_path: Path) -> None:
@@ -784,7 +767,7 @@ def _stage_fragment_attachments(
 ) -> Optional[AttachmentStaging]:
     """Stage every listed attachment, all-or-nothing, inside the lock."""
     if not attachments:
-        _record_side_effect(
+        record_side_effect(
             result,
             name="attachments",
             phase="pre_commit",
@@ -797,7 +780,7 @@ def _stage_fragment_attachments(
             staging = stage_attachments(attachments, date_str, None)
     except (OSError, IOError, RuntimeError) as exc:
         leftover_paths = list(getattr(exc, "leftover_paths", []))
-        _record_side_effect(
+        record_side_effect(
             result,
             name="attachments",
             phase="pre_commit",
@@ -823,7 +806,7 @@ def _stage_fragment_attachments(
         failed = [str(attachment.get("source_path")) for attachment in attachments]
     if failed:
         discard_attachment_staging(staging)
-        _record_side_effect(
+        record_side_effect(
             result,
             name="attachments",
             phase="pre_commit",
@@ -833,7 +816,7 @@ def _stage_fragment_attachments(
             recovery_strategy="fix the attachment source(s) and retry; nothing was committed",
         )
         raise _StagingFailed(f"attachment(s) could not be staged: {', '.join(failed)}", failed)
-    _record_side_effect(
+    record_side_effect(
         result,
         name="attachments",
         phase="pre_commit",
@@ -856,7 +839,7 @@ def _allocate_and_publish(
     with timer.measure("publish"):
         for attempt in range(_MAX_PUBLISH_ATTEMPTS):
             if attempt == 0:
-                journal_path, month_dir, _year, _month = _generate_journal_path(date_str, timer)
+                journal_path, month_dir, _year, _month = generate_journal_path(date_str, timer)
             else:
                 assert month_dir is not None
                 sequence = get_next_sequence(date_str)
@@ -871,7 +854,7 @@ def _allocate_and_publish(
             break
         else:
             last_path = journal_path if journal_path is not None else temp_path
-            _record_side_effect(
+            record_side_effect(
                 result,
                 name="journal_commit",
                 phase="commit",
@@ -885,7 +868,7 @@ def _allocate_and_publish(
             )
             raise _PublishCollision(last_path)
     assert journal_path is not None
-    _record_side_effect(
+    record_side_effect(
         result,
         name="journal_commit",
         phase="commit",
@@ -902,7 +885,7 @@ def _after_publish(result: Dict[str, Any], journal_path: Path, timer: Timer) -> 
         source_rel_path = _rel_path(journal_path)
     except Exception as exc:  # noqa: BLE001 - a derived row failure never fails the fragment
         source_rel_path = None
-        _record_side_effect(
+        record_side_effect(
             result,
             name="metadata_cache_row",
             phase="post_commit",
@@ -920,7 +903,7 @@ def _after_publish(result: Dict[str, Any], journal_path: Path, timer: Timer) -> 
             if cached_row is None:
                 raise RuntimeError("metadata cache row upsert produced no row")
         except Exception as exc:  # noqa: BLE001
-            _record_side_effect(
+            record_side_effect(
                 result,
                 name="metadata_cache_row",
                 phase="post_commit",
@@ -930,7 +913,7 @@ def _after_publish(result: Dict[str, Any], journal_path: Path, timer: Timer) -> 
                 recovery_strategy="life-index index --rebuild",
             )
         else:
-            _record_side_effect(
+            record_side_effect(
                 result,
                 name="metadata_cache_row",
                 phase="post_commit",
@@ -946,7 +929,7 @@ def _after_publish(result: Dict[str, Any], journal_path: Path, timer: Timer) -> 
             raise RuntimeError("FTS row write-through produced no row")
     except Exception as exc:  # noqa: BLE001
         fts_row_failed = True
-        _record_side_effect(
+        record_side_effect(
             result,
             name="fts_row",
             phase="post_commit",
@@ -956,7 +939,7 @@ def _after_publish(result: Dict[str, Any], journal_path: Path, timer: Timer) -> 
             recovery_strategy="life-index index",
         )
     else:
-        _record_side_effect(
+        record_side_effect(
             result,
             name="fts_row",
             phase="post_commit",
@@ -965,7 +948,7 @@ def _after_publish(result: Dict[str, Any], journal_path: Path, timer: Timer) -> 
         )
 
     if not fts_row_failed:
-        _record_side_effect(
+        record_side_effect(
             result,
             name="mark_pending",
             phase="post_commit",
@@ -978,7 +961,7 @@ def _after_publish(result: Dict[str, Any], journal_path: Path, timer: Timer) -> 
                 raise RuntimeError("canonical fragment rel_path is unavailable")
             mark_pending(source_rel_path)
         except Exception as exc:  # noqa: BLE001
-            _record_side_effect(
+            record_side_effect(
                 result,
                 name="mark_pending",
                 phase="post_commit",
@@ -988,7 +971,7 @@ def _after_publish(result: Dict[str, Any], journal_path: Path, timer: Timer) -> 
                 recovery_strategy="life-index index --rebuild",
             )
         else:
-            _record_side_effect(
+            record_side_effect(
                 result,
                 name="mark_pending",
                 phase="post_commit",
@@ -1060,7 +1043,7 @@ def _deduplicated_envelope(
 def _degrade_committed_envelope(result: Dict[str, Any], exc: Exception) -> None:
     """A committed fragment never turns into a failure."""
     result["error"] = None
-    _record_side_effect(
+    record_side_effect(
         result,
         name="postcommit_envelope",
         phase="post_commit",
@@ -1143,7 +1126,7 @@ def add_fragment(data: Dict[str, Any]) -> Dict[str, Any]:
                     with timer.measure("file_write"):
                         temp_path = _write_temp_bytes(month_dir, content_bytes)
                 except (OSError, IOError) as exc:
-                    _record_side_effect(
+                    record_side_effect(
                         result,
                         name="journal_stage",
                         phase="pre_commit",
@@ -1153,7 +1136,7 @@ def add_fragment(data: Dict[str, Any]) -> Dict[str, Any]:
                         recovery_strategy="resolve the filesystem error, then retry fragment add",
                     )
                     raise
-                _record_side_effect(
+                record_side_effect(
                     result,
                     name="journal_stage",
                     phase="pre_commit",
@@ -1165,7 +1148,7 @@ def add_fragment(data: Dict[str, Any]) -> Dict[str, Any]:
                     try:
                         publish_staged_attachments(staging)
                     except (OSError, IOError, RuntimeError) as exc:
-                        _record_side_effect(
+                        record_side_effect(
                             result,
                             name="attachments",
                             phase="commit",
@@ -1195,7 +1178,7 @@ def add_fragment(data: Dict[str, Any]) -> Dict[str, Any]:
                 except (OSError, IOError) as exc:
                     if committed:
                         raise
-                    _record_side_effect(
+                    record_side_effect(
                         result,
                         name="journal_commit",
                         phase="commit",
@@ -1228,7 +1211,7 @@ def add_fragment(data: Dict[str, Any]) -> Dict[str, Any]:
                                 "fragment transaction cleanup failed: %s",
                                 "; ".join(cleanup_errors),
                             )
-                            _update_side_effect_record(
+                            update_side_effect_record(
                                 result,
                                 name="attachments",
                                 status=SideEffectExecutionStatus.FAILED,
@@ -1253,7 +1236,7 @@ def add_fragment(data: Dict[str, Any]) -> Dict[str, Any]:
             try:
                 temp_path.unlink()
             except OSError as exc:
-                _record_side_effect(
+                record_side_effect(
                     result,
                     name="journal_cleanup",
                     phase="post_commit",
@@ -1264,7 +1247,7 @@ def add_fragment(data: Dict[str, Any]) -> Dict[str, Any]:
                 )
             cleanup_errors = discard_attachment_staging(staging)
             if cleanup_errors:
-                _record_side_effect(
+                record_side_effect(
                     result,
                     name="attachment_cleanup",
                     phase="post_commit",

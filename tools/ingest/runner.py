@@ -14,7 +14,6 @@ import json
 import os
 import shutil
 import tempfile
-import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -43,6 +42,11 @@ from tools.lib.entry_id import new_entry_id
 from tools.lib.frontmatter import format_frontmatter
 from tools.lib.pending_writes import mark_pending
 from tools.lib.file_lock import FileLock, LockTimeoutError, get_journals_lock_path
+from tools.lib.staging import (
+    fsync_directory,
+    is_windows_transient_replace_error as _is_windows_transient_replace_error,
+    replace_with_retry as _staging_replace_with_retry,
+)
 
 
 class ImportLedgerCorruptError(RuntimeError):
@@ -1504,61 +1508,23 @@ def _write_manifest(path: Path, manifest: dict[str, Any]) -> None:
     _atomic_write_json(path, manifest)
 
 
-# Windows transient os.replace errors worth one bounded retry. WinError 5
-# (ERROR_ACCESS_DENIED) and 32 (ERROR_SHARING_VIOLATION) can race a
-# same-directory atomic replace on Windows and typically clear within
-# milliseconds, so a tiny bounded retry absorbs them internally instead of
-# surfacing a retryable write failure an operator would otherwise retry by
-# hand. Every other failure does not qualify for this bounded retry and
-# propagates unchanged.
-_WINDOWS_TRANSIENT_REPLACE_WINERRORS = (5, 32)
-_REPLACE_MAX_ATTEMPTS = 3
-# Backoff slept BETWEEN attempts, never after the final attempt. Two sleeps
-# span the three attempts: 0.01s after the first, 0.05s after the second.
-_REPLACE_RETRY_BACKOFFS = (0.01, 0.05)
-
-
-def _is_windows_transient_replace_error(exc: BaseException) -> bool:
-    """True only for the Windows transient share/access os.replace errors.
-
-    Requires BOTH ``os.name == "nt"`` AND ``winerror`` in ``{5, 32}``. Any
-    other OSError (any other winerror, or any error off-Windows — even
-    ``winerror`` 32) and any non-OSError is False, so those do not qualify for
-    this bounded retry and propagate after a single attempt.
-    """
-    return (
-        isinstance(exc, OSError)
-        and os.name == "nt"
-        and getattr(exc, "winerror", None) in _WINDOWS_TRANSIENT_REPLACE_WINERRORS
-    )
-
-
 def _atomic_replace(temp_path: Path, path: Path) -> None:
     """``os.replace`` with a bounded retry for Windows transient share/access locks.
 
-    Only an ``os.replace`` OSError that is a Windows transient winerror 5/32 is
-    retried (up to :data:`_REPLACE_MAX_ATTEMPTS` attempts with the
-    :data:`_REPLACE_RETRY_BACKOFFS` backoffs). Every other failure — any
-    winerror outside ``{5, 32}``, any non-Windows failure, or anything raised
-    by mkdir / mkstemp / JSON write / file or directory fsync / containment /
-    path validation outside this call — does not qualify for this bounded
-    retry and propagates unchanged on the first attempt. On exhaustion the
-    last ``OSError`` is re-raised as-is so the caller's existing compensation
-    path runs against the unchanged failure semantics.
+    The bounded retry loop lives once in
+    :func:`tools.lib.staging.replace_with_retry` (shared by every
+    same-directory temp-then-replace writer in the journal tree). Only an
+    ``os.replace`` OSError that the Windows-transient classifier
+    (``_is_windows_transient_replace_error``, winerror 5/32 on Windows) accepts
+    is retried, up to three attempts with short backoffs. Every other failure —
+    any winerror outside ``{5, 32}``, any non-Windows failure, or anything
+    raised by mkdir / mkstemp / JSON write / file or directory fsync /
+    containment / path validation outside this call — does not qualify for
+    this bounded retry and propagates unchanged on the first attempt. On
+    exhaustion the last ``OSError`` is re-raised as-is so the caller's existing
+    compensation path runs against the unchanged failure semantics.
     """
-    last_exc: OSError | None = None
-    for attempt in range(_REPLACE_MAX_ATTEMPTS):
-        try:
-            os.replace(temp_path, path)
-            return
-        except OSError as exc:
-            if not _is_windows_transient_replace_error(exc):
-                raise
-            last_exc = exc
-            if attempt + 1 < _REPLACE_MAX_ATTEMPTS:
-                time.sleep(_REPLACE_RETRY_BACKOFFS[attempt])
-    assert last_exc is not None  # loop ran >= 1 iteration; invariant for type checkers
-    raise last_exc
+    _staging_replace_with_retry(temp_path, path, is_transient=_is_windows_transient_replace_error)
 
 
 def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
@@ -1572,17 +1538,7 @@ def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
             handle.flush()
             os.fsync(handle.fileno())
         _atomic_replace(temp_path, path)
-        try:
-            directory_fd = os.open(path.parent, os.O_RDONLY)
-        except OSError:
-            directory_fd = None
-        if directory_fd is not None:
-            try:
-                os.fsync(directory_fd)
-            except OSError:
-                pass
-            finally:
-                os.close(directory_fd)
+        fsync_directory(path.parent)
     finally:
         if temp_path.exists():
             try:

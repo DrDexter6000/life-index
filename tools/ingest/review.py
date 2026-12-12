@@ -55,6 +55,7 @@ from tools.ingest.schemas import (
 from tools.lib.entry_id import new_entry_id
 from tools.lib.file_lock import FileLock
 from tools.lib.frontmatter import SCHEMA_VERSION, format_journal_content
+from tools.lib.staging import fsync_directory, replace_with_retry, stage_bytes, unlink_quietly
 from tools.lib.topics import VALID_TOPICS
 from tools.ingest.runner import _ledger_serialized, _resolve_confined_job_path
 
@@ -516,11 +517,17 @@ def rebind_source_root(parent_id: str, source_root: str | Path, data_dir: Path) 
 
 
 def _write_review_plan_atomic(data_dir: Path, parent_id: str, plan: dict[str, Any]) -> Path:
-    """Persist the review plan via temp file + fsync + atomic replace.
+    """Persist the review plan via staging temp file + fsync + atomic replace.
 
     The target is resolved and proven confined before any write (a planted link
-    at the parent job path must fail closed with no outside write); the resolved
-    path is used for the temp file, fsync, and atomic replace.
+    at the parent job path must fail closed with no outside write, and no temp
+    file is created on a confinement failure); the resolved path is used for
+    the unique staging temp, fsync, and atomic replace. The staging temp is
+    exclusive and uniquely named (never a fixed ``.json.tmp`` two writers could
+    collide on), the bytes are fsynced and read back before publish, the
+    replace carries the shared bounded retry for the Windows transient
+    share/access errors, the temp is removed on every failure path, and the
+    job directory is fsynced where the platform supports it.
     """
     from tools.ingest.runner import ImportLedgerCorruptError, _ledger_path
 
@@ -528,16 +535,14 @@ def _write_review_plan_atomic(data_dir: Path, parent_id: str, plan: dict[str, An
     if target is None:
         raise ImportLedgerCorruptError(_ledger_path(data_dir), "review_plan_path_not_confined")
     target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_suffix(".json.tmp")
     text = json.dumps(plan, ensure_ascii=False, indent=2)
-    with open(tmp, "w", encoding="utf-8") as fh:
-        fh.write(text)
-        fh.flush()
-        try:
-            os.fsync(fh.fileno())
-        except OSError:
-            pass
-    os.replace(tmp, target)
+    tmp = stage_bytes(target.parent, text.encode("utf-8"), prefix=f".{target.name}.tmp-")
+    try:
+        replace_with_retry(tmp, target)
+    except BaseException:
+        unlink_quietly(tmp)
+        raise
+    fsync_directory(target.parent)
     return target
 
 

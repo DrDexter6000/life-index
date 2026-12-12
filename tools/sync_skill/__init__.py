@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import tempfile
 from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
@@ -18,6 +17,7 @@ from tools.lib.program_identity import (
     get_program_commit,
     resolve_console_launcher,
 )
+from tools.lib.staging import fsync_directory, replace_with_retry, stage_bytes, unlink_quietly
 
 SYNC_SKILL_SCHEMA_VERSION = "m35.sync_skill.v0"
 HOST_SKILL_DIR_ENV = "LIFE_INDEX_HOST_SKILL_DIR"
@@ -640,18 +640,25 @@ def _merge_existing_skill_texts(source_text: str, existing_texts: list[str | Non
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
-    """Write text atomically (same-directory temp + replace) as UTF-8 with LF endings."""
-    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f"{path.name}.tmp")
+    """Write text atomically (staging temp + bounded-retry replace), UTF-8, LF endings.
+
+    The bytes go through the one shared same-directory staging primitive:
+    exclusive unique temp in the destination directory, flush + fsync, read
+    back, then the bounded ``os.replace`` retry for the Windows transient
+    share/access errors, with the temp removed on any failure and the
+    destination directory fsynced where the platform supports it.
+    """
+    staged = stage_bytes(
+        path.parent,
+        text.replace("\r\n", "\n").replace("\r", "\n").encode("utf-8"),
+        prefix=f".{path.name}.tmp-",
+    )
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(text)
-        os.replace(tmp_name, path)
-    except Exception:
-        try:
-            Path(tmp_name).unlink(missing_ok=True)
-        except OSError:
-            pass
+        replace_with_retry(staged, path)
+    except BaseException:
+        unlink_quietly(staged)
         raise
+    fsync_directory(path.parent)
 
 
 def _read_json_object(path: Path) -> dict[str, Any] | None:

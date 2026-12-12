@@ -16,7 +16,7 @@ import errno
 import os
 import stat
 import tempfile
-import time
+import time  # noqa: F401  (retry-sleep seam: tests patch journal_rewrite.time.sleep)
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
@@ -35,18 +35,12 @@ from .frontmatter import (
     is_frontmatter_delimiter_line,
     parse_frontmatter,
 )
-from .staging import fsync_directory, unlink_quietly
-
-# Windows transient os.replace errors worth one bounded retry. WinError 5
-# (ERROR_ACCESS_DENIED) and 32 (ERROR_SHARING_VIOLATION) can race a
-# same-directory atomic replace on Windows and typically clear within
-# milliseconds, so a tiny bounded retry absorbs them internally. Every other
-# failure does not qualify and propagates unchanged. (Same pattern as
-# ``tools/ingest/runner.py``.)
-_WINDOWS_TRANSIENT_REPLACE_WINERRORS = (5, 32)
-_REPLACE_MAX_ATTEMPTS = 3
-# Backoff slept BETWEEN attempts, never after the final attempt.
-_REPLACE_RETRY_BACKOFFS = (0.01, 0.05)
+from .staging import (
+    fsync_directory,
+    is_windows_transient_replace_error as _is_windows_transient_replace_error,
+    replace_with_retry as _staging_replace_with_retry,
+    unlink_quietly,
+)
 
 
 @dataclass(frozen=True)
@@ -356,41 +350,19 @@ def replace_journal_bytes(journal_path: Path, new_bytes: bytes) -> None:
     fsync_directory(journal_path.parent)
 
 
-def _is_windows_transient_replace_error(exc: BaseException) -> bool:
-    """True only for the Windows transient share/access os.replace errors.
-
-    Requires BOTH ``os.name == "nt"`` AND ``winerror`` in ``{5, 32}``. Any
-    other OSError and any non-OSError is False, so those do not qualify for
-    the bounded retry and propagate after a single attempt.
-    """
-    return (
-        isinstance(exc, OSError)
-        and os.name == "nt"
-        and getattr(exc, "winerror", None) in _WINDOWS_TRANSIENT_REPLACE_WINERRORS
-    )
-
-
 def replace_with_retry(temp_path: Path, path: Path) -> None:
     """``os.replace`` with a bounded retry for Windows transient locks.
 
-    Shared by every same-directory temp-then-replace writer in ``tools/lib``
-    (journal rewrites, the pending-writes queue): on Windows a reader or a
-    scanner holding the file for an instant makes ``os.replace`` fail with
-    WinError 5 or 32, and a short retry gets through.
+    The retry loop itself lives once in :func:`tools.lib.staging.replace_with_retry`
+    (shared by every same-directory temp-then-replace writer in the journal
+    tree: journal rewrites, the pending-writes queue, the import ledger and
+    manifests, review plans, delivered skill artifacts). This module-level
+    indirection passes this module's Windows-transient classifier so existing
+    fault-injection tests keep intercepting the real retry loop by patching
+    ``tools.lib.journal_rewrite.replace_with_retry`` or
+    ``tools.lib.journal_rewrite._is_windows_transient_replace_error``.
 
     On exhaustion the last ``OSError`` is re-raised as-is, so the caller's
     failure path runs against the unchanged failure semantics.
     """
-    last_exc: OSError | None = None
-    for attempt in range(_REPLACE_MAX_ATTEMPTS):
-        try:
-            os.replace(temp_path, path)
-            return
-        except OSError as exc:
-            if not _is_windows_transient_replace_error(exc):
-                raise
-            last_exc = exc
-            if attempt + 1 < _REPLACE_MAX_ATTEMPTS:
-                time.sleep(_REPLACE_RETRY_BACKOFFS[attempt])
-    assert last_exc is not None  # loop ran >= 1 iteration; invariant for type checkers
-    raise last_exc
+    _staging_replace_with_retry(temp_path, path, is_transient=_is_windows_transient_replace_error)

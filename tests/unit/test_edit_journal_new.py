@@ -247,7 +247,10 @@ class TestUpdateIndicesForChange:
         old_data = {"topic": ["work"]}
         new_data = {"topic": ["learn"], "date": "2026-03-14", "title": "Test"}
 
-        with patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path):
+        with (
+            patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path),
+            patch("tools.write_journal.index_updater.get_by_topic_dir", return_value=tmp_path),
+        ):
             updated = update_indices_for_change(journal_path, old_data, new_data)
 
         assert len(updated) >= 1
@@ -269,7 +272,10 @@ class TestUpdateIndicesForChange:
         old_data = {"topic": ["work"]}
         new_data = {"topic": [], "date": "2026-03-14", "title": "Test"}
 
-        with patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path):
+        with (
+            patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path),
+            patch("tools.write_journal.index_updater.get_by_topic_dir", return_value=tmp_path),
+        ):
             updated = update_indices_for_change(journal_path, old_data, new_data)
 
         # Old index should be updated (entry removed)
@@ -286,7 +292,10 @@ class TestUpdateIndicesForChange:
         old_data = {"topic": []}
         new_data = {"topic": ["work"], "date": "2026-03-14", "title": "Test"}
 
-        with patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path):
+        with (
+            patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path),
+            patch("tools.write_journal.index_updater.get_by_topic_dir", return_value=tmp_path),
+        ):
             updated = update_indices_for_change(journal_path, old_data, new_data)
 
         # New index should be created
@@ -307,7 +316,10 @@ class TestUpdateIndicesForChange:
         old_data = {"project": "OldProject"}
         new_data = {"project": "NewProject", "date": "2026-03-14", "title": "Test"}
 
-        with patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path):
+        with (
+            patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path),
+            patch("tools.write_journal.index_updater.get_by_topic_dir", return_value=tmp_path),
+        ):
             updated = update_indices_for_change(journal_path, old_data, new_data)
 
         assert len(updated) >= 1
@@ -328,7 +340,10 @@ class TestUpdateIndicesForChange:
         old_data = {"project": "OldProject"}
         new_data = {"project": "", "date": "2026-03-14", "title": "Test"}
 
-        with patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path):
+        with (
+            patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path),
+            patch("tools.write_journal.index_updater.get_by_topic_dir", return_value=tmp_path),
+        ):
             updated = update_indices_for_change(journal_path, old_data, new_data)
 
         assert len(updated) >= 1
@@ -344,7 +359,10 @@ class TestUpdateIndicesForChange:
         old_data = {"project": ""}
         new_data = {"project": "NewProject", "date": "2026-03-14", "title": "Test"}
 
-        with patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path):
+        with (
+            patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path),
+            patch("tools.write_journal.index_updater.get_by_topic_dir", return_value=tmp_path),
+        ):
             updated = update_indices_for_change(journal_path, old_data, new_data)
 
         assert len(updated) >= 1
@@ -364,7 +382,10 @@ class TestUpdateIndicesForChange:
         old_data = {"tags": ["old"]}
         new_data = {"tags": ["new"], "date": "2026-03-14", "title": "Test"}
 
-        with patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path):
+        with (
+            patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path),
+            patch("tools.write_journal.index_updater.get_by_topic_dir", return_value=tmp_path),
+        ):
             updated = update_indices_for_change(journal_path, old_data, new_data)
 
         assert len(updated) >= 1
@@ -385,7 +406,10 @@ class TestUpdateIndicesForChange:
         old_data = {"tags": ["oldtag"]}
         new_data = {"tags": [], "date": "2026-03-14", "title": "Test"}
 
-        with patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path):
+        with (
+            patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path),
+            patch("tools.write_journal.index_updater.get_by_topic_dir", return_value=tmp_path),
+        ):
             updated = update_indices_for_change(journal_path, old_data, new_data)
 
         assert len(updated) >= 1
@@ -401,12 +425,275 @@ class TestUpdateIndicesForChange:
         old_data = {"tags": []}
         new_data = {"tags": ["newtag"], "date": "2026-03-14", "title": "Test"}
 
-        with patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path):
+        with (
+            patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path),
+            patch("tools.write_journal.index_updater.get_by_topic_dir", return_value=tmp_path),
+        ):
             updated = update_indices_for_change(journal_path, old_data, new_data)
 
         assert len(updated) >= 1
         new_index = tmp_path / "标签_newtag.md"
         assert new_index.exists()
+
+
+class TestSharedIndexRules:
+    """`update_indices_for_change` follows the one shared index-name/updater rules."""
+
+    def _journal(self, tmp_path: Path) -> Path:
+        journal_path = tmp_path / "Journals" / "2026" / "03" / "life-index_2026-03-14_001.md"
+        journal_path.parent.mkdir(parents=True, exist_ok=True)
+        journal_path.write_text("# Test", encoding="utf-8")
+        return journal_path
+
+    def test_slash_tag_lands_in_the_same_sanitized_index_as_write(self, tmp_path):
+        """A tag containing ``/`` writes the sanitized index file write_journal writes."""
+        from tools.edit_journal import update_indices_for_change
+        from tools.write_journal.index_updater import build_index_filename
+
+        journal_path = self._journal(tmp_path)
+        old_data = {"tags": []}
+        new_data = {"tags": ["a/b"], "date": "2026-03-14", "title": "Test"}
+
+        with (
+            patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path),
+            patch("tools.write_journal.index_updater.get_by_topic_dir", return_value=tmp_path),
+        ):
+            updated = update_indices_for_change(journal_path, old_data, new_data)
+
+        expected_name = build_index_filename("tag", "a/b")
+        assert expected_name == "标签_a_b.md", "the shared sanitizer replaces ``/``"
+        index_file = tmp_path / expected_name
+        assert index_file.exists(), "the addition goes to the same sanitized file as write"
+        assert str(index_file) in updated
+        assert index_file.read_text(encoding="utf-8").startswith("# 标签: a/b\n")
+        # a raw ``/`` would name a subdirectory; only the sanitized file exists
+        assert list(tmp_path.glob("标签_a*")) == [index_file]
+
+    def test_custom_english_prefixes_apply_like_write_journal(self, tmp_path):
+        """A custom get_index_prefixes() config governs removal and addition identically."""
+        from tools.edit_journal import update_indices_for_change
+
+        english = {"topic": "topic_", "project": "project_", "tag": "tag_"}
+        journal_path = self._journal(tmp_path)
+
+        # An index file ``write`` left under the English prefix, naming this journal.
+        old_index = tmp_path / "tag_old_x.md"
+        old_index.write_text(
+            "# 标签: old/x\n\n- [2026-03-14] [Test](2026/03/life-index_2026-03-14_001.md)\n",
+            encoding="utf-8",
+        )
+
+        old_data = {"tags": ["old/x"]}
+        new_data = {"tags": ["a/b"], "date": "2026-03-14", "title": "Test"}
+
+        with (
+            patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path),
+            patch("tools.write_journal.index_updater.get_by_topic_dir", return_value=tmp_path),
+            patch("tools.write_journal.index_updater.get_index_prefixes", return_value=english),
+        ):
+            updated = update_indices_for_change(journal_path, old_data, new_data)
+
+        # removal resolved the sanitized old tag under the custom English prefix
+        assert str(tmp_path / "tag_old_x.md") in updated
+        assert "life-index_2026-03-14_001.md" not in old_index.read_text(encoding="utf-8")
+        # addition used the same configured prefix + sanitizer as write_journal
+        added = tmp_path / "tag_a_b.md"
+        assert added.exists(), "the addition honors the same configured prefix as write"
+        assert str(added) in updated
+
+    def test_comma_tag_clear_and_sanitized_collision_and_null_date_and_no_dup(self, tmp_path):
+        """Regression: normalized tag diff, sanitized collision, null date, in-place upsert."""
+        from tools.edit_journal import add_to_index, update_indices_for_change
+
+        journal_path = self._journal(tmp_path)
+
+        with (
+            patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path),
+            patch("tools.write_journal.index_updater.get_by_topic_dir", return_value=tmp_path),
+        ):
+            # 1) Legacy add_to_index writes a topic row without summary; subsequent
+            # update_indices_for_change with abstract updates in place (no duplicate row).
+            topic_file = tmp_path / "主题_work.md"
+            add_to_index(topic_file, journal_path, {"date": "2026-03-14", "title": "Test"})
+            update_indices_for_change(
+                journal_path,
+                {"topic": ["work"], "tags": []},
+                {
+                    "topic": ["work"],
+                    "tags": ["red, blue"],
+                    "date": None,
+                    "title": "Test",
+                    "abstract": "Brief summary",
+                },
+            )
+            topic_rows = [
+                ln
+                for ln in topic_file.read_text(encoding="utf-8").splitlines()
+                if ln.startswith("- [")
+            ]
+            assert len(topic_rows) == 1, f"expected single refreshed row, got: {topic_rows}"
+            assert "Brief summary" in topic_rows[0]
+
+            # 2) Clearing ["red, blue"] removes BOTH normalized tag index files.
+            assert (tmp_path / "标签_red.md").exists()
+            assert (tmp_path / "标签_blue.md").exists()
+            update_indices_for_change(
+                journal_path,
+                {"topic": ["work"], "tags": ["red, blue"]},
+                {"topic": ["work"], "tags": [], "date": "2026-03-14", "title": "Test"},
+            )
+            assert "life-index_2026-03-14_001.md" not in (tmp_path / "标签_red.md").read_text(
+                encoding="utf-8"
+            )
+            assert "life-index_2026-03-14_001.md" not in (tmp_path / "标签_blue.md").read_text(
+                encoding="utf-8"
+            )
+
+            # 3) Colliding sanitized tags ["ops/net", "ops_net"] -> ["ops_net"] must
+            # keep the entry in 标签_ops_net.md rather than removing it.
+            update_indices_for_change(
+                journal_path,
+                {"topic": [], "tags": []},
+                {
+                    "topic": [],
+                    "tags": ["ops/net", "ops_net"],
+                    "date": "2026-03-14",
+                    "title": "Test",
+                },
+            )
+            shared = tmp_path / "标签_ops_net.md"
+            assert "life-index_2026-03-14_001.md" in shared.read_text(encoding="utf-8")
+            update_indices_for_change(
+                journal_path,
+                {"topic": [], "tags": ["ops/net", "ops_net"]},
+                {"topic": [], "tags": ["ops_net"], "date": "2026-03-14", "title": "Test"},
+            )
+            assert "life-index_2026-03-14_001.md" in shared.read_text(encoding="utf-8")
+
+    def test_upsert_atomic_failure_preserves_existing_rows(self, tmp_path):
+        """A staging/write failure (e.g. ENOSPC) must leave existing index rows intact."""
+        import errno
+
+        from tools.write_journal.index_updater import update_topic_index
+
+        journals_dir = tmp_path / "Journals" / "2026" / "03"
+        journals_dir.mkdir(parents=True)
+        existing = journals_dir / "life-index_2026-03-14_001.md"
+        incoming = journals_dir / "life-index_2026-03-15_001.md"
+        existing.write_text("# First\n", encoding="utf-8")
+        incoming.write_text("# Second\n", encoding="utf-8")
+
+        by_topic = tmp_path / "by-topic"
+        by_topic.mkdir()
+        topic_file = by_topic / "主题_work.md"
+        before = (
+            "# 主题: work\n\n"
+            "- [2026-03-14] [First](Journals/2026/03/life-index_2026-03-14_001.md)\n"
+        )
+        topic_file.write_text(before, encoding="utf-8")
+
+        def _fail_enospc(*args, **kwargs):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        with (
+            patch("tools.write_journal.index_updater.get_by_topic_dir", return_value=by_topic),
+            patch("tools.write_journal.index_updater.get_user_data_dir", return_value=tmp_path),
+            patch("tools.write_journal.index_updater.stage_bytes", side_effect=_fail_enospc),
+        ):
+            with pytest.raises(OSError) as exc_info:
+                update_topic_index(
+                    "work",
+                    incoming,
+                    {"date": "2026-03-15", "title": "Second", "topic": ["work"]},
+                )
+        assert exc_info.value.errno == errno.ENOSPC
+        assert topic_file.read_text(encoding="utf-8") == before
+
+    def test_summary_cross_reference_does_not_overwrite_or_delete_other_row(self, tmp_path):
+        """A summary linking to journal A must not match A when updating or removing A."""
+        from tools.edit_journal import remove_from_index
+        from tools.write_journal.index_updater import update_topic_index
+
+        journals_dir = tmp_path / "Journals" / "2026" / "03"
+        journals_dir.mkdir(parents=True)
+        journal_a = journals_dir / "life-index_2026-03-14_001.md"
+        journal_b = journals_dir / "life-index_2026-03-15_001.md"
+        journal_a.write_text("# A\n", encoding="utf-8")
+        journal_b.write_text("# B\n", encoding="utf-8")
+
+        by_topic = tmp_path / "by-topic"
+        by_topic.mkdir()
+        topic_file = by_topic / "主题_work.md"
+        row_b = (
+            "- [2026-03-15] [B](Journals/2026/03/life-index_2026-03-15_001.md)"
+            " — follows [A](Journals/2026/03/life-index_2026-03-14_001.md)"
+        )
+        topic_file.write_text(f"# 主题: work\n\n{row_b}\n", encoding="utf-8")
+
+        with (
+            patch("tools.write_journal.index_updater.get_by_topic_dir", return_value=by_topic),
+            patch("tools.write_journal.index_updater.get_user_data_dir", return_value=tmp_path),
+        ):
+            update_topic_index(
+                "work",
+                journal_a,
+                {"date": "2026-03-14", "title": "A", "topic": ["work"]},
+            )
+            after_upsert = topic_file.read_text(encoding="utf-8")
+            assert row_b in after_upsert
+            assert (
+                "- [2026-03-14] [A](Journals/2026/03/life-index_2026-03-14_001.md)" in after_upsert
+            )
+
+            removed = remove_from_index(topic_file, journal_a.name)
+            assert removed is True
+            after_remove = topic_file.read_text(encoding="utf-8")
+            assert row_b in after_remove
+            assert (
+                "- [2026-03-14] [A](Journals/2026/03/life-index_2026-03-14_001.md)"
+                not in after_remove
+            )
+
+    def test_multiline_summary_upsert_is_idempotent_and_remove_cleans_continuation(self, tmp_path):
+        """Repeated upserts with a multiline summary must not duplicate continuation lines."""
+        from tools.edit_journal import remove_from_index
+        from tools.write_journal.index_updater import update_topic_index
+
+        journals_dir = tmp_path / "Journals" / "2026" / "03"
+        journals_dir.mkdir(parents=True)
+        journal_a = journals_dir / "life-index_2026-03-14_001.md"
+        journal_b = journals_dir / "life-index_2026-03-15_001.md"
+        journal_a.write_text("# A\n", encoding="utf-8")
+        journal_b.write_text("# B\n", encoding="utf-8")
+
+        by_topic = tmp_path / "by-topic"
+        by_topic.mkdir()
+        topic_file = by_topic / "主题_work.md"
+        data_a = {
+            "date": "2026-03-14",
+            "title": "A",
+            "topic": ["work"],
+            "abstract": "First line\nSecond line",
+        }
+        data_b = {"date": "2026-03-15", "title": "B", "topic": ["work"]}
+
+        with (
+            patch("tools.write_journal.index_updater.get_by_topic_dir", return_value=by_topic),
+            patch("tools.write_journal.index_updater.get_user_data_dir", return_value=tmp_path),
+        ):
+            update_topic_index("work", journal_a, data_a)
+            update_topic_index("work", journal_b, data_b)
+            first_pass = topic_file.read_text(encoding="utf-8")
+            update_topic_index("work", journal_a, data_a)
+            second_pass = topic_file.read_text(encoding="utf-8")
+            assert second_pass == first_pass
+            assert second_pass.count("Second line") == 1
+
+            assert remove_from_index(topic_file, journal_a.name) is True
+            after_remove = topic_file.read_text(encoding="utf-8")
+            assert "First line" not in after_remove
+            assert "Second line" not in after_remove
+            assert "life-index_2026-03-15_001.md" in after_remove
 
 
 class TestEditJournal:
@@ -625,10 +912,16 @@ class TestEditJournal:
             encoding="utf-8",
         )
 
-        with patch("tools.edit_journal.get_journals_dir", return_value=journal.parent.parent):
-            with patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path / "by-topic"):
-                with patch("tools.edit_journal.mark_pending", return_value=False):
-                    result = edit_journal(journal, {"topic": ["learn"]})
+        with (
+            patch("tools.edit_journal.get_journals_dir", return_value=journal.parent.parent),
+            patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path / "by-topic"),
+            patch(
+                "tools.write_journal.index_updater.get_by_topic_dir",
+                return_value=tmp_path / "by-topic",
+            ),
+            patch("tools.edit_journal.mark_pending", return_value=False),
+        ):
+            result = edit_journal(journal, {"topic": ["learn"]})
 
         assert result["success"] is True
         assert len(result["indices_updated"]) >= 1
@@ -653,10 +946,16 @@ class TestEditJournal:
             encoding="utf-8",
         )
 
-        with patch("tools.edit_journal.get_journals_dir", return_value=journal.parent.parent):
-            with patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path / "by-topic"):
-                with patch("tools.edit_journal.mark_pending", return_value=False):
-                    result = edit_journal(journal, {"project": "NewProject"})
+        with (
+            patch("tools.edit_journal.get_journals_dir", return_value=journal.parent.parent),
+            patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path / "by-topic"),
+            patch(
+                "tools.write_journal.index_updater.get_by_topic_dir",
+                return_value=tmp_path / "by-topic",
+            ),
+            patch("tools.edit_journal.mark_pending", return_value=False),
+        ):
+            result = edit_journal(journal, {"project": "NewProject"})
 
         assert result["success"] is True
         assert len(result["indices_updated"]) >= 1
@@ -680,10 +979,16 @@ class TestEditJournal:
             encoding="utf-8",
         )
 
-        with patch("tools.edit_journal.get_journals_dir", return_value=journal.parent.parent):
-            with patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path / "by-topic"):
-                with patch("tools.edit_journal.mark_pending", return_value=False):
-                    result = edit_journal(journal, {"tags": ["new"]})
+        with (
+            patch("tools.edit_journal.get_journals_dir", return_value=journal.parent.parent),
+            patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path / "by-topic"),
+            patch(
+                "tools.write_journal.index_updater.get_by_topic_dir",
+                return_value=tmp_path / "by-topic",
+            ),
+            patch("tools.edit_journal.mark_pending", return_value=False),
+        ):
+            result = edit_journal(journal, {"tags": ["new"]})
 
         assert result["success"] is True
         assert len(result["indices_updated"]) >= 1
@@ -960,7 +1265,10 @@ class TestEditJournal:
         old_data = {"topic": []}
         new_data = {"topic": ["work"], "date": "2026-03-14", "title": "Test"}
 
-        with patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path):
+        with (
+            patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path),
+            patch("tools.write_journal.index_updater.get_by_topic_dir", return_value=tmp_path),
+        ):
             # First call adds to updated_indices
             updated = update_indices_for_change(journal_path, old_data, new_data)
             # Second call should not add duplicate
@@ -986,7 +1294,10 @@ class TestEditJournal:
         old_data = {"project": "OldProject"}
         new_data = {"project": "NewProject", "date": "2026-03-14", "title": "Test"}
 
-        with patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path):
+        with (
+            patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path),
+            patch("tools.write_journal.index_updater.get_by_topic_dir", return_value=tmp_path),
+        ):
             updated = update_indices_for_change(journal_path, old_data, new_data)
 
         assert len(updated) >= 1
@@ -1009,7 +1320,10 @@ class TestEditJournal:
         old_data = {"tags": ["oldtag"]}
         new_data = {"tags": ["newtag"], "date": "2026-03-14", "title": "Test"}
 
-        with patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path):
+        with (
+            patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path),
+            patch("tools.write_journal.index_updater.get_by_topic_dir", return_value=tmp_path),
+        ):
             updated = update_indices_for_change(journal_path, old_data, new_data)
 
         assert len(updated) >= 1
@@ -1032,7 +1346,10 @@ class TestEditJournal:
             encoding="utf-8",
         )
 
-        with patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path):
+        with (
+            patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path),
+            patch("tools.write_journal.index_updater.get_by_topic_dir", return_value=tmp_path),
+        ):
             updated = update_indices_for_change(journal_path, old_data, new_data)
 
         # 'work' should not be removed (it's in both), 'learn' should be removed
@@ -1049,7 +1366,10 @@ class TestEditJournal:
         old_data = {"topic": []}
         new_data = {"topic": ["", "work"], "date": "2026-03-14", "title": "Test"}
 
-        with patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path):
+        with (
+            patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path),
+            patch("tools.write_journal.index_updater.get_by_topic_dir", return_value=tmp_path),
+        ):
             update_indices_for_change(journal_path, old_data, new_data)
 
         # Only 'work' should be added, empty string should be skipped
@@ -1067,7 +1387,10 @@ class TestEditJournal:
         old_data = {"tags": []}
         new_data = {"tags": ["", "important"], "date": "2026-03-14", "title": "Test"}
 
-        with patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path):
+        with (
+            patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path),
+            patch("tools.write_journal.index_updater.get_by_topic_dir", return_value=tmp_path),
+        ):
             update_indices_for_change(journal_path, old_data, new_data)
 
         # Only 'important' should be added, empty string should be skipped
@@ -1088,7 +1411,10 @@ class TestEditJournal:
 
         new_data = {"topic": ["work"], "date": "2026-03-14", "title": "Test"}
 
-        with patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path):
+        with (
+            patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path),
+            patch("tools.write_journal.index_updater.get_by_topic_dir", return_value=tmp_path),
+        ):
             # First add the index to updated_indices via removal
             update_indices_for_change(journal_path, {"topic": ["work", "learn"]}, new_data)
 
@@ -1113,7 +1439,10 @@ class TestEditJournal:
         old_data = {"project": "OldProject"}
         new_data = {"project": "", "date": "2026-03-14", "title": "Test"}
 
-        with patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path):
+        with (
+            patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path),
+            patch("tools.write_journal.index_updater.get_by_topic_dir", return_value=tmp_path),
+        ):
             updated = update_indices_for_change(journal_path, old_data, new_data)
 
         # Index should be in updated_indices
@@ -1137,7 +1466,10 @@ class TestEditJournal:
         old_data = {"tags": ["oldtag"]}
         new_data = {"tags": [], "date": "2026-03-14", "title": "Test"}
 
-        with patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path):
+        with (
+            patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path),
+            patch("tools.write_journal.index_updater.get_by_topic_dir", return_value=tmp_path),
+        ):
             updated = update_indices_for_change(journal_path, old_data, new_data)
 
         # Index should be in updated_indices
@@ -1154,7 +1486,10 @@ class TestEditJournal:
         old_data = {"tags": []}
         new_data = {"tags": ["newtag"], "date": "2026-03-14", "title": "Test"}
 
-        with patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path):
+        with (
+            patch("tools.edit_journal.get_by_topic_dir", return_value=tmp_path),
+            patch("tools.write_journal.index_updater.get_by_topic_dir", return_value=tmp_path),
+        ):
             updated = update_indices_for_change(journal_path, old_data, new_data)
 
         # Index should be in updated_indices

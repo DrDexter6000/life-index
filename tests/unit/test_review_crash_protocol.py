@@ -59,9 +59,22 @@ def _plan_via_cli(data_dir: Path, src: Path) -> dict[str, Any]:
     env["PYTHONUTF8"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
     res = subprocess.run(
-        [sys.executable, "-m", "tools", "import", "plan",
-         "--source", "media.photo_timeline", "--input", str(src), "--json"],
-        capture_output=True, text=True, env=env, timeout=120,
+        [
+            sys.executable,
+            "-m",
+            "tools",
+            "import",
+            "plan",
+            "--source",
+            "media.photo_timeline",
+            "--input",
+            str(src),
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=120,
         encoding="utf-8",
     )
     assert res.returncode == 0, res.stderr
@@ -75,22 +88,19 @@ def _write_plan(tmp_path: Path, plan_data: dict[str, Any], name: str) -> Path:
 
 
 def _ledger(data_dir: Path) -> dict[str, Any]:
-    return json.loads(
-        (data_dir / ".life-index" / "import-jobs" / "ledger.json").read_text("utf-8")
-    )
+    return json.loads((data_dir / ".life-index" / "import-jobs" / "ledger.json").read_text("utf-8"))
 
 
 def _review_plan(data_dir: Path, parent_id: str) -> dict[str, Any]:
     return json.loads(
-        (data_dir / ".life-index" / "import-jobs" / parent_id / "review-plan.json")
-        .read_text("utf-8")
+        (data_dir / ".life-index" / "import-jobs" / parent_id / "review-plan.json").read_text(
+            "utf-8"
+        )
     )
 
 
 def _confirm_inproc(plan_path: Path, data_dir: Path, src: Path) -> dict[str, Any]:
-    return review.confirm_review(
-        plan_path=str(plan_path), data_dir=data_dir, source_root=str(src)
-    )
+    return review.confirm_review(plan_path=str(plan_path), data_dir=data_dir, source_root=str(src))
 
 
 # ---------------------------------------------------------------------------
@@ -109,8 +119,9 @@ def test_crash_after_intent_before_plan_removes_first_confirm_shell(
 
     # First confirm: inject a crash right after the intent is persisted, before
     # the review plan is replaced. There is no prior plan on disk.
-    monkeypatch.setattr(review, "_write_review_plan_atomic",
-                        lambda *a, **k: (_ for _ in ()).throw(_CrashError()))
+    monkeypatch.setattr(
+        review, "_write_review_plan_atomic", lambda *a, **k: (_ for _ in ()).throw(_CrashError())
+    )
 
     with pytest.raises(_CrashError):
         _confirm_inproc(_write_plan(tmp_path, plan, "p.json"), data_dir, src)
@@ -149,8 +160,9 @@ def test_crash_after_intent_before_plan_retains_prior_projection(
     # crashing after the intent is persisted but before the plan is replaced.
     edited = json.loads(json.dumps(plan))
     edited["proposals"][0]["journal"]["title"] = "Edited title for re-confirm"
-    monkeypatch.setattr(review, "_write_review_plan_atomic",
-                        lambda *a, **k: (_ for _ in ()).throw(_CrashError()))
+    monkeypatch.setattr(
+        review, "_write_review_plan_atomic", lambda *a, **k: (_ for _ in ()).throw(_CrashError())
+    )
     with pytest.raises(_CrashError):
         _confirm_inproc(_write_plan(tmp_path, edited, "e.json"), data_dir, src)
 
@@ -252,3 +264,81 @@ def test_unexplained_plan_ledger_mismatch_fails_closed(
     run_res = review.run_batch(parent_id, data_dir, source_root=str(src))
     assert not run_res["success"]
     assert run_res["error"]["code"] == "IMPORT_RECOVERY_REQUIRED"
+
+
+# ---------------------------------------------------------------------------
+# Review-plan atomic persistence primitives (shared staging/retry)
+# ---------------------------------------------------------------------------
+
+
+def test_write_review_plan_atomic_writes_unique_staging_temp(
+    isolated_data_dir: Path,
+) -> None:
+    """The plan write stages a unique fsynced temp — never a fixed ``.json.tmp``."""
+    data_dir = isolated_data_dir
+    parent_id = "20260506_plan"
+    plan = {"schema_version": "import_review_plan.v1", "kind": "plan"}
+
+    target = review._write_review_plan_atomic(data_dir, parent_id, plan)
+
+    assert target == data_dir / ".life-index" / "import-jobs" / parent_id / "review-plan.json"
+    assert json.loads(target.read_text("utf-8")) == plan
+    # the fixed historical temp name must never appear, and no temp is left over
+    assert sorted(p.name for p in target.parent.iterdir()) == ["review-plan.json"]
+    assert not (target.parent / "review-plan.json.tmp").exists()
+
+
+def test_write_review_plan_atomic_retries_transient_replace(
+    isolated_data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Windows transient share/access replace failure is absorbed by the shared retry."""
+    data_dir = isolated_data_dir
+    parent_id = "20260506_transient"
+    target = data_dir / ".life-index" / "import-jobs" / parent_id / "review-plan.json"
+
+    real_replace = os.replace
+    calls = {"n": 0}
+    slept: list[float] = []
+
+    def flaky_replace(src, dst):
+        if Path(dst) != target:
+            return real_replace(src, dst)
+        calls["n"] += 1
+        if calls["n"] == 1:
+            exc = PermissionError(13, "simulated transient lock")
+            exc.winerror = 32
+            raise exc
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", flaky_replace)
+    monkeypatch.setattr("time.sleep", lambda seconds: slept.append(seconds))
+    # Host-agnostic: widen the shared classifier so the real retry loop is
+    # exercised on any platform; the classifier's own semantics are covered
+    # by the direct staging/ingest tests.
+    monkeypatch.setattr(
+        "tools.lib.staging.is_windows_transient_replace_error",
+        lambda exc: isinstance(exc, OSError),
+    )
+
+    result = review._write_review_plan_atomic(data_dir, parent_id, {"kind": "plan"})
+
+    assert result == target
+    assert calls["n"] == 2, "one transient failure, then one success"
+    assert slept == [0.01], "exactly the first backoff, never after the success"
+    assert json.loads(target.read_text("utf-8")) == {"kind": "plan"}
+    assert [p.name for p in target.parent.iterdir() if ".tmp" in p.name] == []
+
+
+def test_write_review_plan_atomic_refuses_unconfined_path_before_any_write(
+    isolated_data_dir: Path,
+) -> None:
+    """A traversal-escaping parent id fails closed with no temp and no job area."""
+    from tools.ingest.runner import ImportLedgerCorruptError
+
+    data_dir = isolated_data_dir
+
+    with pytest.raises(ImportLedgerCorruptError, match="review_plan_path_not_confined"):
+        review._write_review_plan_atomic(data_dir, "../../../outside", {"kind": "plan"})
+
+    # No temp file and no import-jobs area was created by the refused call.
+    assert not (data_dir / ".life-index").exists()

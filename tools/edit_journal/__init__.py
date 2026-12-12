@@ -59,12 +59,23 @@ from ..lib.metadata_cache import (
     upsert_journal_cache_row,
 )
 from ..lib.search_index import upsert_fts_row
-from ..lib.workflow_signals import SideEffectExecutionStatus, derive_write_statuses
+from ..lib.workflow_signals import (
+    SideEffectExecutionStatus,
+    derive_write_statuses,
+    record_side_effect as _record_side_effect,
+)
 from ..lib.revisions import save_revision_bytes
 from ..lib.pending_writes import mark_pending
+from ..lib.text_normalize import normalize_text_list
 from ..write_journal.attachments import process_attachments
-from ..write_journal.core import _record_side_effect
-from ..write_journal.index_updater import refresh_index_b
+from ..write_journal.index_updater import (
+    build_index_filename,
+    refresh_index_b,
+    remove_index_entry,
+    update_project_index,
+    update_tag_indices,
+    update_topic_index,
+)
 
 logger = get_logger(__name__)
 
@@ -83,25 +94,10 @@ def parse_journal(file_path: Path) -> Tuple[Dict[str, Any], str]:
 
 def remove_from_index(index_file: Path, journal_filename: str) -> bool:
     """从索引文件中移除指定日志条目"""
-    if not index_file.exists():
-        return False
-
-    content = index_file.read_text(encoding="utf-8")
-    lines = content.split("\n")
-
-    new_lines = []
-    removed = False
-    for line in lines:
-        if journal_filename in line and line.strip().startswith("- ["):
-            removed = True
-            logger.debug(f"从索引移除：{journal_filename}")
-            continue
-        new_lines.append(line)
-
+    removed = remove_index_entry(index_file, journal_filename)
     if removed:
-        index_file.write_text("\n".join(new_lines), encoding="utf-8")
+        logger.debug(f"从索引移除：{journal_filename}")
         logger.info(f"已更新索引文件：{index_file.name}")
-
     return removed
 
 
@@ -155,70 +151,86 @@ def update_indices_for_change(
     """
     根据数据变更更新索引
     返回更新的索引文件列表
+
+    Index filenames come from the one shared ``build_index_filename`` rule
+    (configurable prefixes + sanitized names), and additions are written by
+    the one shared index updater ``write`` uses, so a tag containing ``/``
+    and a custom configured prefix land in exactly the same index file for
+    ``write`` and ``edit``.
     """
     updated_indices = []
     journal_filename = journal_path.name
+    # The index updater builds its entry from the same fields write does:
+    # display_label and get_summary need the body as ``content``.
+    index_data = {**new_data, "content": body}
 
-    # 检查 topic 变更
-    old_topics = _normalize_to_list(old_data.get("topic"))
-    new_topics = _normalize_to_list(new_data.get("topic"))
+    # 检查 topic 变更（按规范化值和目标索引路径比较，避免原始写法与规范路径漂移）
+    old_topics = normalize_text_list(old_data.get("topic"))
+    new_topics = normalize_text_list(new_data.get("topic"))
+    old_topic_files = {
+        get_by_topic_dir() / build_index_filename("topic", t) for t in old_topics if t
+    }
+    new_topic_files = {
+        get_by_topic_dir() / build_index_filename("topic", t) for t in new_topics if t
+    }
 
-    # 移除旧 topic 索引
-    for topic in old_topics:
-        if topic and topic not in new_topics:
-            idx_file = get_by_topic_dir() / f"主题_{topic}.md"
-            logger.info(f"检测到 topic 变更：{topic} -> 移除")
-            if remove_from_index(idx_file, journal_filename):
-                updated_indices.append(str(idx_file))
+    # 移除旧 topic 索引（仅移除不再属于新目标路径的文件）
+    for idx_file in sorted(old_topic_files - new_topic_files):
+        logger.info(f"检测到 topic 变更：移除 {idx_file.name}")
+        if remove_from_index(idx_file, journal_filename):
+            updated_indices.append(str(idx_file))
 
-    # 添加到新 topic 索引
-    for topic in new_topics:
-        if topic:
-            idx_file = get_by_topic_dir() / f"主题_{topic}.md"
-            logger.info(f"检测到 topic 变更：添加 {topic}")
-            add_to_index(idx_file, journal_path, new_data, body)
+    # 添加/原地刷新新 topic 索引（按 journal 链接去重，不产生重复行）
+    if new_topics:
+        for idx_file in update_topic_index(new_topics, journal_path, index_data):
             if str(idx_file) not in updated_indices:
                 updated_indices.append(str(idx_file))
 
     # 检查 project 变更
-    old_project = old_data.get("project", "")
-    new_project = new_data.get("project", "")
+    old_project = str(old_data.get("project") or "").strip()
+    new_project = str(new_data.get("project") or "").strip()
+    old_project_file = (
+        get_by_topic_dir() / build_index_filename("project", old_project) if old_project else None
+    )
+    new_project_file = (
+        get_by_topic_dir() / build_index_filename("project", new_project) if new_project else None
+    )
 
     if old_project != new_project:
         logger.info(f"检测到 project 变更：{old_project} -> {new_project}")
-        # 移除旧 project 索引
-        if old_project:
-            idx_file = get_by_topic_dir() / f"项目_{old_project}.md"
-            if remove_from_index(idx_file, journal_filename):
-                if str(idx_file) not in updated_indices:
-                    updated_indices.append(str(idx_file))
+        # 移除旧 project 索引（仅当目标文件路径变化时）
+        if old_project_file is not None and old_project_file != new_project_file:
+            if remove_from_index(old_project_file, journal_filename):
+                if str(old_project_file) not in updated_indices:
+                    updated_indices.append(str(old_project_file))
 
-        # 添加到新 project 索引
+        # 添加/原地刷新新 project 索引
         if new_project:
-            idx_file = get_by_topic_dir() / f"项目_{new_project}.md"
-            add_to_index(idx_file, journal_path, new_data, body)
+            added_file = update_project_index(new_project, journal_path, index_data)
+            if added_file is not None and str(added_file) not in updated_indices:
+                updated_indices.append(str(added_file))
+
+    # 检查 tags 变更（与 index_updater 共用 normalize_text_list 和目标索引路径去重）
+    old_tags = normalize_text_list(old_data.get("tags"))
+    new_tags = normalize_text_list(new_data.get("tags"))
+    old_tag_files = {get_by_topic_dir() / build_index_filename("tag", t) for t in old_tags if t}
+    new_tag_files = {get_by_topic_dir() / build_index_filename("tag", t) for t in new_tags if t}
+
+    # 移除旧 tag 索引（仅移除不再被任何保留标签命中的文件）
+    for idx_file in sorted(old_tag_files - new_tag_files):
+        logger.debug(f"检测到 tag 移除：{idx_file.name}")
+        if remove_from_index(idx_file, journal_filename):
             if str(idx_file) not in updated_indices:
                 updated_indices.append(str(idx_file))
 
-    # 检查 tags 变更
-    old_tags = set(_normalize_to_list(old_data.get("tags")))
-    new_tags = set(_normalize_to_list(new_data.get("tags")))
-
-    # 移除旧 tag 索引
-    for tag in old_tags - new_tags:
-        if tag:
-            idx_file = get_by_topic_dir() / f"标签_{tag}.md"
-            logger.debug(f"检测到 tag 移除：{tag}")
-            if remove_from_index(idx_file, journal_filename):
-                if str(idx_file) not in updated_indices:
-                    updated_indices.append(str(idx_file))
-
-    # 添加新 tag 索引
-    for tag in new_tags - old_tags:
-        if tag:
-            idx_file = get_by_topic_dir() / f"标签_{tag}.md"
-            logger.debug(f"检测到 tag 添加：{tag}")
-            add_to_index(idx_file, journal_path, new_data, body)
+    # 添加新 tag 索引（仅对新增目标路径写入，原地按链接去重）
+    tags_to_add = [
+        t
+        for t in new_tags
+        if t and (get_by_topic_dir() / build_index_filename("tag", t)) not in old_tag_files
+    ]
+    if tags_to_add:
+        for idx_file in update_tag_indices(tags_to_add, journal_path, index_data):
             if str(idx_file) not in updated_indices:
                 updated_indices.append(str(idx_file))
 

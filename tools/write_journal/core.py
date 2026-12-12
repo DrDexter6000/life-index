@@ -26,6 +26,8 @@ from ..lib.workflow_signals import (
     SideEffectsStatus,
     ConfirmStatus,
     derive_write_statuses,
+    record_side_effect,
+    update_side_effect_record,
 )
 from ..lib.entity_graph import load_entity_graph, resolve_entity
 from ..lib.entity_schema import EntityGraphValidationError
@@ -571,55 +573,13 @@ def _init_write_result() -> Dict[str, Any]:
     }
 
 
-def _record_side_effect(
-    result: Dict[str, Any],
-    *,
-    name: str,
-    phase: str,
-    status: SideEffectExecutionStatus,
-    blocking: bool,
-    error: str | None = None,
-    recovery_strategy: str | None = None,
-) -> None:
-    """Append one machine-readable execution fact to the write result."""
-    record: Dict[str, Any] = {
-        "name": name,
-        "phase": phase,
-        "status": status,
-        "blocking": blocking,
-    }
-    if error is not None:
-        record["error"] = error
-    if recovery_strategy is not None:
-        record["recovery_strategy"] = recovery_strategy
-    result["side_effects"].append(record)
-
-
-def _update_side_effect_record(
-    result: Dict[str, Any],
-    *,
-    name: str,
-    status: SideEffectExecutionStatus,
-    error: str | None = None,
-    recovery_strategy: str | None = None,
-    phase: str | None = None,
-    blocking: bool | None = None,
-) -> None:
-    """Update the final state of an already-recorded side effect."""
-    record = next(item for item in reversed(result["side_effects"]) if item["name"] == name)
-    record["status"] = status
-    if phase is not None:
-        record["phase"] = phase
-    if blocking is not None:
-        record["blocking"] = blocking
-    if error is None:
-        record.pop("error", None)
-    else:
-        record["error"] = error
-    if recovery_strategy is None:
-        record.pop("recovery_strategy", None)
-    else:
-        record["recovery_strategy"] = recovery_strategy
+# Side-effect record helpers live in ``tools/lib/workflow_signals.py`` so the
+# sibling write tools (fragment, edit) can use them without importing a
+# private ``write_journal`` name. The underscore aliases keep this module's
+# established names — and the fault-injection tests that patch these
+# attributes on this module — unchanged.
+_record_side_effect = record_side_effect
+_update_side_effect_record = update_side_effect_record
 
 
 def _log_committed_recovery(
@@ -762,7 +722,7 @@ def _resolve_related_candidates(
     result["prepared_metadata"] = dict(data)
 
 
-def _generate_journal_path(
+def generate_journal_path(
     date_str: str,
     timer: Timer,
 ) -> tuple[Path, Path, int, int]:
@@ -795,6 +755,11 @@ def _generate_journal_path(
     assert journal_path is not None
     assert month_dir is not None
     return journal_path, month_dir, year, month
+
+
+# The internal call sites (and the fault-injection tests that patch this
+# attribute on this module) keep using the historical underscore name.
+_generate_journal_path = generate_journal_path
 
 
 def _process_attachments(
