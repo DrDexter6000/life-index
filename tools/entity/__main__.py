@@ -265,7 +265,31 @@ def _run_audit_workflow(argv: list[str]) -> None:
 
 
 def _run_maintain_workflow(argv: list[str]) -> None:
-    maintain_parser = argparse.ArgumentParser(prog="life-index entity maintain")
+    maintain_parser = argparse.ArgumentParser(
+        prog="life-index entity maintain",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Maintenance primitives over entity_graph.yaml (one operation at a time).
+
+  --normalize          normalize each entity's type/kind/attributes in place;
+                       ambiguous types surface as review questions
+  --delete             delete one entity by --id and clean the relationships
+                       that pointed at it (deleted entity's relationships are
+                       reported as cleaned_refs)
+  --add-relationship   add a confirmed edge: --id SOURCE_ID --target-id
+                       TARGET_ID --relation RELATION
+
+Exactly one of --normalize / --delete / --add-relationship is required, and
+exactly one of --preview / --apply decides whether the graph is written
+(--preview never mutates entity_graph.yaml). --apply requires --backup for
+--normalize and --delete, which saves a timestamped copy of entity_graph.yaml.
+
+Examples:
+  life-index entity maintain --normalize --preview --json
+  life-index entity maintain --delete --id ENTITY_ID --backup --apply --json
+  life-index entity maintain --add-relationship --id SOURCE_ID \\
+--target-id TARGET_ID --relation RELATION --preview --json
+""",
+    )
     maintain_parser.add_argument("--normalize", action="store_true")
     maintain_parser.add_argument("--delete", action="store_true")
     maintain_parser.add_argument("--add-relationship", action="store_true")
@@ -325,7 +349,31 @@ def _run_maintain_workflow(argv: list[str]) -> None:
 
 
 def _run_build_workflow(argv: list[str]) -> None:
-    build_parser = argparse.ArgumentParser(prog="life-index entity build")
+    build_parser = argparse.ArgumentParser(
+        prog="life-index entity build",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Batch file schema (--from-batch FILE, JSON or YAML):
+  entities:
+    - id: actor-alice
+      type: actor
+      primary_name: Alice
+      aliases: [爱丽丝]        # optional
+      attributes: {kind: human} # optional
+  relationships:                # optional
+    - source: actor-alice
+      target: actor-bob
+      relation: colleague
+
+--preview prints the planned graph writes without mutating entity_graph.yaml;
+--apply writes them. Exactly one of --preview / --apply is required with
+--from-batch.
+
+Examples:
+  life-index entity build --from-batch batch.yaml --preview --json
+  life-index entity build --from-batch batch.yaml --apply --json
+  life-index entity build --from-journals --preview --json
+""",
+    )
     build_parser.add_argument("--from-batch", dest="from_batch")
     build_parser.add_argument("--from-journals", action="store_true")
     build_parser.add_argument("--preview", action="store_true")
@@ -358,7 +406,23 @@ def _run_build_workflow(argv: list[str]) -> None:
 
 
 def _run_profile_workflow(argv: list[str]) -> None:
-    profile_parser = argparse.ArgumentParser(prog="life-index entity profile")
+    profile_parser = argparse.ArgumentParser(
+        prog="life-index entity profile",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Select exactly one entity and print its profile.
+
+  --id ENTITY_ID   unambiguous entity id (preferred)
+  --name NAME      resolve by primary name or alias
+  --json           emit the stable machine-readable profile envelope
+
+Ambiguity: when --name matches several entities the command refuses with
+ENTITY_PROFILE_AMBIGUOUS_NAME; rerun with --id to pick one.
+
+Examples:
+  life-index entity profile --id actor-alice --json
+  life-index entity profile --name Alice --json
+""",
+    )
     profile_parser.add_argument("--id", dest="entity_id")
     profile_parser.add_argument("--name", dest="name")
     profile_parser.add_argument("--json", action="store_true", help="Emit JSON output.")
@@ -415,6 +479,19 @@ def main(argv: list[str] | None = None) -> None:
 JSON contract:
   --json emits the stable machine-readable contract. Advanced read-only
   primitives accept --json for host-agent compatibility and include workflow_hint.
+
+Payload schemas:
+  --add '{"id":"actor-alice","type":"actor","primary_name":"Alice",
+          "aliases":["爱丽丝"],"attributes":{"kind":"human"},
+          "relationships":[]}'
+      id / type / primary_name are required; aliases, attributes and
+      relationships are optional. The entity is stamped confirmed with
+      source=user.
+  --propose '{"kind":"entity","primary_name":"Alice","entity_type":"actor",
+              "reason":"mentioned in the 2026-03-04 journal"}'
+      kind is "entity" or "relationship". An entity proposal carries
+      primary_name + entity_type (plus reason). A relationship proposal
+      carries source_id + target_id + relation (plus reason).
 
 Advanced primitives appendix:
   life-index entity --review --json        Human-in-the-loop review queue

@@ -18,10 +18,73 @@ from ..lib.config import ensure_dirs
 from ..lib.errors import ErrorCode, create_error_response
 from ..lib.journal_files import JOURNAL_FILENAME_RE
 from ..lib.paths import get_journals_dir, get_user_data_dir
+from ..lib.topics import VALID_TOPICS
 from ..lib.trace import Trace
 from ..lib.workflow_signals import derive_write_statuses
 
 logger = logging.getLogger(__name__)
+
+_WRITE_EPILOG = (
+    "Write one journal entry (with confirmation follow-up via `life-index confirm`).\n"
+    "\n"
+    "Payload fields (--data JSON, or @file.json to read the payload from a file):\n"
+    "    title                the entry title\n"
+    "    content              the entry body (Markdown text)\n"
+    "    date                 YYYY-MM-DD; defaults to today\n"
+    "    topic                one of the valid topics: " + ", ".join(sorted(VALID_TOPICS)) + "\n"
+    "    tags / mood / people lists (strings); project a single project name\n"
+    "    location             optional; omitted falls back to the configured default\n"
+    "    weather              optional; auto-queried when omitted\n"
+    "    attachments          list of source paths or attachment objects\n"
+    "    related_entries      list of existing journal rel_paths to link\n"
+    "    Reserved keys (rejected with E0001): id (auto-assigned by write) and\n"
+    "    notes_boundary (internal; written only by `life-index fragment note`).\n"
+    "\n"
+    "Key response fields:\n"
+    "    id / journal_path    the stored entry and its canonical rel_path\n"
+    "    write_outcome        success / success_degraded / failed\n"
+    "    needs_confirmation   true means follow up with `life-index confirm`;\n"
+    "                         confirmation_message is the human-facing text\n"
+    "    related_candidates   candidate links to approve/reject via confirm\n"
+    "    side_effects[]       journal_commit, fts_row, mark_pending,\n"
+    "                         recovery_strategy (per side effect); when\n"
+    "                         journal_commit is complete the journal is durably\n"
+    "                         committed even if write_outcome is success_degraded:\n"
+    "                         never re-write the same entry, follow\n"
+    "                         side_effects[].recovery_strategy instead\n"
+    "    attachments_processed  staged attachments and their rel_paths\n"
+    "\n"
+    "Key error codes (exit 1, one JSON envelope):\n"
+    "    E0001  the payload is not valid JSON, or a reserved/unwritable key was\n"
+    "           sent; fix the payload and retry\n"
+    "    E0100  the --data @file payload file does not exist\n"
+    "    E0200  the write failed; nothing or only part was committed; read\n"
+    "           side_effects[] before retrying\n"
+    "\n"
+    "Examples:\n"
+    '    life-index write --data \'{"date":"2026-03-04","title":"测试","content":"内容"}\'\n'
+    "    life-index write --data @input.json --dry-run\n"
+    "    life-index write --data @input.json --auto-index\n"
+)
+
+_CONFIRM_EPILOG = (
+    "Apply post-write confirmation updates to one existing canonical journal.\n"
+    "\n"
+    "--journal must be the canonical path returned by `life-index write`:\n"
+    "    Journals/YYYY/MM/life-index_YYYY-MM-DD_NNN.md\n"
+    "Approve or reject candidate links with --approve-related / --reject-related\n"
+    "(repeatable rel_paths) or --approve-related-id / --reject-related-id.\n"
+    "\n"
+    "Key error codes (exit 1, one JSON envelope):\n"
+    "    E0103  the --journal path is not canonical (must match\n"
+    "           Journals/YYYY/MM/life-index_YYYY-MM-DD_NNN.md inside the\n"
+    "           configured data directory)\n"
+    "    E0500  the journal file does not exist\n"
+    "\n"
+    "Example:\n"
+    '    life-index confirm --journal "Journals/2026/03/life-index_2026-03-04_001.md" \\\n'
+    '        --location "Beijing, China" --weather "多云"\n'
+)
 
 
 def _journal_was_committed(result: dict) -> bool:
@@ -300,12 +363,16 @@ Commands:
 
 Examples:
     # Write a journal
-    python -m tools.write_journal write --data '{"date":"2026-03-04","title":"测试","content":"内容"}'
-    python -m tools.write_journal --data @input.json --dry-run
+    life-index write --data '{"date":"2026-03-04","title":"测试","content":"内容"}'
+    life-index write --data @input.json --dry-run
 
     # Enrich metadata (for preview, deterministic by default)
-    python -m tools.write_journal enrich --data '{"content":"今天看到晴岚以前的照片..."}'
-    python -m tools.write_journal enrich --data @draft.json
+    life-index write enrich --data '{"content":"今天看到晴岚以前的照片..."}'
+    life-index write enrich --data @draft.json
+
+    # Confirm a post-write follow-up
+    life-index confirm --journal "Journals/2026/03/life-index_2026-03-04_001.md" \\
+        --location "Beijing, China" --weather "多云"
         """,
     )
 
@@ -313,7 +380,12 @@ Examples:
 
     # Write command (default)
     write_parser = subparsers.add_parser(
-        "write", prog="life-index write", help="Write a journal entry"
+        "write",
+        prog="life-index write",
+        help="Write a journal entry",
+        description="Write a journal entry.",
+        epilog=_WRITE_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     write_parser.add_argument(
         "--data", required=True, help="JSON数据，或 @文件路径 (如 @input.json)"
@@ -351,6 +423,8 @@ Examples:
             "Apply confirmed location/weather corrections and approved related "
             "entry selections to an existing journal."
         ),
+        epilog=_CONFIRM_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     confirm_parser.add_argument("--journal", required=True, help="日志文件路径")
     confirm_parser.add_argument("--location", help="确认后的地点")

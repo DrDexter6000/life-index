@@ -2,11 +2,11 @@
 """CLI entry point for maintenance and Data Doctor commands.
 
 Usage:
-    python -m tools maintenance audit --json
-    python -m tools maintenance plan --issue-id <id> --json
-    python -m tools maintenance repair --issue-id <id> --dry-run --json
-    python -m tools maintenance --dry-run
-    python -m tools maintenance --dry-run --output=json
+    life-index maintenance audit --json
+    life-index maintenance plan --issue-id <id> --json
+    life-index maintenance repair --issue-id <id> --dry-run --json
+    life-index maintenance --dry-run
+    life-index maintenance --dry-run --output=json
 
 The maintenance command exposes the m33 Data Doctor audit/plan/repair
 contracts and preserves the legacy m16 dry-run/report-only health cycle.
@@ -202,17 +202,17 @@ def main(argv: list[str] | None = None) -> None:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Data Doctor:
-    python -m tools maintenance audit --json
-    python -m tools maintenance audit --domain layout,search_index --json
-    python -m tools maintenance plan --issue-id <id> --json
-    python -m tools maintenance repair --issue-id <id> --dry-run --json
-    python -m tools maintenance repair --issue-id <id> --apply --json
-    python -m tools maintenance proposal validate --file <path> --json
+    life-index maintenance audit --json
+    life-index maintenance audit --domain layout,search_index --json
+    life-index maintenance plan --issue-id <id> --json
+    life-index maintenance repair --issue-id <id> --dry-run --json
+    life-index maintenance repair --issue-id <id> --apply --json
+    life-index maintenance proposal validate --file <path> --json
 
 Legacy maintenance cycle:
-    python -m tools maintenance --dry-run
-    python -m tools maintenance --dry-run --output=json
-    python -m tools maintenance --dry-run --output=json --data-dir /tmp/sandbox
+    life-index maintenance --dry-run
+    life-index maintenance --dry-run --output=json
+    life-index maintenance --dry-run --output=json --data-dir /tmp/sandbox
         """,
     )
 

@@ -16,21 +16,51 @@ def main() -> None:
         description="Life Index - Backup Tool",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
+Contract:
+    Canonical sources (backed up):
+        Journals/  attachments/  entity_graph.yaml  alfred.md  .revisions/
+    Rebuildable derived cache (NOT backed up):
+        .index/ is excluded; rebuild it after a restore with
+        `life-index index --rebuild`.
+
+    files_excluded   count of source files skipped by built-in rules (.cache,
+                     .life-index-backup-manifest.json) or caller patterns. If
+                     source files exist but every one was excluded, the
+                     backup fails closed: success=false with errors[].
+    --full           also writes a recovery manifest into the backup
+                     (recovery_manifest_path holds its path). Caller
+                     exclusion patterns cannot drop canonical sources from a
+                     full backup (fail-closed), and artifact paths that
+                     collide case-insensitively on the target filesystem
+                     fail closed.
+
+Restore contract (--restore):
+    Target must be absent or completely empty: no overlay, no overwrite of
+    existing files. If a copy fails mid-way, restore compensates back to the
+    empty state; retry only after compensation leaves the target empty.
+    Verification modes:
+        restore_mode="manifest_verified" with
+        recovery_manifest_verified=true     manifest-backed backup, each file
+                                           verified against its stored sha256
+        restore_mode="legacy_unverified" with
+        recovery_manifest_verified=false    legacy backup without a recovery
+                                           manifest; warnings[] says so
+
 Examples:
     # 增量备份到指定目录
-    python -m tools.backup --dest /path/to/backup
+    life-index backup --dest /path/to/backup
 
-    # 全量备份
-    python -m tools.backup --dest /path/to/backup --full
+    # 全量备份（附恢复清单 recovery_manifest_path）
+    life-index backup --dest /path/to/backup --full
 
     # 模拟运行（不实际复制文件）
-    python -m tools.backup --dest /path/to/backup --dry-run
+    life-index backup --dest /path/to/backup --dry-run
 
     # 列出所有备份
-    python -m tools.backup --dest /path/to/backup --list
+    life-index backup --dest /path/to/backup --list
 
-    # 从备份恢复
-    python -m tools.backup --restore /path/to/backup/life-index-backup-20260101_120000
+    # 从备份恢复（目标必须为空）
+    life-index backup --restore /path/to/backup/life-index-backup-20260101_120000
         """,
     )
 

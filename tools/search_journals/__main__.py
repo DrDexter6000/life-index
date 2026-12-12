@@ -371,11 +371,11 @@ def main() -> None:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-    python -m tools.search_journals --query "重构"
-    python -m tools.search_journals --query "重构" --level 3
-    python -m tools.search_journals --topic work --project Life-Index
-    python -m tools.search_journals --date-from 2026-01-01 --date-to 2026-03-04
-    python -m tools.search_journals --query "学习笔记" --semantic  # deprecated no-op
+    life-index search --query "重构"
+    life-index search --query "重构" --level 3
+    life-index search --topic work --project Life-Index
+    life-index search --date-from 2026-01-01 --date-to 2026-03-04
+    life-index search --query "学习笔记" --semantic  # deprecated no-op
         """,
     )
 

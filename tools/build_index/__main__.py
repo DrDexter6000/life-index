@@ -22,19 +22,19 @@ def main() -> None:
         epilog="""
 Examples:
     # Daily incremental update (default)
-    python -m tools.build_index
+    life-index index
 
-    # Full rebuild (monthly maintenance)
-    python -m tools.build_index --rebuild
+    # Full rebuild (monthly maintenance; also used after a backup restore)
+    life-index index --rebuild
 
     # Only FTS index
-    python -m tools.build_index --fts-only
+    life-index index --fts-only
 
     # View statistics
-    python -m tools.build_index --stats
+    life-index index --stats
 
     # Check index consistency (read-only diagnostic)
-    python -m tools.build_index --check
+    life-index index --check
         """,
     )
 

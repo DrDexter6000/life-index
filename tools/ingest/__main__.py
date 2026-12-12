@@ -958,11 +958,33 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="life-index import",
         description="Import provider: plan, run, status, and rollback.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Subcommands (each --help documents its own contract):
+
+    life-index import plan     --source <adapter> --input <path> --json
+    life-index import run      --plan <path> --confirm <id> --json
+    life-index import status   --import-id <id> --json
+    life-index import rollback --import-id <id> --json
+    life-index import confirm  --plan <path> | --edit <path> --json
+    life-index import stage    --plan <path> --source-root <dir> --json
+    life-index import review   --import-id <id> --json
+    life-index import reviews  --json
+    life-index import validate --source-root <dir> --json
+    life-index import rebind   --import-id <id> --source-root <dir> --json
+    life-index import preview  --import-id <id> --attachment <id> --json
+""",
     )
     sub = parser.add_subparsers(dest="subcommand", required=True)
 
     # --- plan ---
-    plan_p = sub.add_parser("plan", help="Dry-run import plan.")
+    plan_p = sub.add_parser(
+        "plan",
+        help="Dry-run import plan.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Example:
+    life-index import plan --source media.photo_timeline --input /photos --json
+""",
+    )
     plan_p.add_argument(
         "--source",
         required=True,
@@ -980,7 +1002,14 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
 
     # --- run ---
-    run_p = sub.add_parser("run", help="Execute a confirmed import plan.")
+    run_p = sub.add_parser(
+        "run",
+        help="Execute a confirmed import plan.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Example:
+    life-index import run --plan plan.json --confirm <import_id> --json
+""",
+    )
     run_p.add_argument(
         "--plan", required=False, default=None, help="Path to plan JSON (legacy path)."
     )
@@ -1002,17 +1031,71 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     run_p.add_argument("--json", action="store_true")
 
     # --- status ---
-    status_p = sub.add_parser("status", help="Query import job status.")
+    status_p = sub.add_parser(
+        "status",
+        help="Query import job status.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Key response fields:
+    recovery_required   true means the persisted plan and ledger disagree with
+                        no durable intent; repair is left to the operator
+    queue_revision      concurrency token; send it as --expected-queue-revision
+                        on a subsequent import confirm --edit
+    batches[]           child batch jobs under this parent review job
+
+Example:
+    life-index import status --import-id <import_id> --json
+""",
+    )
     status_p.add_argument("--import-id", required=True, help="Import job id.")
     status_p.add_argument("--json", action="store_true")
 
     # --- rollback ---
-    rb_p = sub.add_parser("rollback", help="Rollback an import job.")
+    rb_p = sub.add_parser(
+        "rollback",
+        help="Rollback an import job.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Example:
+    life-index import rollback --import-id <import_id> --json
+""",
+    )
     rb_p.add_argument("--import-id", required=True, help="Import job id.")
     rb_p.add_argument("--json", action="store_true")
 
     # --- confirm (additive): --plan (legacy/stage) XOR --edit (single-proposal) ---
-    confirm_p = sub.add_parser("confirm", help="Persist a photo review plan (review queue).")
+    confirm_p = sub.add_parser(
+        "confirm",
+        help="Persist a photo review plan (review queue).",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""--edit payload schema (import_review_edit.v1, one JSON file):
+
+    schema_version          "import_review_edit.v1" (required)
+    proposal_id             the proposal being decided (required)
+    decision                "pending" | "confirmed" | "skipped" (required)
+    journal                 editable fields only: title, date, topic, tags,
+                            content (other keys are rejected)
+    selected_attachment_ids attachment ids the caller kept for this proposal
+
+Key error codes (error.code in the envelope):
+    IMPORT_REVIEW_REVISION_CONFLICT   queue_revision moved; re-read the queue
+                                      and retry with --expected-queue-revision
+    IMPORT_REVIEW_EDIT_INVALID        the edit payload is malformed or carries
+                                      an unknown field; fix the named field
+    IMPORT_BATCH_ALREADY_ACTIVE       a child batch is already running for this
+                                      parent; wait for it to finish
+    IMPORT_REVIEW_RECOVERY_REQUIRED   plan and ledger disagree; repair is left
+                                      to the operator
+    IMPORT_WRITE_FAILURE              the journal/attachment write failed;
+                                      nothing partial is reported as success
+
+Key response fields: queue_revision (next concurrency token), batches[],
+recovery_required, retryable (on error envelopes).
+
+Examples:
+    life-index import confirm --plan review_plan.json --json
+    life-index import confirm --edit edit.json --import-id <parent_id> \\
+--expected-queue-revision 3 --json
+""",
+    )
     confirm_mx = confirm_p.add_mutually_exclusive_group(required=True)
     confirm_mx.add_argument("--plan", default=None, help="Path to review plan JSON.")
     confirm_mx.add_argument(
@@ -1033,7 +1116,14 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     confirm_p.add_argument("--json", action="store_true")
 
     # --- stage (additive): fresh pending review queue ---
-    stage_p = sub.add_parser("stage", help="Stage a fresh pending photo review queue.")
+    stage_p = sub.add_parser(
+        "stage",
+        help="Stage a fresh pending photo review queue.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Example:
+    life-index import stage --plan plan.json --source-root /photos --json
+""",
+    )
     stage_p.add_argument("--plan", required=True, help="Path to review plan JSON.")
     stage_p.add_argument("--source-root", required=True, help="Source root directory.")
     stage_p.add_argument(
@@ -1042,7 +1132,21 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     stage_p.add_argument("--json", action="store_true")
 
     # --- review (additive): bounded read of a review queue ---
-    review_p = sub.add_parser("review", help="Bounded read of a review queue.")
+    review_p = sub.add_parser(
+        "review",
+        help="Bounded read of a review queue.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Key response fields:
+    proposals[]         one page of the queue (state: pending / confirmed /
+                        skipped / stale / batching / imported)
+    queue_revision      concurrency token for a subsequent confirm --edit
+    recovery_required   true means the plan and ledger disagree; repair is
+                        left to the operator
+
+Example:
+    life-index import review --import-id <parent_id> --offset 0 --limit 20 --json
+""",
+    )
     review_p.add_argument("--import-id", required=True, help="Parent review job id.")
     review_p.add_argument("--offset", type=int, default=0, help="Zero-based page offset.")
     review_p.add_argument("--limit", type=int, default=20, help="Page size (clamped to 1..100).")
@@ -1055,24 +1159,57 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     review_p.add_argument("--json", action="store_true")
 
     # --- reviews (additive): discover persisted review jobs ---
-    reviews_p = sub.add_parser("reviews", help="Discover persisted parent review jobs.")
+    reviews_p = sub.add_parser(
+        "reviews",
+        help="Discover persisted parent review jobs.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Key response fields:
+    jobs[]              persisted parent review jobs (ids to pass to
+                        review / confirm / status / rollback)
+
+Example:
+    life-index import reviews --json
+""",
+    )
     reviews_p.add_argument("--after", default=None, help="Exclusive cursor import_id.")
     reviews_p.add_argument("--limit", type=int, default=20, help="Page size (clamped to 1..100).")
     reviews_p.add_argument("--json", action="store_true")
 
     # --- validate (additive) ---
-    validate_p = sub.add_parser("validate", help="Validate a source root and return its identity.")
+    validate_p = sub.add_parser(
+        "validate",
+        help="Validate a source root and return its identity.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Example:
+    life-index import validate --source-root /photos --json
+""",
+    )
     validate_p.add_argument("--source-root", required=True, help="Source root directory.")
     validate_p.add_argument("--json", action="store_true")
 
     # --- rebind (additive) ---
-    rebind_p = sub.add_parser("rebind", help="Re-validate a locator's root identity for a parent.")
+    rebind_p = sub.add_parser(
+        "rebind",
+        help="Re-validate a locator's root identity for a parent.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Example:
+    life-index import rebind --import-id <parent_id> --source-root /photos --json
+""",
+    )
     rebind_p.add_argument("--import-id", required=True, help="Parent review job id.")
     rebind_p.add_argument("--source-root", required=True, help="Source root directory to rebind.")
     rebind_p.add_argument("--json", action="store_true")
 
     # --- preview (additive) ---
-    preview_p = sub.add_parser("preview", help="Read-only preview of an attachment (review queue).")
+    preview_p = sub.add_parser(
+        "preview",
+        help="Read-only preview of an attachment (review queue).",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Example:
+    life-index import preview --import-id <parent_id> --attachment <attachment_id> \\
+        --output preview.jpg --json
+""",
+    )
     preview_p.add_argument("--import-id", required=True, help="Parent review job id.")
     preview_p.add_argument("--attachment", required=True, help="Attachment id to preview.")
     preview_p.add_argument(

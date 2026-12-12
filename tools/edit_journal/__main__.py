@@ -35,22 +35,41 @@ def main() -> None:
         epilog="""
 重要规则:
     修改地点时，必须同时提供新的天气。
-    推荐顺序：先 query_weather；如果失败，可手动查询天气后，再一起传入 --set-location 和 --set-weather。
+    推荐顺序：先 `life-index weather`；如果失败，可手动查询天气后，再一起传入
+    --set-location 和 --set-weather。
+
+Frontmatter 重写边界 (fail-closed, 零修改):
+    E0202  frontmatter 无法无损重写时整个编辑被拒绝（文件保持原样）。
+           details.reason 为以下四种之一:
+           unreadable                 frontmatter 无法读取
+           not_round_trippable        frontmatter 无法无损往返重写
+           content_key_in_frontmatter frontmatter 中出现了正文键
+           no_frontmatter_block       文件没有 frontmatter 块
+
+碎片不可编辑:
+    E0505  碎片 (fragment) 的原话与身份不可用 edit 修改；
+           请改用 `life-index fragment note` 记录用户确认的更正。
 
 Examples:
-    # 设置地点和天气
-    python -m tools.edit_journal --journal "Journals/2026/03/life-index_2026-03-05_001.md" \\
+    # 设置地点和天气（成对出现）
+    life-index edit --journal "Journals/2026/03/life-index_2026-03-05_001.md" \\
         --set-location "Beijing, China" --set-weather "多云"
 
+    # 先查天气，再成对写回地点和天气
+    life-index weather --location "Beijing" --date 2026-03-05
+    life-index edit --journal "Journals/2026/03/life-index_2026-03-05_001.md" \\
+        --set-location "Beijing, China" --set-weather "晴"
+
     # 追加正文内容
-    python -m tools.edit_journal --journal "..." --append-content "下午还讨论了部署方案。"
+    life-index edit --journal "..." --append-content "下午还讨论了部署方案。"
 
     # 修改 topic（会触发索引重建）
-    python -m tools.edit_journal --journal "..." --set-topic "learn"
+    life-index edit --journal "..." --set-topic "learn"
 
-    # 批量修改多个字段
-    python -m tools.edit_journal --journal "..." \\
+    # 批量修改多个字段（--set-location 必须搭配 --set-weather）
+    life-index edit --journal "..." \\
         --set-location "Shanghai, China" \\
+        --set-weather "多云" \\
         --set-mood "开心,兴奋" \\
         --set-project "New-Project"
         """,

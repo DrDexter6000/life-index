@@ -62,6 +62,7 @@ from tools.fragment.note import (
     FRAGMENT_NOTE_FIELDS,
 )
 from tools.lib.help_fields import FieldHelp, render_field_help
+from tools.lib.topics import VALID_TOPICS
 from tools.steward.write import (
     _ALLOWED_TOP_LEVEL as STEWARD_WRITE_ALLOWED,
     STEWARD_WRITE_FIELDS,
@@ -230,3 +231,172 @@ class TestHelpExamplesRun:
         envelope = json.loads(result.stdout)
         assert envelope["success"] is True
         assert envelope["exists"] is False
+
+
+# The public subcommand helps whose --help is itself the host agent's
+# documentation: each must exit 0, show at least one bare `life-index`
+# example line, and never show a dev-mode module invocation.
+PUBLIC_HELPS = [
+    ("write",),
+    ("confirm",),
+    ("edit",),
+    ("backup",),
+    ("attachment",),
+    ("attachment", "media"),
+    ("entity",),
+    ("entity", "build"),
+    ("entity", "profile"),
+    ("import",),
+    ("import", "confirm"),
+    ("search",),
+    ("weather",),
+    ("index",),
+    ("generate-index",),
+    ("maintenance",),
+]
+
+
+def _paragraph_blocks(text: str) -> list[list[str]]:
+    """Consecutive non-empty lines, split on blank lines (help example blocks)."""
+    blocks: list[list[str]] = []
+    current: list[str] = []
+    for line in text.splitlines():
+        if line.strip():
+            current.append(line)
+        elif current:
+            blocks.append(current)
+            current = []
+    if current:
+        blocks.append(current)
+    return blocks
+
+
+class TestPublicCommandHelpSurface:
+    @pytest.mark.parametrize("args", PUBLIC_HELPS, ids=[" ".join(a) for a in PUBLIC_HELPS])
+    def test_help_exits_0_with_life_index_example_and_no_dev_module(
+        self, args: tuple[str, ...]
+    ) -> None:
+        result = _run_cli(*args, "--help")
+        joined = " ".join(args)
+        assert (
+            result.returncode == 0
+        ), f"{joined} --help exited {result.returncode}\nstderr: {result.stderr}"
+        assert any(
+            line.strip().startswith("life-index ") for line in result.stdout.splitlines()
+        ), f"{joined} --help shows no bare `life-index` example line"
+        assert "python -m tools" not in result.stdout
+
+
+class TestHelpContractMarkers:
+    def test_write_help_documents_payload_and_side_effect_contract(self) -> None:
+        result = _run_cli("write", "--help")
+        assert result.returncode == 0, result.stderr
+        for marker in ("write_outcome", "recovery_strategy", "notes_boundary", "E0001"):
+            assert marker in result.stdout, f"write --help missing marker: {marker}"
+        # The topic rows must carry the SSOT's valid values, not a hand copy.
+        for topic in sorted(VALID_TOPICS):
+            assert topic in result.stdout, f"write --help missing topic value: {topic}"
+
+    def test_edit_help_documents_rewrite_boundary_and_fragment_immutability(self) -> None:
+        result = _run_cli("edit", "--help")
+        assert result.returncode == 0, result.stderr
+        for marker in (
+            "E0202",
+            "unreadable",
+            "not_round_trippable",
+            "content_key_in_frontmatter",
+            "no_frontmatter_block",
+            "E0505",
+            "life-index weather",
+        ):
+            assert marker in result.stdout, f"edit --help missing marker: {marker}"
+
+    def test_edit_help_pairs_set_location_with_set_weather_in_every_example_block(
+        self,
+    ) -> None:
+        result = _run_cli("edit", "--help")
+        assert result.returncode == 0, result.stderr
+        for block in _paragraph_blocks(result.stdout):
+            if not any("--set-location" in line for line in block):
+                continue
+            assert any(
+                "--set-weather" in line for line in block
+            ), "edit --help shows --set-location without --set-weather in block: {}".format(
+                " / ".join(block[:2])
+            )
+
+    def test_backup_help_documents_backup_and_restore_contract(self) -> None:
+        result = _run_cli("backup", "--help")
+        assert result.returncode == 0, result.stderr
+        for marker in (
+            "recovery_manifest_path",
+            "files_excluded",
+            "manifest_verified",
+            "recovery_manifest_verified",
+            "legacy_unverified",
+            "alfred.md",
+            ".revisions/",
+        ):
+            assert marker in result.stdout, f"backup --help missing marker: {marker}"
+
+    def test_attachment_help_routes_to_media_subcommand(self) -> None:
+        result = _run_cli("attachment", "--help")
+        assert result.returncode == 0, result.stderr
+        assert "attachment media" in result.stdout
+        assert "--variant" in result.stdout
+
+    def test_entity_help_documents_add_and_propose_payloads(self) -> None:
+        result = _run_cli("entity", "--help")
+        assert result.returncode == 0, result.stderr
+        for marker in ("--add", "primary_name", "--propose", "reason"):
+            assert marker in result.stdout, f"entity --help missing marker: {marker}"
+
+    def test_entity_build_help_documents_from_batch_schema(self) -> None:
+        result = _run_cli("entity", "build", "--help")
+        assert result.returncode == 0, result.stderr
+        for marker in ("--from-batch", "entities", "relationships"):
+            assert marker in result.stdout, f"entity build --help missing marker: {marker}"
+
+    def test_entity_profile_help_documents_name_selector(self) -> None:
+        result = _run_cli("entity", "profile", "--help")
+        assert result.returncode == 0, result.stderr
+        assert "--name" in result.stdout
+
+    def test_import_confirm_help_documents_edit_payload_schema(self) -> None:
+        result = _run_cli("import", "confirm", "--help")
+        assert result.returncode == 0, result.stderr
+        for marker in (
+            "import_review_edit.v1",
+            "selected_attachment_ids",
+            "IMPORT_REVIEW_REVISION_CONFLICT",
+            "IMPORT_BATCH_ALREADY_ACTIVE",
+        ):
+            assert marker in result.stdout, f"import confirm --help missing marker: {marker}"
+
+
+class TestHelpRegressions:
+    def test_fragment_note_help_quotes_the_basis_not_the_target(self) -> None:
+        result = _run_cli("fragment", "note", "--help")
+        assert result.returncode == 0, result.stderr
+        assert '"the words being corrected"' not in result.stdout
+        assert "<target_rel_path>" in result.stdout
+        assert "<basis_rel_path>" in result.stdout
+        assert "correction (basis) fragment" in result.stdout
+
+    def test_steward_show_help_names_the_write_payload_key(self) -> None:
+        result = _run_cli("steward", "show", "--help")
+        assert result.returncode == 0, result.stderr
+        assert "expected_sha256" in result.stdout
+        assert "never send file_sha256 as a payload key" in result.stdout
+
+    def test_digest_write_help_lists_key_response_fields(self) -> None:
+        result = _run_cli("digest", "write", "--help")
+        assert result.returncode == 0, result.stderr
+        assert "deduplicated" in result.stdout
+        assert "unchecked_blockquotes" in result.stdout
+
+    def test_steward_write_help_lists_key_response_fields(self) -> None:
+        result = _run_cli("steward", "write", "--help")
+        assert result.returncode == 0, result.stderr
+        assert "deduplicated" in result.stdout
+        assert "bare_lines_dropped" in result.stdout

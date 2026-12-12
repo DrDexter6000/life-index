@@ -135,25 +135,25 @@ def main() -> None:
         epilog="""
 Examples:
     # 生成月度索引
-    python -m tools.generate_index --month 2026-03
-    python -m tools.generate_index --month 2026-03 --dry-run
+    life-index generate-index --month 2026-03
+    life-index generate-index --month 2026-03 --dry-run
 
     # 生成年度索引
-    python -m tools.generate_index --year 2026
-    python -m tools.generate_index --year 2026 --dry-run
+    life-index generate-index --year 2026
+    life-index generate-index --year 2026 --dry-run
 
     # 批量生成所有有日志月份的月度索引
-    python -m tools.generate_index --all-months
+    life-index generate-index --all-months
 
     # 批量生成指定年份的月度索引
-    python -m tools.generate_index --year 2026 --all-months
+    life-index generate-index --year 2026 --all-months
 
     # 生成实体档案文档
-    python -m tools.generate_index --entities
-    python -m tools.generate_index --entities --id actor-alice
+    life-index generate-index --entities
+    life-index generate-index --entities --id actor-alice
 
     # 同时生成年度和指定月度索引
-    python -m tools.generate_index --year 2026 --month 2026-03
+    life-index generate-index --year 2026 --month 2026-03
         """,
     )
 

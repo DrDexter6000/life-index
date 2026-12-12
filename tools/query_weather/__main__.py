@@ -30,10 +30,10 @@ def main() -> None:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-    python -m tools.query_weather --location "Lagos"
-    python -m tools.query_weather --location "Beijing,China" --date 2026-03-04
-    python -m tools.query_weather --lat 6.5244 --lon 3.3792 --date 2026-03-04
-    python -m tools.query_weather --location "Paris" --format simple
+    life-index weather --location "Lagos"
+    life-index weather --location "Beijing,China" --date 2026-03-04
+    life-index weather --lat 6.5244 --lon 3.3792 --date 2026-03-04
+    life-index weather --location "Paris" --format simple
         """,
     )
 

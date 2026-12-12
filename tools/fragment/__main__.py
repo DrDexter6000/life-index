@@ -140,7 +140,10 @@ ADD_EXAMPLE = f"life-index fragment add --data '{ADD_EXAMPLE_PAYLOAD}'"
 _ADD_EPILOG = (
     "Store the user's own words as a fragment: no title, no summary, no\n"
     "confirmation step, no network. Write command: success means the fragment\n"
-    "file is committed and searchable.\n"
+    "journal file is durably committed on disk (side effect journal_commit);\n"
+    "FTS indexing (side effects fts_row / mark_pending) is a best-effort\n"
+    "write-through and is rebuildable after a degraded write (`life-index index\n"
+    "--rebuild`), so a degraded index does not undo the commit.\n"
     "\n"
     "JSON payload fields (the accepted top-level keys; unknown keys are refused\n"
     "by name):\n"
@@ -178,10 +181,16 @@ _NOTE_EPILOG = (
     "path and expect_id come from the target fragment's own rel_path and id (the\n"
     "values `fragment add` returned; `journal get` shows both).\n"
     "\n"
+    "based_on cites the correction (basis) fragment the note is grounded in: its\n"
+    "path is the basis fragment's rel_path (NOT the target fragment's), and\n"
+    "based_on.quote must be verbatim text from that correction (basis) fragment\n"
+    "-- never from the target fragment -- or the write is refused with E0208.\n"
+    "\n"
     "Examples:\n"
-    '    life-index fragment note --data \'{"path":"<rel_path>","expect_id":"<id>",'
-    '"text":"the correction the user confirmed","based_on":[{"path":"<rel_path>",'
-    '"quote":"the words being corrected"}],"by":"host-agent"}\'\n'
+    '    life-index fragment note --data \'{"path":"<target_rel_path>",'
+    '"expect_id":"<target_id>","text":"the correction the user confirmed",'
+    '"based_on":[{"path":"<basis_rel_path>",'
+    '"quote":"verbatim words from the correction fragment"}],"by":"host-agent"}\'\n'
     "    life-index fragment note --data @note.json\n"
     "    life-index fragment note --data - < note.json\n"
     "\n"

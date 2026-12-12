@@ -81,6 +81,18 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="life-index attachment",
         description="Read metadata or export bytes for archived attachments.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Read-only commands (attachment references stay inside attachments/):
+    life-index attachment --info "attachments/2026/03/photo.jpg"
+    life-index attachment --export "attachments/2026/03/photo.jpg"
+
+Media variants (thumbnail/preview are deterministic image derivatives):
+    life-index attachment media <path> --variant thumbnail|preview|original
+
+    Run `life-index attachment media --help` for the full media option list
+    and error codes.
+        """,
     )
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument(
@@ -100,6 +112,29 @@ def _parse_media_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="life-index attachment media",
         description="Stream or file-export attachment media bytes without base64 wrapping.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Variants:
+    original    the stored bytes verbatim; the only variant that accepts --range
+    thumbnail   deterministic image derivative (default max 160 px)
+    preview     deterministic image derivative (default max 1400 px)
+
+thumbnail/preview are image-only and accept --max-px to override the size cap.
+
+Examples:
+    life-index attachment media attachments/2026/03/photo.jpg --variant original
+    life-index attachment media attachments/2026/03/photo.jpg --variant thumbnail
+    life-index attachment media attachments/2026/03/photo.jpg --variant preview --max-px 800
+
+Error codes (error.code in the JSON envelope):
+    ATTACHMENT_PATH_INVALID        the path must stay inside attachments/
+    ATTACHMENT_NOT_FOUND           the attachment file does not exist
+    ATTACHMENT_NOT_FILE            the reference is not a file
+    ATTACHMENT_MEDIA_INVALID       --max-px / --chunk-size must be positive
+    ATTACHMENT_RANGE_INVALID       --range requires the original variant
+    ATTACHMENT_UNSUPPORTED_MEDIA   thumbnail/preview need an image attachment
+    ATTACHMENT_DECODE_FAILED       the image could not be decoded (Pillow)
+        """,
     )
     parser.add_argument(
         "path",
