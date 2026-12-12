@@ -275,7 +275,7 @@ def test_skill_uses_progressive_disclosure_for_grounded_query_playbook() -> None
     playbook = _read("references/GROUNDED_QUERY_PLAYBOOK.md")
     playbook_link = "[Full grounded query playbook](references/GROUNDED_QUERY_PLAYBOOK.md)"
 
-    assert len(skill.splitlines()) <= 567
+    assert len(skill.splitlines()) <= 292
     assert "references/GROUNDED_QUERY_PLAYBOOK.md" in skill
     assert "Full grounded query playbook" in skill
     assert skill.count(playbook_link) == 2
@@ -343,28 +343,43 @@ def test_skill_teaches_host_agent_ops_discipline() -> None:
 
 def test_skill_entity_interview_teaches_agent_recommend_user_confirm_write() -> None:
     skill = _read("SKILL.md")
+    playbook = _read("references/ENTITY_MAINTENANCE_PLAYBOOK.md")
 
-    assert "筛 → 荐 → 问 → 写" in skill
-    assert "按 `evidence` 指针读原文" in skill
-    assert "带理由建议" in skill
-    assert "批量授权" in skill
-    assert "队列外" in skill
+    # The detailed interview procedure lives in the entity maintenance playbook.
+    assert "筛 → 荐 → 问 → 写" in playbook
+    assert "按 `evidence` 指针读原文" in playbook
+    assert "带理由建议" in playbook
+    assert "批量授权" in playbook
+    assert "队列外" in playbook
+    assert "写入必须有人判" in playbook
+    assert "life-index entity --review --action add_relationship" in playbook
+    assert "life-index entity --unmerge" in playbook
+
+    # SKILL.md stays a router: it keeps the health-first entry, the
+    # human-judgment red line, and a pointer to the playbook.
+    assert "references/ENTITY_MAINTENANCE_PLAYBOOK.md" in skill
+    assert "life-index health --json" in skill
+    assert "life-index entity audit --json" in skill
     assert "写入必须有人判" in skill
-    assert "life-index entity --review --action add_relationship" in skill
-    assert "life-index entity --unmerge" in skill
 
 
 def test_skill_entity_reference_teaches_workflow_facades_not_update_shortcut() -> None:
     skill = _read("SKILL.md")
+    playbook = _read("references/ENTITY_MAINTENANCE_PLAYBOOK.md")
 
-    assert "life-index entity build --from-journals --preview --json" in skill
-    assert "life-index entity profile --id ENTITY_ID --json" in skill
-    assert "life-index abstract --entities --json" in skill
-    assert "life-index abstract --entities --id ENTITY_ID --json" in skill
-    assert "life-index entity audit --json" in skill
-    assert "life-index entity maintain --normalize --preview --json" in skill
-    assert "life-index entity maintain --delete --id ENTITY_ID --preview --json" in skill
+    for command in (
+        "life-index entity build --from-journals --preview --json",
+        "life-index entity profile --id ENTITY_ID --json",
+        "life-index abstract --entities --json",
+        "life-index abstract --entities --id ENTITY_ID --json",
+        "life-index entity audit --json",
+        "life-index entity maintain --normalize --preview --json",
+        "life-index entity maintain --delete --id ENTITY_ID --preview --json",
+    ):
+        assert command in playbook
+    assert "references/ENTITY_MAINTENANCE_PLAYBOOK.md" in skill
     assert "life-index entity --list|--add|--resolve|--update" not in skill
+    assert "life-index entity --list|--add|--resolve|--update" not in playbook
     for retired in (
         "life-index entity --seed",
         "life-index entity --merge",
@@ -372,26 +387,28 @@ def test_skill_entity_reference_teaches_workflow_facades_not_update_shortcut() -
         "life-index entity --update",
     ):
         assert retired not in skill
+        assert retired not in playbook
 
 
 def test_skill_and_entity_playbook_teach_profile_docs_payoff_path() -> None:
     skill = _read("SKILL.md")
     playbook = _read("references/ENTITY_MAINTENANCE_PLAYBOOK.md")
 
-    for doc in (skill, playbook):
-        assert "Entities/<entity_id>.md" in doc
-        assert "mentions" in doc
-        assert "search" in doc
-        assert "entity_expansion" in doc
+    # The profile payoff path is taught in the playbook; SKILL.md only routes.
+    for marker in ("Entities/<entity_id>.md", "mentions", "search", "entity_expansion"):
+        assert marker in playbook
+    assert "references/ENTITY_MAINTENANCE_PLAYBOOK.md" in skill
 
 
 def test_skill_teaches_self_anchor_and_proactive_relationship_updates() -> None:
     skill = _read("SKILL.md")
+    playbook = _read("references/ENTITY_MAINTENANCE_PLAYBOOK.md")
 
-    assert "life-index entity --set-self --id ENTITY_ID --json" in skill
-    assert "哪个实体是你本人" in skill
-    assert "用户口述/纠正人物关系事实" in skill
-    assert "主动复述并提议写入图谱" in skill
+    assert "life-index entity --set-self --id ENTITY_ID --json" in playbook
+    assert "哪个实体是你本人" in playbook
+    assert "用户口述/纠正人物关系事实" in playbook
+    assert "主动复述并提议写入图谱" in playbook
+    assert "references/ENTITY_MAINTENANCE_PLAYBOOK.md" in skill
 
 
 def test_api_documents_entity_profiles_stale_event() -> None:

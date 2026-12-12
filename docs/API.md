@@ -1187,6 +1187,7 @@ effect，reason 说明碎片写入不重建它们，恢复命令为
 | 代码 | 说明 | 恢复策略 |
 |------|------|----------|
 | E0001 | 输入无效（未知键、字段畸形、空白字段、`source_url` 附件等；错误点名） | ask_user |
+| E0100 | payload 文件（`--data-file` 或 `--data @file`）不存在 | ask_user |
 | E0205 | 附件无法全部 staging（错误点名附件；零提交） | continue |
 | E0206 | FRAGMENT_KEY_CONFLICT：同 channel/message_id 已存不同正文 | ask_user |
 | E0207 | PUBLISH_COLLISION：create-only 发布有界重试后仍冲突；未覆盖任何既有文件。附件补偿失败时 message 明确指出，`details.leftover_attachments` 列出残留路径 | retry |

@@ -230,4 +230,4 @@ def test_playbook_and_skill_pointers_exist():
     skill = (REPO_ROOT / "SKILL.md").read_text(encoding="utf-8")
     assert "STEWARD_PLAYBOOK.md" in skill
     assert "steward show" in skill
-    assert len(skill.splitlines()) <= 590
+    assert len(skill.splitlines()) <= 292

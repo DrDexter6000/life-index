@@ -2,7 +2,8 @@
 
 This is the compact host-agent path for Entity Graph maintenance. It assumes
 the CLI is deterministic and the host agent does the reading, grouping, and
-user interview. Confirmed graph writes still require user judgment.
+user interview. Suggestions are free; confirmed graph writes still require
+user judgment（写入必须有人判）.
 
 ## Start Every Maintenance Task
 
@@ -16,45 +17,76 @@ user interview. Confirmed graph writes still require user judgment.
 For repository-clone 运维纪律, follow `SKILL.md`; do not duplicate friction
 logs or other notes into the product checkout.
 
-Stop when the light is green and `pending_count` is zero.
+Stop when the light is green and `pending_count` is zero. On a yellow or red
+light, continue with `life-index entity audit --json` and the sections below.
 
-## Answer With Profiles
+## When Entity Work Triggers
 
-For "about this person/project/entity" questions, resolve the entity ID and
-read `<data>/Entities/<entity_id>.md` first. Follow the profile's `mentions`
+- The user asks to 整理人物 / 谁是谁 / 检查实体.
+- A journal write surfaces new entity candidates.
+- `life-index entity audit --json` or `life-index health --json` reports a
+  yellow/red entity-maintenance light.
+- Cadence: a weekly one-minute `life-index entity audit --json` check; a
+  monthly ten-minute interview of at most five groups; normalize or delete
+  only with a preview first and explicit user approval.
+
+## Answer With Profiles (实体档案回报)
+
+For "about this person/project/entity" questions, resolve the entity ID with
+`life-index entity profile --id ENTITY_ID --json` and read
+`<data>/Entities/<entity_id>.md` first. Follow the profile's `mentions`
 pointers into journals; if the profile is missing or insufficient, run
-`life-index abstract --entities --id ENTITY_ID --json`, then use `search`.
-When search expands aliases or relationships, use the `entity_expansion`
-attribution block to explain why a result matched.
+`life-index abstract --entities --id ENTITY_ID --json` (or the full
+`life-index abstract --entities --json`) to generate it, then continue with
+`search`. When search expands aliases or relationships, use the
+`entity_expansion` attribution block to explain why a result matched. Profiles
+are derived reading material; never write them back into `entity_graph.yaml`.
 
 ## Audit
 
-Use `life-index entity audit --json` for the full read-only facade. Treat
-`zero_journal_reference_entities` as neutral facts, not problems. If the audit
-returns a `next_step.command`, follow that command instead of inventing a
-parallel repair path.
+Use `life-index entity audit --json` for the full read-only facade. Read
+`traffic_light`, `pending_count`, `structural_issue_count`, and
+`next_step.command`. Treat `zero_journal_reference_entities` as neutral facts,
+not problems. If the audit returns a `next_step.command`, follow that command
+instead of inventing a parallel repair path.
 
-## Review
+## Review (筛 → 荐 → 问 → 写)
 
-When human judgment is needed:
+Three-way separation of duties: the CLI only runs deterministic JSON
+primitives; the agent reads evidence, buckets candidates, and proposes
+reasoned recommendations; the user is the sole authority for confirmed-state
+graph writes. When human judgment is needed:
 
 1. Run `life-index entity --review`.
-2. Read evidence referenced by each queue item and keep the selected
-   `action_choices[]` payload (`action`, `source_id`, `target_id`, `relation`,
-   `evidence`, `preview_required`).
-3. Group at most five items by person, place, project, or artifact.
-4. Present reasoned recommendations to the user: Same, Different, Not-sure, or
-   batch authorization for the items the user accepts.
+2. 按 `evidence` 指针读原文 before judging each queue item, and keep the
+   selected `action_choices[]` payload (`action`, `source_id`, `target_id`,
+   `relation`, `evidence`, `preview_required`).
+3. 把候选按人物分桶：很确定 same / 很确定 different / 拿不准 / 低价值可缓；
+   group at most five items per round by person, place, project, or artifact.
+4. 给带理由建议，而不是复述队列；ask the user Same / Different / Not-sure,
+   and accept 批量授权（如"你确定的那批照办"）.
 5. Preview before writing:
    `life-index entity --review --action preview --review-action merge_as_alias --id REVIEW_ITEM_ID --source-id SOURCE_ID --target-id TARGET_ID --json`.
 6. Apply only after user confirmation:
    `life-index entity --review --action merge_as_alias --id REVIEW_ITEM_ID --source-id SOURCE_ID --target-id TARGET_ID --json`.
 
-Use `keep_separate` when the user says two similar names are distinct:
+When the user says two similar names are distinct, preview `keep_separate`
+first, then persist the human judgment:
 `life-index entity --review --action keep_separate --id REVIEW_ITEM_ID --source-id SOURCE_ID --target-id TARGET_ID --json`.
+If that call was wrong, undo it:
+`life-index entity --review --action undo_keep_separate --id REVIEW_ITEM_ID --source-id SOURCE_ID --target-id TARGET_ID --json`.
 
-When the user states or corrects a relationship fact, restate the proposed graph
-change and ask for confirmation. After confirmation, preview and apply:
+A user-confirmed candidate is confirmed with:
+`life-index entity --review --action confirm_candidate --id REVIEW_ITEM_ID --source-id ENTITY_ID --json`
+(add `--target-id TARGET_ID --relation RELATION` when the candidate carries a
+relationship). Give an entity a known alias with:
+`life-index entity --add-alias ALIAS --id ENTITY_ID`.
+A mistaken merge is undone with:
+`life-index entity --unmerge --id MERGED_ID --target-id TARGET_ID`.
+
+When the user states or corrects a relationship fact
+（用户口述/纠正人物关系事实时），主动复述并提议写入图谱；建议自由，写入仍必须
+有人判。After confirmation, preview and apply:
 
 ```bash
 life-index entity maintain --add-relationship --id SOURCE_ID --target-id TARGET_ID --relation RELATION --preview --json
@@ -62,11 +94,19 @@ life-index entity maintain --add-relationship --id SOURCE_ID --target-id TARGET_
 ```
 
 Use
-`entity --review --action preview --review-action add_relationship ...` and
-`entity --review --action add_relationship ...` only for a relationship item
-that came from the review queue. Pass the queue `REVIEW_ITEM_ID` through `--id`
-and the payload entity through `--source-id`. Do not wait for the user to ask
-why the graph was not updated.
+`life-index entity --review --action preview --review-action add_relationship --id REVIEW_ITEM_ID --source-id SOURCE_ID --target-id TARGET_ID --relation RELATION --json`
+and
+`life-index entity --review --action add_relationship --id REVIEW_ITEM_ID --source-id SOURCE_ID --target-id TARGET_ID --relation RELATION --json`
+only for a relationship item that came from the review queue. Pass the queue
+`REVIEW_ITEM_ID` through `--id` and the payload entity through `--source-id`.
+Do not wait for the user to ask why the graph was not updated.
+
+### Queue-external observations (队列外观察义务)
+
+While writing journals or reading evidence, a new name or relationship clue is
+worth one light sentence to the user, or a silent
+`life-index entity --propose '<json>'` into the candidate pool. Candidates
+never affect confirmed retrieval; they wait for the next interview round.
 
 ## Normalize
 
@@ -86,14 +126,27 @@ Deletion is a maintenance operation, not a direct primitive:
 3. Apply with backup:
    `life-index entity maintain --delete --id ENTITY_ID --apply --backup --json`.
 
-## Build Or Batch Import
+## Cold Start (冷启动录入)
 
 For existing journals, use
-`life-index entity build --from-journals --preview --json` and then review the
-candidate evidence with the user.
+`life-index entity build --from-journals --preview --json`, read the candidate
+evidence, then interview the user before any confirmed write. When the user
+dictates family members or relationships, ask for identities and direction
+first, and ask 哪个实体是你本人 (which entity represents the user). After the
+user confirms each item, create `source=user,status=confirmed` entities with
+`life-index entity --add '<json>'`, write the user-confirmed relationship
+edges with the `--preview` / `--apply` form of `life-index entity maintain --add-relationship`,
+then set the self anchor with `life-index entity --set-self --id ENTITY_ID --json`
+and run `life-index entity --check`. `evidence=[]` is a healthy state for
+user-confirmed facts. If the user later revokes that anchor, run
+`life-index entity --unset-self --json`.
 
-For user-provided tables or structured notes, convert the material to a JSON or
-YAML batch file, ask the user to confirm the parsed structure, then run:
+## Build Or Batch Import (批量录入)
+
+Do not demand a fixed template: the user may hand you an Excel/CSV/Markdown
+table, a paragraph, or photo transcriptions. Restate the parsed structure and
+obtain batch authorization, convert the material to a JSON or YAML batch file,
+then run:
 
 1. `life-index entity build --from-batch FILE --preview --json`
 2. `life-index entity build --from-batch FILE --apply --json`
@@ -101,13 +154,21 @@ YAML batch file, ask the user to confirm the parsed structure, then run:
 
 Name conflicts go to review. Do not auto-merge them.
 
-During first family/person cold start, ask which entity represents the user.
-After user confirmation, run `life-index entity --set-self --id ENTITY_ID --json`.
-If the user later revokes that anchor, run `life-index entity --unset-self --json`.
+## Table / Direct-Edit Channel (表格/直编通道)
+
+For users who prefer tables:
+`life-index entity --review --export csv --output review.csv` (or
+`--export xlsx`), let the user fill the decision column, then
+`life-index entity --review --import review.csv`. Advanced users may edit
+`entity_graph.yaml` directly, but must run `life-index entity --check`
+afterwards, and can sanity-check retrieval with
+`life-index smart-search --query "..."`.
 
 ## Red Lines
 
 - Tools do not contain LLM reasoning or interactive TUI behavior.
-- Candidate items are suggestions; confirmed items are user judgments.
-- No zero-human-judgment automatic merge.
+- Candidate items are suggestions; confirmed items are user judgments; graph
+  writes go only through CLI primitives（写入必须有人判）.
+- No zero-human-judgment automatic merge; high-confidence candidates still
+  queue or wait for batch authorization.
 - Use CLI primitives for writes; do not edit graph data silently.

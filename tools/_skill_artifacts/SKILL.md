@@ -42,11 +42,13 @@ triggers:
 | **记录（默认）**：用户想留下任何东西 | "记一下"、"记录一下"、"记日志"、"记下来"、"把这句话记下来"、"存下这条消息"、"log this"、"record this"、"save this"、"fragment"，或用户在记录语境下直接说、口述一段话 | `fragment add`——原话一字不改、无标题、无摘要、无确认（工作流1；边界与细节见 [Fragment playbook](references/FRAGMENT_PLAYBOOK.md)） |
 | 要一直记住的事 | 长期吩咐（"以后…都…"、"记住…"）、先挂着的事（"先挂着"、"回头要办"）、挂着的事办完了、"我还有什么事挂着？" | 先 `fragment add` 存下原话，再读 [Steward playbook](references/STEWARD_PLAYBOOK.md) 用 `steward write` 更新 `alfred.md`（吩咐进 `rules`，未完的事进 `open`，办完的从 `open` 撤下）；被问到未完事项时读 `steward show`，再搜一遍碎片，不要只因文档为空就答"没有" |
 | 写标题日志（仅显式要求） | "写一篇日志"、"写日记"、"write journal"、"write a journal entry"、"titled journal entry" | `write_journal`（兼容路径：标题、摘要、topic/mood/tags 加地点/天气确认，见工作流1B） |
+| 一天的整理稿 | "整理一下今天"、"今天的整理稿"、"digest" | `digest`（循环、引用标记、回复、红线见 [Digest playbook](references/DIGEST_PLAYBOOK.md)） |
 | 搜索日志 | "查找日志"、"搜索记录"、"找一下关于...的日记"、"search journal"、"find log" | `search_journals` |
-| 智能搜索 | "帮我回忆..."、"我和女儿之间有哪些珍贵的回忆？"、"smart search" | `smart_search`（确定性 scaffold；合成与判断由宿主 agent 完成） |
+| 智能搜索 | "帮我回忆..."、"去年夏天我去过哪些地方？"、"smart search" | `smart_search`（确定性 scaffold；合成与判断由宿主 agent 完成） |
 | 历史同日 | "去年今天在做什么"、"历史上的今天"、"on-this-day"、"历史同日" | `on_this_day` |
 | 编辑日志 | "修改日志"、"补充日记"、"更新记录"、"edit journal"、"update log"、"查看修订历史"、"编辑记录" | `edit_journal` |
-| 实体图谱 | "列出实体"、"解析人物关系"、"entity graph"、"谁是谁的..." | `entity` |
+| 实体图谱 | "列出实体"、"解析人物关系"、"谁是谁的..."、"整理人物"、"entity graph" | `entity`——维护与访谈从工作流7的速查入口进（[Entity maintenance playbook](references/ENTITY_MAINTENANCE_PLAYBOOK.md)） |
+| 历史照片导入复核 | 批量导入历史照片、"photo import" | 按 [Historical photo import review playbook](references/PHOTO_IMPORT_REVIEW_PLAYBOOK.md) 走 plan → validate/stage → confirm → review → run；精确参数与错误码在 `docs/API.md` |
 | 生成摘要 | "生成摘要"、"月度总结"、"年度总结"、"generate summary" | `life-index abstract` / `tools.generate_index` |
 | 定时报告 | 日报/周报/月报/年报 | Life Index 无内置 scheduler；由宿主平台定时能力编排 CLI |
 
@@ -59,51 +61,8 @@ triggers:
 3. 两样都没有，或命令报告不认识某个子命令：停下，把情况如实告诉用户。**不要去找或使用机器上别的 life-index 安装**——旧版本的程序会用旧规则改写用户的数据
 4. `life-index --version` 返回的 `commit` 字段可用来确认当前调用的是哪一版程序
 
-```bash
-# 统一 CLI（推荐）
-life-index fragment add --data '{"text":"用户刚说的话（原样）","expressed_at":"2026-11-12T15:02:10+01:00"}'  # 默认记录：无标题、无摘要、无确认；expressed_at 是用户说这句话的真实时刻，拿不准就整个省略（命令会用当前时间），不要编
-life-index fragment note --data '{"path":"Journals/2026/11/life-index_2026-11-12_001.md","expect_id":"<碎片id>","text":"用户确认的更正","based_on":[{"path":"Journals/2026/11/life-index_2026-11-12_002.md","quote":"依据原文里逐字出现的一句"}],"by":"host-agent"}'  # 补记更正，不改原话
-life-index write --data '{"title":"...","content":"...","date":"2026-03-14","topic":["work"],"abstract":"...","mood":[],"people":[],"project":"","tags":[],"links":[]}'  # 仅显式要求标题日志时；payload 很长或 Windows 转义困难时可用 --data @entry.json；onboarding 不应创建首写验证日志
-life-index confirm --journal "Journals/2026/03/life-index_2026-03-14_001.md" --location "London, United Kingdom" --weather "Sunny 25°C"  # 仅 write 后的地点/天气确认
-life-index search --query "关键词" --topic work --level 3
-life-index search --query "学习"  # 关键词 + Entity Graph；--semantic* 是兼容 no-op
-life-index smart-search --query "去年我去过哪些地方？"  # 确定性检索 scaffold（默认不调用 LLM）
-life-index smart-search --query "..." --explain  # 展示确定性执行详情
-life-index smart-search --query "..." --include-evidence  # 含 evidence pack + 检索诊断
-life-index on-this-day --date 2026-05-19 --years-back 3       # 历史同日回顾
-life-index edit --journal "Journals/2026/03/life-index_2026-03-14_001.md" --set-location "London"
-life-index entity audit --json
-life-index entity build --from-journals --preview --json
-life-index entity maintain --normalize --preview --json
-life-index abstract --month 2026-03
-life-index weather --location "London,United Kingdom"
-life-index digest pending  # 一天的整理稿：pending 哪些天没写/已过期；prepare --date <日> 只读快照（write 时 snapshot 原样回传）
-life-index steward show  # 用户的常设文档 alfred.md：会话开头先读（只读、不创建）；steward write 整文件更新
-life-index index           # 增量更新
-life-index index --rebuild # 全量重建
-life-index sync-skill      # 刷新 host agent 的 SKILL.md + references/
-life-index health          # 安装健康检查
-```
+**命令清单与精确参数**：运行 `life-index --help` 看命令列表；运行 `life-index <command> --help` 看该命令的精确 flags、payload 字段、示例与错误码（`fragment`、`digest`、`steward` 的 `--help` 自带完整字段表和错误码）。
 
-**历史照片冷启动（import review queue，additive）**：先读
-[Historical photo import review playbook](references/PHOTO_IMPORT_REVIEW_PLAYBOOK.md)，再按需查看
-`docs/API.md` 的精确参数与错误码。核心流程是 plan → validate/stage → confirm/edit → review/preview
-→ run/status → rollback child batch。
-
-- CLI 是唯一写 authority；GUI/host agent 不直接写 `Journals/` / `attachments/`。source facts
-  不可变，用户只编辑 journal 字段与 proposal/attachment 选择；日期只信可信 EXIF 或用户确认，
-  绝不用 mtime/sentinel。
-- confirm/run/preview 必须用当前 `--source-root` 复验同一 root identity。`queue_revision` 是
-  parent-ledger 并发令牌，与 review-plan 的 `plan_revision` 分离；过期 edit 零写入、retryable。
-- parent 不可整体 rollback；只回滚 ledger-derived `batches[]` 中的 child。仅 child + 正确链接
-  manifest 的 durable facts 可驱动恢复；ownership / identity / hash / size 不匹配一律 fail closed。
-  内部 rollback origin marker 不进入 status/GUI、不形成第二 state/store，marker-only 更新不 bump。
-- `status/review` 不暴露 source/manifest/journal 路径；持久化 scan warning 只投影安全 allowlist。
-  `recovery_required` 或 plan/ledger mismatch 要如实报告，不要盲目重试 run。
-- 1.6.2+ 在 Windows 上内部吸收 rollback-manifest 原子替换的瞬时 share/access lock
-  （`winerror` 5/32，有界重试），历史照片首跑即成功；因此不要对**已返回**的
-  `IMPORT_WRITE_FAILURE` 盲目外层重试——仍按 envelope 的 `recovery_required` / `retryable`
-  行事，真实失败保持零半成品、源照片不变。
 **安装 / 首次验证 / 故障恢复指针**：
 - 首次安装、upgrade、repair、fresh install 判断 → 读 `AGENT_ONBOARDING.md`，运行 `bootstrap --json`，按 `execution_policy` / `needs_human` / `safe_next_steps` 执行
 - `ModuleNotFoundError`、venv 损坏、`health` 异常、Windows 首次写入转义问题 → 先回到 `bootstrap --json` 输出，不自行扩写 repair 决策树
@@ -174,26 +133,7 @@ Do not use `recall`, broad grep, or full-directory reads for new playbooks.
 
 ### Content Preservation (MUST)
 
-**同时适用于 `fragment add` 与 `write`：100% 保留用户原始输入。**
-- 不修改段落结构
-- 不改变标题层级
-- 不转换列表格式
-- 不添加序号标记
-- **⚠️ 不修改文件名（不在中英文间添加空格）**
-- `地点` / `位置` / `location` / `天气` / `weather` 等 marker 行也是普通正文，必须原样传递；`write` 路径另由 Agent 填写结构化地点/天气参数，`fragment add` 只传 `text`，不额外补参数
-
-```markdown
-# ❌ 错误
-用户输入："1、完成A 2、完成B"
-Agent 改成："1. 完成A\n2. 完成B"
-
-# ❌ 错误（文件名被修改）
-用户附件："C:\Users\test\Opus审计报告.txt"
-Agent 改成："C:\Users\test\Opus 审计报告.txt"  ← 添加了空格
-
-# ✅ 正确
-用户输入什么，content 和附件路径就原封不动传递什么
-```
+**同时适用于 `fragment add` 与 `write`：100% 保留用户原始输入。** 不修改段落结构、不改变标题层级、不转换列表格式、不添加序号标记；**⚠️ 不修改文件名（不在中英文间添加空格）**；`地点` / `位置` / `location` / `天气` / `weather` 等 marker 行也是普通正文，必须原样传递（`write` 路径另由 Agent 填写结构化地点/天气参数，`fragment add` 只传 `text`，不额外补参数）。用户输入什么，content 和附件路径就原封不动传递什么："1、完成A 2、完成B" 不许改成 "1. 完成A"。
 
 ### Guardrails
 
@@ -201,114 +141,13 @@ Agent 改成："C:\Users\test\Opus 审计报告.txt"  ← 添加了空格
 - **数据隔离**：数据在 `~/Documents/Life-Index/`，与代码分离
 - **测试隔离**：永不向真实用户数据目录写 smoke/test 日志；测试必须设置临时 `LIFE_INDEX_DATA_DIR` sandbox
 - **天气处理**：仅 `write` 有地点/天气步骤，详见 [WEATHER_FLOW.md](references/WEATHER_FLOW.md)；`fragment add` 永不查天气、永不施加地点默认值
+- **说人话**：不假设用户知道内部概念（如"by-topic索引"），用人话说明（如"已归类到工作相关"）；`fragment add` 成功后一句"已记下"即可，不追问"地点对不对"（只有 `write` 才有确认）
 
-```markdown
-❌ 不要：假设用户知道内部概念（如"by-topic索引"）
-✅ 必须：用人话说明（如"已归类到工作相关"）
+### 天气与地点确认（强制，仅 `write`；`fragment add` 没有确认步骤、也不查天气）
 
-❌ 不要：记录碎片后追问"地点对不对？"
-✅ 必须：`fragment add` 成功后一句"已记下"即可；只有 `write` 才走地点/天气确认
-```
-
-### 天气与地点确认（强制）
-
-**仅适用于 `write`；`fragment add` 没有确认步骤、也不查天气（见工作流1）。**
-
-**⚠️ 最常见错误点：看到 `success: true` 就直接结束对话**——`write_journal` 成功返回时会带 `needs_confirmation: true` 与 `confirmation_message`（如 `地点：London, United Kingdom；天气：晴天 25°C`），必须展示并等待用户回复。
-
-```
-❌ 错误：工具返回 success: true → Agent 直接结束："日志已保存"
-✅ 正确：needs_confirmation: true → Agent："日志已保存。地点：London, United Kingdom；天气：晴天 25°C。是否正确？"（单次确认，不一次问多个问题）
-```
-
-**⚠️ 用户纠正地点时的完整流程（Correction Flow，仅 `write`）**：用户说"地点不对，应该是 XXX"时，**必须修改已保存的日志，不能重新调用 write_journal 创建新日志**。
-
-```
-❌ 错误：用户纠正地点 → Agent 重新调用 write_journal → 创建了第二篇日志
-✅ 正确：用户纠正地点 → Agent 查询新地点天气（query_weather --location "XXX"）
-→ Agent 调用 life-index confirm --journal "<journal_path>" --location "XXX" --weather "新天气"
-  或调用 edit_journal --journal "<journal_path>" --set-location "XXX" --set-weather "新天气"
-→ 指定日志原地更新，不创建第二篇 canonical journal；正常修订快照与派生索引副作用仍会发生
-```
-
----
-
-## Required Metadata Fields
-
-**仅适用于 `write`；`fragment add` 不接受这些字段**（title/topic/mood/tags/abstract 会被拒绝并点名，碎片只存原话与事实，见工作流1）。
-
-写入标题日志时，必须包含所有元数据字段（即使为空值）：
-
-| 字段 | 类型 | 必填 | 说明 |
-|------|------|:----:|------|
-| title | string | ✅ | 日志标题 |
-| content | string | ✅ | 日志正文（100%原样保留） |
-| date | string | ✅ | ISO 8601 日期时间 |
-| abstract | string | ✅ | ≤100字摘要（Agent生成） |
-| topic | array | ✅ | 主题分类（见下方 Topic 表） |
-| mood | array | ✅ | 心情标签，Agent语义提取1~3个（如["开心","专注"]） |
-| tags | array | ✅ | 标签，Agent语义提取关键词（可多个） |
-| location | string | ❌ | Agent 结构化传入的地点为权威值；空白/缺失时才使用默认地点，写入后必须走地点/天气确认 |
-| weather | string | ❌ | Agent 结构化传入的天气为权威值；空白/缺失时才根据已解析地点自动查询 |
-| people | array | ❌ | 相关人物，Agent语义提取，没有则留空 |
-| project | string | ❌ | 关联项目，Agent语义提取，没有则留空 |
-| links | array | ❌ | 相关链接 |
-| attachments | array | ❌ | 附件（自动检测 content 中的本地文件路径；也可显式传递 `{"source_path":"...","description":"..."}` 对象） |
-| entities | array | ❌ | 已匹配的 entity graph ID 列表 |
-
-### 写入增强与 Tool Schema（已实现）
-
-- `write` 结果可包含 `entities`；编辑日志会自动写入 co-located `.revisions/`
-- 每个 CLI 工具目录下均有 `schema.json`，Agent Runtime 可读取它发现参数/返回值契约（意图："列出工具"、"工具参数"、"schema"）
-
-### Attachment Media（已实现）
-
-- Use `life-index attachment --info <path>` or `--export <path>` for the legacy
-  JSON/base64 contract.
-- Use `life-index attachment media <path> --variant thumbnail|preview|original`
-  for raw bytes/file-export media delivery. `thumbnail` and `preview` are
-  deterministic cached image derivatives; `original` streams source bytes and
-  supports byte ranges.
-- GUI/backend consumers must call this CLI contract and forward the returned
-  media headers/bytes. They must not read the Life Index data directory
-  directly.
-
-### Entity Graph（已实现）
-
-- 主入口：`life-index entity build ...` / `life-index entity profile --id ENTITY_ID --json` / `life-index entity audit --json` / `life-index entity maintain --normalize --preview --json` / `life-index entity maintain --add-relationship --id SOURCE_ID --target-id TARGET_ID --relation RELATION --preview --json` / `life-index entity maintain --delete --id ENTITY_ID --preview --json`
-- Deterministic relationship traversal: `life-index index-tree navigate --entity-neighbors "Entity Name" --json`.
-- 存储：`~/Documents/Life-Index/entity_graph.yaml`
-- 操作规范：见 `docs/ENTITY_GRAPH.md`
-- 作用：
-  - 搜索时做 alias / relationship query expansion；回答“关于某实体”优先读 `Entities/<entity_id>.md`；缺失时运行 `life-index abstract --entities --json`，再按 `mentions` 下钻
-  - 写入时标记 `new_entities_detected`
-- 当前最小支持类型：`actor` / `place` / `project` / `event` / `artifact` / `concept`；人物、组织、宿主 agent 用 `actor` + `attributes.kind`；实体 ID 不透明且长期稳定，前缀没有语义
-
-### Topic 分类（必填）
-
-> **SSOT**：`tools/lib/topics.py` `VALID_TOPICS`（含验证逻辑，无效值静默丢弃）。下表为 Agent 便捷参考，若与代码不一致以代码为准。
-
-| Topic | 含义 | 示例场景 |
-|-------|------|----------|
-| `work` | 工作/职业 | 项目进展、会议、职业发展 |
-| `learn` | 学习/成长 | 读书笔记、课程学习、技能提升 |
-| `health` | 健康/身体 | 运动、饮食、体检、医疗 |
-| `relation` | 关系/社交 | 家人、朋友、社交活动 |
-| `think` | 思考/反思 | 人生感悟、决策思考、复盘 |
-| `create` | 创作/产出 | 文章、代码、设计作品 |
-| `life` | 生活/日常 | 日常琐事、娱乐、购物 |
-
-### Agent 职责
-
-**仅适用于 `write`；`fragment add` 不要求、也不接受这些字段与步骤。**
-
-1. **必填字段**：title, content, date, abstract, topic, mood, tags — 必须有值
-2. **语义提取**：从用户内容中主动提取 mood（1~3个）、tags（关键词）、people、project
-3. **工具边界**：`write_journal enrich` 默认只做规则补全、规范化和地点/天气处理；不会替 Agent 从正文语义推断 mood/tags/people/project
-4. **地点/天气规则**：Agent 将自然语言翻译为结构化 `location` / `weather`；trim 后非空的参数为权威值，空白/缺失才触发对应默认值。正文 marker 行不作为元数据解析，但原文必须保留；无论地点来源为何，写入成功后都必须展示确认信息并等待用户确认或修正
-5. **空值处理**：people, project, links 未提取到时传空值（如 `"people": []`）
-6. **摘要生成**：从 content 提取关键信息，生成 ≤100 字的 abstract
-7. **必须确认**：工具返回后检查 `needs_confirmation`；对所有成功写入结果，这都应视为必须执行的 follow-up
+1. **最常见错误点：看到 `success: true` 就直接结束**——`write_journal` 成功返回会带 `needs_confirmation: true` 与 `confirmation_message`（如 `地点：London, United Kingdom；天气：晴天 25°C`），必须展示并等待用户回复（单次确认，不一次问多个问题）。
+2. **用户纠正地点时（Correction Flow）**：**必须修改已保存的日志，不能重新调用 write_journal 创建第二篇日志**——先 `query_weather --location "XXX"` 获取新天气（失败可由 Agent 手动联网查询），再 `life-index confirm --journal "<journal_path>" --location "XXX" --weather "新天气"`，或 `edit_journal --journal "<journal_path>" --set-location "XXX" --set-weather "新天气"`；指定日志原地更新，不创建第二篇 canonical journal。
+3. 详细流程与故障 fallback 见 [WEATHER_FLOW.md](references/WEATHER_FLOW.md)。
 
 ---
 
@@ -316,73 +155,37 @@ Agent 改成："C:\Users\test\Opus 审计报告.txt"  ← 添加了空格
 
 ### 意图澄清（强制）
 
-当用户请求可能被解读为多种操作时，**必须先澄清再调用工具**：
-
-| 歧义类型 | 示例 | 正确处理 |
-|:---|:---|:---|
-| 写入 vs 编辑 | "把今天晚饭记进去，或者如果有了就补进去" | 先询问：是新建一条还是修改已有日志？（新建默认录碎片） |
-| 编辑目标不明确 | "把那篇写深圳的日志改一下" | 先搜索确认目标，再执行编辑 |
-| 修改范围不清 | "更新一下昨天的日志" | 先确认要修改哪些字段 |
-
-分不清"录碎片"还是"写标题日志"**不属于**需要澄清的情形：默认录碎片，不要问用户（见工作流1）。
-
-❌ 错误：猜测用户意图，直接调用工具；✅ 正确：明确意图后再调用工具
+当用户请求可能被解读为多种操作时，**必须先澄清再调用工具**：写入 vs 编辑（"把今天晚饭记进去，或者如果有了就补进去" → 先问新建还是修改，新建默认录碎片）；编辑目标不明确（"把那篇写深圳的日志改一下" → 先搜索确认目标）；修改范围不清（"更新一下昨天的日志" → 先确认改哪些字段）。分不清"录碎片"还是"写标题日志"**不属于**需要澄清的情形：默认录碎片，不要问用户（见工作流1）。❌ 猜测用户意图直接调用工具；✅ 明确意图后再调用工具。
 
 ### 工作流1: 记录（默认：`fragment add`）
 
 用户想留下任何东西时的默认动作：原话一字不改，无标题、无摘要、无 topic/mood/tags、无地点默认值、无天气查询、无确认问题。
 
 ```bash
-life-index fragment add --data '{"text":"用户刚说的话，一字不改","expressed_at":"2026-11-12T15:02:10+01:00"}'
+life-index fragment add --data '{"text":"用户刚说的话，一字不改"}'
 ```
 
 1. **`text` 就是用户原话**：原样传入，不改写、不总结、不加标题；长度不构成理由，一长段口述仍是一条碎片。工具只统一换行符并去首尾空白；`title`/`topic`/`abstract` 等字段会被拒绝；payload 很长或 Windows 转义困难时改用 `--data-file <file>`。
-2. **只在确实知道时才传可选字段**：`expressed_at`（必须带时区 offset）、`source`（如 `{"channel":"whatsapp","message_id":"..."}`）、`location`、`place`、`weather`、`occurred`、`reply_to`、`attachments`（仅本地文件）。不知道就省略；**绝不编造地点**——工具不施加默认地点、不查天气、不联网。
-3. **`success: true` 即已落盘、立即可被 `search` 检索**：没有 `needs_confirmation`，不要追问"地点对不对"（那是 `write` 的流程）。回一句"已记下"即可结束。
+2. **`expressed_at` 是用户说这句话的真实时刻，拿不准就整个省略，不要编**（传时必须带时区 offset）。其余可选字段（`source`、`location`、`place`、`weather`、`occurred`、`reply_to`、`attachments` 仅本地文件）只在确实知道时才传；**绝不编造地点**——工具不施加默认地点、不查天气、不联网。
+3. **`success: true` 即已落盘、立即可被 `search` 检索**：没有 `needs_confirmation`，回一句"已记下"即可结束，不要追问"地点对不对"。
 4. **重试安全**：同一 `source.channel` + `source.message_id` 重发同一句话返回 `deduplicated: true`（零写入）；同键不同正文返回 `E0206` 键冲突——不要重试，按 `details.existing` 处理。
-5. **用户后来更正**：原话不编辑，用 `fragment note` 把更正记在原话旁边（见下）；润色、补写、解释不是更正。
+5. **用户后来更正**：先把更正原话照上面步骤记成一条碎片，再 `fragment note` 把更正记在原话旁边（`based_on` 指向那条更正碎片，`quote` 逐字取自其原文；先 `journal get` 抄原文，不凭记忆写）；原话永不编辑，润色、补写、解释不是更正。
 6. **分不清是碎片还是标题日志时：录碎片**，不要问用户。
 
-**更正（`fragment note`）**：用户说"那句说错了，正确的是 X"时：
-
-```bash
-life-index fragment note --data '{"path":"<目标 rel_path>","expect_id":"<目标 id>","text":"用户确认的更正","based_on":[{"path":"<依据 rel_path>","quote":"<依据原文中逐字出现的一句>"}],"by":"host-agent"}'
-```
-
-`expect_id` 用 `fragment add` 返回的 `id`（即 `journal get` 输出顶层的 `id`；为 `null` 时省略）；先把用户这句更正的原话照上面的步骤记成一条碎片，`based_on` 就指向它，`quote` 必须逐字出现在它的原文里（先 `journal get` 抄原文，不凭记忆写）。细节与边界见 [Fragment playbook](references/FRAGMENT_PLAYBOOK.md)。
+精确字段、读回与幂等细节：`life-index fragment add --help`、`life-index fragment note --help`、[Fragment playbook](references/FRAGMENT_PLAYBOOK.md)。
 
 ### 工作流1B: 写标题日志（`write`，仅显式要求）
 
-**仅当用户明确要求一篇带标题的日志（"写一篇日志"、"写日记"、"write a journal entry"）时使用；默认记录走工作流1。** 本文件中 `### 天气与地点确认（强制）`、`## Required Metadata Fields`、`### Agent 职责` 与下面的写入澄清/失败规则都只适用于 `write`（各节首行同样标注），`fragment add` 一律不适用。
+**仅当用户明确要求一篇带标题的日志（"写一篇日志"、"写日记"、"write a journal entry"）时使用；默认记录走工作流1；本节全部规则仅适用于 `write`。**
 
-1. **解析意图**：提取 title, content, date, topic
-2. **提取元数据**：识别 mood(1-3个)、tags、people、project
-3. **生成摘要**：abstract ≤100字
-4. **调用工具**：`write_journal` 包含所有字段；从自然语言提取的地点/天气必须作为结构化参数传入，空白/缺失时才允许 Core 使用对应默认值；正文 marker 行保持普通原文
-5. **检查确认**：`needs_confirmation` 为 true？（成功写入后必须 follow-up，⚠️ 最常见错误：直接跳过）
-6. **展示确认**：展示 `confirmation_message`
-7. **等待回复**：询问用户"是否正确？"
-
-**澄清规则（强制，仅 `write`，不适用于 `fragment add`）**：
-- 如果无法判断用户是在“新写一篇”还是“修改已有日志”，必须先澄清
-- 如果无法负责任地构造最小可写 payload，必须先澄清再调用 `write_journal`
-- 不得把缺失的用户意图留给工具在运行时“猜出来”
-
-**失败与后续规则（强制，仅 `write`，不适用于 `fragment add`）**：
-- pre-tool 阶段若意图或关键字段不清楚，先澄清，不得直接调用工具
-- tool failure 时，不得假装 journal 已保存
-- write succeeded 但用户拒绝自动补全值时，应进入 correction flow，不得把已成功写入重新表述为“写入失败”
-- 必须区分：未保存 / 已保存但待确认 / 已保存但存在降级 side effects
-- 检查 `side_effects`：`journal_commit.status == "complete"` 时 journal 已持久化；即使后续步骤失败，也绝不能再次调用 write 创建同一篇日志
-- 正常写入不再是降级：`fts_row: complete` 表示该日志的 FTS 行已写穿，即刻可被全文检索，`mark_pending: skipped` 表示本次操作没有入队任何内容（队列里可能仍有更早的条目）——此时只需按 `needs_confirmation` 走确认流程；`success_degraded` 时逐项读取失败记录的 `recovery_strategy` 并只修复对应派生物；`mark_pending: queued` 表示 FTS 行写穿失败（例如索引正在重建、锁被占用）、修复路径已可靠落盘，后续 search preflight 会按 generation 快照消费它（也可主动运行 `life-index index` 立即修复）。`edit` 结果用 additive 的 `fts_row {status, reason, recovery}` 说明派生步骤：`skipped` 表示该 path 不是 journals 树的 live fragment（如 `digest_*.md`、派生索引、`.revisions/` 内文件），只有 `failed` 时才看 `pending_marked`/入队；`fts_row_updated: false` 不必然等于失败；frontmatter 读不出 mapping root（如 list/scalar root、无法恢复的 YAML、递归结构或非 UTF-8 字节）的 Fragment 仍会按原始文本入索引，此时 `status: complete` 且 `reason: unparsable_frontmatter_indexed_as_text`；只是某个字段畸形时其他元数据保留（规则见 `docs/ARCHITECTURE.md` 的 *Metadata cache freshness*）。搜索 preflight 在队列为空时先做只读签名检查（逐 fragment 比较 `(mtime, size)` 与 FTS 行/签名表），只修复有差异的文件；队列非空时直接进入修复，修复后重新运行同一比较。工具外修改/删除、缺失 FTS 行因此不再需要 `index --rebuild`。已知边界：工具外修改若 mtime 与 size 均不变且不在 pending 队列中，仍需 `life-index index --rebuild`
-- `attachments_processed` 可含失败诊断，但 journal frontmatter 只引用已成功发布的附件；`auto_index`（如启用）也必须作为 post-commit side-effect record 消费
-- `journal_commit` 未完成且 pre-commit 记录为 `failed/compensated` 时，确认无 durable `journal_path`，解决错误后才可重试写入
-
-**安装后可选个性化与写入状态指针（`write` 相关）**：
-- 安装完成后的专用触发词 / 默认地址偏好配置 → 仅在用户明确要求时处理；安装本身只按 `bootstrap --json` 输出执行
-- 场景：想调整 trigger、设置默认地址、区分“已保存”与“已验证生效” → 先读相关 API / config 契约，别把它并入 onboarding 成败
-- 场景：需要解释 `write_journal` 的 `needs_confirmation` / `index_status` / `side_effects_status` / 附件处理结果 → 先读 `docs/API.md` 的 `write_journal` 返回语义
-- `SKILL.md` 保留 workflow 与职责边界；安装细节和返回字段契约不在此重复展开
+1. **解析意图**：title, content, date, topic；**提取元数据**：mood(1-3个)、tags、people、project（提取不到传空值如 `"people": []`）；**生成摘要**：abstract ≤100字
+2. **调用工具**：`write_journal` 包含所有必填字段（title/content/date/abstract/topic/mood/tags 必须有值）；完整字段表与类型见 `docs/API.md` 或 `life-index write --help`；topic 合法值 SSOT 是 `tools/lib/topics.py`；payload 很长时可用 `--data @entry.json`
+3. **地点/天气**：从自然语言提取的值作为结构化参数传入；trim 后非空的参数为权威值，空白/缺失才允许 Core 使用对应默认值；正文 marker 行保持普通原文
+4. **检查确认**（⚠️ 最常见错误：直接跳过）：`needs_confirmation` 为 true？→ 展示 `confirmation_message` → 等待用户"是否正确？"
+5. **澄清规则**：分不清"新写一篇"还是"修改已有日志"，或无法负责任地构造最小可写 payload → 先澄清，不得把缺失的用户意图留给工具运行时"猜"
+6. **失败与后续**：tool failure 不得假装已保存；`journal_commit.status == "complete"` 即已持久化，即使后续步骤失败也绝不能再次 write 创建同一篇日志；write 成功但用户拒绝自动补全值 → 走上面的 Correction Flow，不得把已成功写入重新表述为"写入失败"；必须区分：未保存 / 已保存但待确认 / 已保存但存在降级 side effects
+7. **返回语义指针**：`write_journal` 的 `needs_confirmation` / `index_status` / `side_effects_status` / `fts_row` / `mark_pending` / 附件处理计数的权威解释在 `docs/API.md`；派生索引的新鲜度与工具外修改边界在 `docs/ARCHITECTURE.md` 的 *Metadata cache freshness*
+8. **附件**：content 中的本地文件路径自动检测；媒体交付用 `life-index attachment --help`（`attachment media <path> --variant thumbnail|preview|original`；GUI/backend 必须走该 CLI 契约，不直接读数据目录）
 
 ### 工作流2: 检索日志
 
@@ -402,26 +205,11 @@ A3/A4 implementation: search/smart-search production packages contain no dormant
 Intelligence owner: Host Agent + Skill remain responsible for planning, multi-hop reasoning, orchestration, interpretation, and synthesis.
 <!-- PLATFORM-SSOT:SYNTHESIZE-TRANSITION:END -->
 
-<!-- PLATFORM-SSOT:EVAL-LANGUAGE-JUDGE:START -->
-**`eval --judge llm` compatibility boundary**
+`life-index eval --judge llm` 保持可识别但立即返回 `EVAL_LLM_JUDGE_HOST_AGENT_REQUIRED`（在 evaluation 或 provider/configuration import 之前；从不静默回退 keyword，从不宣称已运行语言辅助评测；语言辅助评测归宿主 agent + Skill）。
 
-`life-index eval` is deterministic C7 verification. `--judge llm` remains recognizable in this version but immediately returns non-success code `EVAL_LLM_JUDGE_HOST_AGENT_REQUIRED` before evaluation or provider/configuration import. It never silently falls back to keyword and never claims language-assisted evaluation ran.
+**结果条目的 `title` / `kind` / `display_label`**：检索类结果（`search` / `smart-search` / `timeline` / `on-this-day` / `journal list`）每个条目都带这三个字段。`title` 是文件所写的标题，无标题碎片为空字符串——**展示时改用 `display_label`**（标题、否则正文第一行的截断、否则文件名），**绝不把 `display_label` 写回文件当标题**。`kind` 由文件名决定（如 `"fragment"`）。结果文件带 note 区时另有 `matched_in`：值为 `"note"` 表示命中的词是批注，不是用户原话。
 
-Language-assisted evaluation belongs to Host Agent + Life Index Skill. The A5 candidate removes product eval provider/prompt/client ownership; #163 remains open pending review, and D1-A is not complete.
-<!-- PLATFORM-SSOT:EVAL-LANGUAGE-JUDGE:END -->
-
-**结果条目的 `title` / `kind` / `display_label`**：检索类结果
-（`search` / `smart-search` / `timeline` / `on-this-day` / `journal list`）的每个
-条目都带这三个字段。`title` 是文件所写的标题，无标题碎片为空字符串——**展示时
-改用 `display_label`**（唯一的展示标签：标题、否则正文第一行的截断、否则文件
-名）。**绝不把 `display_label` 写回文件当标题**；它只是呈现辅助。`kind`（如
-`"fragment"`）由文件名决定，告诉你这条结果是哪一类条目（碎片还是整理稿）。结果文件带 note 区时另有 `matched_in`：值为 `"note"` 表示命中的词是批注，不是用户原话。
-
-**执行约束**：使用 `smart-search` 时检查 `query_plan.sub_queries`、
-`query_plan.strategy` 与检索诊断，消费 `agent_instructions`、`answer_scaffold`、
-`filtered_results` 和 `evidence_pack`；只引用已返回或读取的来源。深度分析由宿主
-agent 迭代调用 deterministic tools。不要叠加 `--synthesize` 请求工具侧合成；
-其稳定 no-op/no-answer 契约见上方命名块。
+**执行约束**：使用 `smart-search` 时检查 `query_plan.sub_queries`、`query_plan.strategy` 与检索诊断，消费 `agent_instructions`、`answer_scaffold`、`filtered_results` 和 `evidence_pack`；只引用已返回或读取的来源；深度分析由宿主 agent 迭代调用 deterministic tools，不要叠加 `--synthesize` 请求工具侧合成。
 
 ### 工作流2.5: 聚合型自然语言查询
 
@@ -434,22 +222,11 @@ Aggregation And Heuristic Evidence。不得把 `search_journals.total_found` 直
 
 `life-index edit --append-content` receives a literal string and does not expand `@file` arguments.
 
-1. **定位日志**：根据日期或标题找到目标文件
-2. **确认修改**：展示当前内容，明确修改范围
-3. **执行编辑**：`edit_journal`
-4. **如修改地点**：必须同时更新 location 和 weather；先调用 `query_weather` 获取新天气，若失败可由 Agent 手动联网查询天气后再一起更新
-
-**澄清规则（强制）**：
-- 如果目标日志不明确，必须先定位并确认，不能猜测编辑目标
-- 如果不清楚用户要 append、replace 还是 metadata update，必须先澄清
-- 如果请求听起来更像“新增一段人生记录”而不是“修改已有日志”，先切回记录 vs 编辑澄清：新建默认录碎片（工作流1），只有显式要求标题日志才走 `write`
-
-**确认与失败规则（强制）**：
-- edit flow 默认不要求像 write flow 那样的 post-write confirmation loop，但对高风险 replace / destructive edit，Agent 可先做额外确认
-- 如果 coupled-field prerequisite（如新地点对应天气）尚未解决，不得直接把 edit 当作可安全执行
-- 如果 edit tool 执行失败，不得宣称修改已成功
-- 如果 `edit` 返回 `E0202` 且 `details.reason` 为 `unreadable` 或 `not_round_trippable`：告诉用户是哪个文件、为什么（该 frontmatter 无法在不丢失内容的前提下重写）；不要重试，也不要改用其它方式修复该文件，除非用户明确要求（规则见 `docs/ARCHITECTURE.md` 的 *Frontmatter 重写边界*）
-- 如果 journal mutation 已完成但 weather alignment 未完成，必须诚实区分“编辑状态”和“字段语义对齐状态”
+1. **定位日志**：根据日期或标题找到目标文件；目标不明确必须先定位并确认，不能猜
+2. **确认修改**：展示当前内容，明确修改范围；不清楚用户要 append、replace 还是 metadata update → 先澄清；听起来更像"新增一段人生记录" → 切回记录 vs 编辑澄清（新建默认录碎片，只有显式要求标题日志才走 `write`）
+3. **执行编辑**：`edit_journal`；edit tool 执行失败不得宣称修改已成功
+4. **如修改地点**：必须同时更新 location 和 weather——先 `query_weather` 获取新天气，失败可由 Agent 手动联网查询后再一起更新；coupled-field prerequisite（如新地点对应天气）尚未解决时，不得把 edit 当作可安全执行；journal mutation 完成但 weather alignment 未完成时，诚实区分"编辑状态"和"字段语义对齐状态"
+5. **`E0202` fail-closed**：`edit` 返回 `E0202` 且 `details.reason` 为 `unreadable` 或 `not_round_trippable` 时，告诉用户是哪个文件、为什么（该 frontmatter 无法在不丢失内容的前提下重写）；**不要重试，也不要改用其它方式修复该文件**，除非用户明确要求（规则见 `docs/ARCHITECTURE.md` 的 *Frontmatter 重写边界*）
 
 ### 工作流4: 生成摘要
 
@@ -473,52 +250,17 @@ Aggregation And Heuristic Evidence。不得把 `search_journals.total_found` 直
 2. **执行**：`life-index migrate --apply` 自动迁移 + 获取 `needs_agent` 列表
 3. **语义回填**：Agent 逐条处理 `needs_agent`（读取正文 → LLM 提取 abstract/mood → `life-index edit` 更新）
 
-### 工作流7: 实体图谱访谈
+### 工作流7: 实体图谱访谈（实体维护速查）
 
-**原则**：三权分立。CLI 只做确定性 JSON 原语；agent 可读证据、分桶、提出带理由建议；用户是确认态图谱的权威来源。建议自由，写入必须有人判（逐条确认或批量授权均可）。
-**实体维护速查**：任何“检查/维护/整理实体图谱”任务，第一步先运行 `life-index health --json`。若 `data.upgrade_freshness.suggested_refresh_step` 存在，只运行该只读 `life-index upgrade --plan --json` 指针并按返回的 `AGENT_ONBOARDING.md` 处理；然后看 `data.entity_maintenance.traffic_light`、`pending_count` 和 `next_step.command`。绿灯且无待决即可结束；黄/红灯再运行 `life-index entity audit --json`，按返回的 `next_step` 进入 `entity --review` 或 `entity maintain ... --preview`。详细步骤见 `references/ENTITY_MAINTENANCE_PLAYBOOK.md`；契约见 `docs/API.md` 与 `docs/ENTITY_GRAPH.md`。
-**实体档案回报**：回答“关于某人/项目/实体”时，先定位实体 ID，优先读取 `<data>/Entities/<entity_id>.md`；若档案不存在，运行 `life-index abstract --entities --id ENTITY_ID --json`（或全量 `life-index abstract --entities --json`）生成；顺 `mentions` 指针下钻，不足再 `search`，用 `entity_expansion` 归因块解释命中来源；档案不回写 `entity_graph.yaml`。
-**触发**：用户说“整理人物/谁是谁/检查实体”；写日志时出现新候选；`life-index entity audit --json` 或 `health` 的实体维护灯为 yellow/red；月度整理。
-**查 → 筛 → 荐 → 问 → 写**：先 `life-index entity audit --json` 看 `traffic_light`、`pending_count`、`structural_issue_count` 和 `next_step.command`；需要访谈时再 `life-index entity --review`，按 `evidence` 指针读原文，把候选按人物分桶为很确定 same / 很确定 different / 拿不准 / 低价值可缓；再给带理由建议，而不是复述队列；每轮 ≤5 组，问用户 Same / Different / Not-sure，也接受批量授权（如“你确定的那批照办”）。
-确认后才写：从 `entity --review` 的 `action_choices[]` 取 `action/source_id/target_id/relation/evidence` payload。合并前 `life-index entity --review --action preview --review-action merge_as_alias --id REVIEW_ITEM_ID --source-id SOURCE_ID --target-id TARGET_ID --json`，再 `life-index entity --review --action merge_as_alias --id REVIEW_ITEM_ID --source-id SOURCE_ID --target-id TARGET_ID --json`；明确不同人/物时先 preview `keep_separate`，再 `life-index entity --review --action keep_separate --id REVIEW_ITEM_ID --source-id SOURCE_ID --target-id TARGET_ID --json` 持久化人判，误标后用 `life-index entity --review --action undo_keep_separate --id REVIEW_ITEM_ID --source-id SOURCE_ID --target-id TARGET_ID --json` 撤销；用户直接确认的自由关系事实先 `life-index entity maintain --add-relationship --id SOURCE_ID --target-id TARGET_ID --relation RELATION --preview --json`，复述 preview 后再 `life-index entity maintain --add-relationship --id SOURCE_ID --target-id TARGET_ID --relation RELATION --apply --json`；review 队列中的关系候选才用 `life-index entity --review --action preview --review-action add_relationship --id REVIEW_ITEM_ID --source-id SOURCE_ID --target-id TARGET_ID --relation RELATION --json` 和 `life-index entity --review --action add_relationship --id REVIEW_ITEM_ID --source-id SOURCE_ID --target-id TARGET_ID --relation RELATION --json`；候选确认用 `life-index entity --review --action confirm_candidate --id REVIEW_ITEM_ID --source-id ENTITY_ID --json` 或带 `--target-id TARGET_ID --relation RELATION`；加别名用 `life-index entity --add-alias ALIAS --id ENTITY_ID`；撤销合并用 `life-index entity --unmerge --id MERGED_ID --target-id TARGET_ID`。
-
-**冷启动录入**：已有日志先 `life-index entity build --from-journals --preview --json` 看候选，读 evidence 后访谈确认；用户口述家人/关系时，先问清身份和方向，并询问“哪个实体是你本人”；逐条复述确认后用 `life-index entity --add '<json>'` 创建 `source=user,status=confirmed` 实体，用 `entity maintain --add-relationship ... --preview/--apply --json` 写用户确认的关系边，再运行 `life-index entity --set-self --id ENTITY_ID --json` 设置“我”的锚点；写完 `life-index entity --check`。`evidence=[]` 对用户确认事实是健康态。
-
-**批量录入**：不要要求固定模板。用户可给 Excel/CSV/Markdown 表、一段话或照片转写；agent 复述结构并拿到批量授权后生成 JSON/YAML 批文件，先 `life-index entity build --from-batch FILE --preview --json`，再 `--apply --json`，最后 `life-index entity --check`。重名冲突会进入 `entity --review`。
-
-**表格/直编通道**：偏好表格时，`life-index entity --review --export csv --output review.csv` 或 `--export xlsx`，用户填 decision 列后 `life-index entity --review --import review.csv`；高级用户可直接编辑 `entity_graph.yaml`，随后必须 `life-index entity --check`，必要时再 `life-index smart-search --query "..."` 验证。
-
-**队列外观察义务**：写日志或读 evidence 时，如果注意到新人名/新关系线索，轻提一句或用 `life-index entity --propose '<json>'` 静默放入候选池；候选不会影响 confirmed 检索，等下一轮访谈再裁决。用户口述/纠正人物关系事实时，agent 应主动复述并提议写入图谱；建议自由，写入仍必须有人判。
-
-**维护节律**：事件触发（新候选）轻提 1 句；周检 1 分钟跑 `life-index entity audit --json` 看灯号；类型旧时先 `life-index entity maintain --normalize --preview --json`，用户批准后 `--apply --backup`；删除实体先 `life-index entity maintain --delete --id ENTITY_ID --preview --json`，用户确认后 `--apply --backup`；月理 10 分钟过 ≤5 组访谈。
-
-**红线**：仅经 CLI 原语写图；工具内无 LLM、无 TUI、无零人判自动合并。高置信候选也只排队或等待用户批量授权。
+任何"检查/维护/整理实体图谱"任务，第一步先运行 `life-index health --json`。若 `data.upgrade_freshness.suggested_refresh_step` 存在，只运行该只读 `life-index upgrade --plan --json` 指针并按返回的 `AGENT_ONBOARDING.md` 处理；然后看 `data.entity_maintenance.traffic_light`、`pending_count` 和 `next_step.command`。绿灯且无待决即可结束；黄/红灯再运行 `life-index entity audit --json`，按返回的 `next_step` 进入访谈或 `--preview`。
+建议自由，**写入必须有人判**（逐条确认或批量授权均可）；完整访谈（筛 → 荐 → 问 → 写）、实体档案回报、冷启动、批量录入与维护节律都在 [Entity maintenance playbook](references/ENTITY_MAINTENANCE_PLAYBOOK.md)；契约见 `docs/API.md` 与 `docs/ENTITY_GRAPH.md`。
 
 ### 工作流8: 备份与灾难恢复
 
-1. **创建可恢复备份**：使用 `life-index backup --dest DEST --full`；仅当
-   `success=true` 且 `recovery_manifest_path` 指向 timestamped backup 内的
-   `.life-index-recovery-manifest.json` 时，才把本次 full backup 视为 complete。
-   同时读取 `files_excluded`；若源文件存在但全部被排除（`files_backed_up == 0`、
-   `files_skipped == 0` 且 `files_excluded > 0`），结果 `success=false`，不算成功。
-   不得用 exclude pattern 移除 journals、attachments 或 `entity_graph.yaml`。
-2. **守住真相边界**：manifest 中 journals、attachments、`entity_graph.yaml` 是
-   `canonical_source`；`.index/` 是 `rebuildable_derived` 且不恢复为权威数据。
-3. **空目标恢复**：先证明目标 sandbox 不存在或完全为空，再设置该目录为
-   `LIFE_INDEX_DATA_DIR` 执行 `life-index backup --restore BACKUP_PATH`。非空目标必须
-   停止处理，不能要求 overlay 或手工绕过保护。读取 `restore_mode`、
-   `recovery_manifest_verified` 和 `warnings[]`；只有 `manifest_verified` +
-   `recovery_manifest_verified=true` 才是 manifest-verified recovery。
-4. **重建与验证**：恢复成功后运行 `life-index index --rebuild` 与
-   `life-index generate-index --rebuild`，用已知关键词执行 `life-index search`，最后
-   `life-index verify --json`。重建失败只修复派生索引；不得改写或重复恢复 canonical
-   source 来掩盖失败。
-5. **失败判断**：copy/hash/manifest 校验失败时，该备份或恢复不 complete；向用户
-   报告 `errors[]` 中的具体 artifact，保留现状并停止，不宣称灾备成功。中途
-   copy 失败后只有在目标已补偿回空状态时才能重试。`legacy_unverified`
-   的 warning 必须原样呈现，不得升格为 verified。
-   若 `errors[]` 报告 case-colliding artifact，说明目标文件系统无法安全表示
-   该备份的精确路径；停止并更换兼容的空目标，不得重命名或覆盖源文件。
+1. **备份**：`life-index backup --dest DEST --full`；仅当 `success=true` 且 `recovery_manifest_path` 指向 timestamped backup 内的 `.life-index-recovery-manifest.json` 才算 complete；`files_excluded` 把 journals、attachments 或 `entity_graph.yaml` 全部排除时不算成功，也不得用 exclude pattern 移除它们。
+2. **恢复**：只恢复到已证明不存在或完全为空的目录（设为 `LIFE_INDEX_DATA_DIR` 后运行 `life-index backup --restore BACKUP_PATH`）；非空目标必须停止处理，不 overlay、不手工绕过保护。
+3. **重建与验证**：恢复成功后 `life-index index --rebuild` + `life-index generate-index --rebuild`，用已知关键词 `life-index search` 验证，最后 `life-index verify --json`。
+4. **失败判断**：copy/hash/manifest 校验失败即不 complete，如实报告 `errors[]` 中的具体 artifact 并停止，不宣称灾备成功；`legacy_unverified` 的 warning 原样呈现，不升格为 verified。完整 manifest 边界与失败规则见 `life-index backup --help` 与 `docs/API.md`。
 
 ### 响应中的 events 和 _trace
 
@@ -535,32 +277,11 @@ Aggregation And Heuristic Evidence。不得把 `search_journals.total_found` 直
 | [AGENT_ONBOARDING.md](AGENT_ONBOARDING.md) | 一页 bootstrap 执行入口；按 `execution_policy` / `needs_human` / `safe_next_steps` 操作 |
 | [API.md](docs/API.md) | 工具 API 接口、参数详情、错误码与恢复策略 |
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) | 架构设计、核心原则、关键决策；**§1.5 定义人-Agent-CLI 三层信息流交互范式** |
-| [FRAGMENT_PLAYBOOK.md](references/FRAGMENT_PLAYBOOK.md) | 碎片记录与 `fragment note` 更正的边界、读回与幂等细节 |
-| [DIGEST_PLAYBOOK.md](references/DIGEST_PLAYBOOK.md) | 一天的整理稿（`digest`）：循环、引用标记、回复、红线 |
-| [STEWARD_PLAYBOOK.md](references/STEWARD_PLAYBOOK.md) | 用户的常设文档 alfred.md（`steward`）：会话开头、条目语法、收养手写行、红线 |
+| [ENTITY_GRAPH.md](docs/ENTITY_GRAPH.md) | 实体图谱契约与操作规范 |
+| [Fragment playbook](references/FRAGMENT_PLAYBOOK.md) | 碎片记录与 `fragment note` 更正的边界、读回与幂等细节 |
+| [Digest playbook](references/DIGEST_PLAYBOOK.md) | 一天的整理稿（`digest`）：循环、引用标记、回复、红线 |
+| [Steward playbook](references/STEWARD_PLAYBOOK.md) | 用户的常设文档 alfred.md（`steward`）：会话开头、条目语法、收养手写行、红线 |
+| [Entity maintenance playbook](references/ENTITY_MAINTENANCE_PLAYBOOK.md) | 实体图谱访谈、实体档案、冷启动、批量录入与维护节律 |
+| [Historical photo import review playbook](references/PHOTO_IMPORT_REVIEW_PLAYBOOK.md) | 历史照片导入复核：plan → validate/stage → confirm → review → run → rollback |
+| [Grounded query playbook](references/GROUNDED_QUERY_PLAYBOOK.md) | 深度检索、聚合与杂志式回答的完整 playbook |
 | [WEATHER_FLOW.md](references/WEATHER_FLOW.md) | 天气处理详细流程与故障 Fallback（仅 `write` 流程） |
-
----
-
-## Examples
-
-**记录一句话（默认：`fragment add`）**：
-```
-用户：今天终于把搜索优化收尾了，顺手补了条回归测试。
-Agent：直接调用 fragment add，text="今天终于把搜索优化收尾了，顺手补了条回归测试。"；不加标题、不提摘要、不查地点天气
-→ success: true → 回一句"已记下"，不问任何问题
-```
-
-**写标题日志（仅显式要求）**：
-```
-用户：写一篇日志，记录今天完成的搜索功能优化
-Agent：调用 write_journal（title="搜索功能优化"、topic=["work"]、mood/tags 由 Agent 提取）
-→ needs_confirmation: true → 展示地点/天气并问"是否正确？"
-```
-
-**搜索历史**：
-```
-用户：查找去年关于重构的日志
-Agent：调用 search_journals --query "重构" --date-from 2025-01-01 --date-to 2025-12-31
-→ 找到 5 篇相关日志
-```

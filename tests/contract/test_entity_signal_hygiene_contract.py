@@ -196,12 +196,13 @@ def test_entity_help_uses_single_workflow_vocabulary() -> None:
 def test_skill_requires_health_first_for_entity_maintenance() -> None:
     """The host-agent playbook should start entity maintenance from health --json."""
     skill_text = Path("SKILL.md").read_text(encoding="utf-8")
+    playbook_text = Path("references/ENTITY_MAINTENANCE_PLAYBOOK.md").read_text(encoding="utf-8")
 
     assert "life-index health --json" in skill_text
     assert "suggested_refresh_step" in skill_text
     assert "实体维护速查" in skill_text
     assert "life-index entity audit --json" in skill_text
-    assert "life-index entity maintain --add-relationship" in skill_text
+    assert "life-index entity maintain --add-relationship" in playbook_text
 
 
 def test_skill_links_operational_and_entity_maintenance_playbooks() -> None:
