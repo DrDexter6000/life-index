@@ -75,6 +75,10 @@ from tools.lib.journal_files import (  # noqa: E402
     count_journal_files,
     iter_journal_files,
 )
+from tools.lib.program_identity import (  # noqa: E402
+    get_package_version,
+    get_program_commit,
+)
 from tools.lib.config import get_model_cache_dir  # noqa: E402,F401 — used via monkeypatch in tests
 from tools.lib.paths import (  # noqa: E402
     ValidationModeDataDirError,
@@ -152,23 +156,10 @@ def read_bootstrap_manifest() -> Dict[str, Any]:
     return _read_bootstrap_manifest(BOOTSTRAP_MANIFEST_PATH)
 
 
-def get_package_version() -> str:
-    try:
-        manifest_version = read_bootstrap_manifest().get("repo_version")
-        if isinstance(manifest_version, str) and manifest_version:
-            return manifest_version
-    except (OSError, ValueError, json.JSONDecodeError):
-        pass
-
-    try:
-        return package_version("life-index")
-    except PackageNotFoundError:
-        return "dev"
-
-
 def get_version_info() -> Dict[str, Any]:
     return {
         "package_version": get_package_version(),
+        "commit": get_program_commit(),
         "bootstrap_manifest": read_bootstrap_manifest(),
     }
 
@@ -1105,6 +1096,7 @@ def print_usage() -> None:
     print("  import    Import provider (plan, run, status, rollback)")
     print("  index-tree  Index Tree Evidence Navigation")
     print("  digest    Day digests: pending / prepare / write / show")
+    print("  steward   User-owned standing document alfred.md: show / write")
     print("  version   Show package and bootstrap manifest version info")
     print()
     print("Run 'life-index <command> --help' for command-specific options.")

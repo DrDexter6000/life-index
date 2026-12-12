@@ -12,8 +12,8 @@
 
 **示例**：
 ```
-用户：记录日志，地点是北京，天气晴天，今天完成了...
-→ location = "北京" → 规范化为 "Beijing, China"
+用户：记录日志，地点是 London, United Kingdom，天气晴天，今天完成了...
+→ location = "London, United Kingdom"（用户提供的结构化值，直接使用）
 → weather = "晴天" → 直接使用
 ```
 
@@ -46,7 +46,7 @@
    - **必须**询问："地点和天气是否正确？"
    - 等待用户回复
 3. **如果用户需要修改**：
-   - 调用 `python -m tools.edit_journal` 更新 location/weather
+   - 调用 `life-index edit` 更新 location/weather
 
 **禁止行为**：
 - 看到 `success: true` 就直接结束
@@ -122,33 +122,33 @@
 
 ## 用户修改场景处理
 
-**重要**：`tools.edit_journal` **不会自动查询天气**，Agent 需要手动调用 `tools.query_weather`。
+**重要**：`life-index edit` **不会自动查询天气**，Agent 需要手动调用 `life-index weather`。
 
 **职责边界**：
-- `tools.edit_journal` 只负责 journal mutation
-- `tools.query_weather` 只负责 weather capability
+- `life-index edit` 只负责 journal mutation
+- `life-index weather` 只负责 weather capability
 - “地点变了，天气也要一起对齐”属于 Agent / caller 的 orchestration 责任，不是任一单工具的隐式职责
 
 | 用户反馈 | Agent 操作 |
 |:---|:---|
-| 用户补充了地点和天气 | 调用 `python -m tools.edit_journal --set-location "..." --set-weather "..."` |
-| 用户只补充了地点 | 1. 调用 `python -m tools.query_weather --location "..."` 获取天气<br>2. 调用 `python -m tools.edit_journal --set-location "..." --set-weather "..."` |
-| 用户只补充了城市（如"北京"） | 1. 推断为"北京，中国"<br>2. 调用 `python -m tools.query_weather --location "Beijing, China"`<br>3. 调用 `python -m tools.edit_journal --set-location "..." --set-weather "..."` |
+| 用户补充了地点和天气 | 调用 `life-index edit --set-location "..." --set-weather "..."` |
+| 用户只补充了地点 | 1. 调用 `life-index weather --location "..."` 获取天气<br>2. 调用 `life-index edit --set-location "..." --set-weather "..."` |
+| 用户只补充了城市（如 "London"） | 1. 推断为 "London, United Kingdom"<br>2. 调用 `life-index weather --location "London, United Kingdom"`<br>3. 调用 `life-index edit --set-location "..." --set-weather "..."` |
 
 **错误示例**（不要这样做）：
 ```bash
 # 只传 location，期望工具自动查询天气
-python -m tools.edit_journal --set-location "Lagos"
+life-index edit --set-location "London"
 # ❌ 结果：weather 字段不会更新
 ```
 
 **正确示例**：
 ```bash
 # Step 1: 查询天气
-python -m tools.query_weather --location "Lagos, Nigeria"
+life-index weather --location "London, United Kingdom"
 
 # Step 2: 同时更新地点和天气
-python -m tools.edit_journal --journal "..." --set-location "Lagos, Nigeria" --set-weather "阵雨 33.3°C/28.5°C"
+life-index edit --journal "..." --set-location "London, United Kingdom" --set-weather "阵雨 15.3°C/9.5°C"
 ```
 
 ## 天气 API 故障处理
@@ -208,9 +208,9 @@ python -m tools.edit_journal --journal "..." --set-location "Lagos, Nigeria" --s
 
 Agent：
 1. 检测到天气查询失败
-2. 使用网络搜索："Beijing China weather March 10 2026"
+2. 使用网络搜索："London United Kingdom weather March 10 2026"
 3. 从搜索结果提取天气信息："Partly cloudy, 15°C"
-4. 调用 python -m tools.edit_journal --set-weather "Partly cloudy, 15°C"
+4. 调用 `life-index edit --set-weather "Partly cloudy, 15°C"`
 5. 告知用户：日志已保存。天气来源于网络搜索：Partly cloudy, 15°C。是否正确？
 ```
 

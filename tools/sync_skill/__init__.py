@@ -5,11 +5,19 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import tempfile
 from collections.abc import Sequence
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import yaml
+
+from tools.lib.program_identity import (
+    get_package_version,
+    get_program_commit,
+    resolve_console_launcher,
+)
 
 SYNC_SKILL_SCHEMA_VERSION = "m35.sync_skill.v0"
 HOST_SKILL_DIR_ENV = "LIFE_INDEX_HOST_SKILL_DIR"
@@ -17,6 +25,8 @@ HOST_HOME_ENVS = ("CODEX_HOME", "AGENTS_HOME", "HERMES_HOME", "CLAUDE_HOME")
 DEFAULT_HOST_HOME_DIRS = (".codex", ".agents", ".hermes", ".claude")
 CHANGELOG_POINTER = "CHANGELOG.md"
 CANONICAL_SKILL_SLOT = "life-index"
+LAUNCHER_FILENAME = "LAUNCHER.json"
+LAUNCHER_SCHEMA_VERSION = 1
 
 
 def _diagnostic(code: str, message: str) -> dict[str, str]:
@@ -629,6 +639,69 @@ def _merge_existing_skill_texts(source_text: str, existing_texts: list[str | Non
     return merged
 
 
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Write text atomically (same-directory temp + replace) as UTF-8 with LF endings."""
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f"{path.name}.tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            Path(tmp_name).unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _read_json_object(path: Path) -> dict[str, Any] | None:
+    try:
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _write_launcher_file(target_dir: Path, diagnostics: list[dict[str, str]]) -> str | None:
+    """Write LAUNCHER.json into the delivered skill directory; return the launcher value.
+
+    The launcher is the ``life-index`` console command beside the interpreter that
+    performs the delivery; no other location is guessed and PATH is never searched.
+    An existing file whose content differs only in ``written_at`` is not rewritten,
+    so repeated deliveries keep the original write time.
+    """
+    launcher_path = resolve_console_launcher()
+    if launcher_path is None:
+        diagnostics.append(
+            _diagnostic(
+                "LAUNCHER_NOT_FOUND",
+                (
+                    "No life-index console command was found next to the current "
+                    "interpreter; LAUNCHER.json records launcher=null and the host "
+                    "should fall back to life-index on PATH."
+                ),
+            )
+        )
+    launcher_value = str(launcher_path) if launcher_path is not None else None
+    payload: dict[str, Any] = {
+        "schema_version": LAUNCHER_SCHEMA_VERSION,
+        "launcher": launcher_value,
+        "version": get_package_version(),
+        "commit": get_program_commit(),
+        "written_at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
+    }
+    target_file = target_dir / LAUNCHER_FILENAME
+    existing = _read_json_object(target_file)
+    if existing is not None:
+        without_timestamp = {key: value for key, value in existing.items() if key != "written_at"}
+        candidate = {key: value for key, value in payload.items() if key != "written_at"}
+        if without_timestamp == candidate:
+            return launcher_value
+    rendered = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    _atomic_write_text(target_file, rendered)
+    return launcher_value
+
+
 def sync_skill_artifacts(
     source_root: Path,
     target_dir: Path | None,
@@ -636,7 +709,7 @@ def sync_skill_artifacts(
     install: bool = False,
     dry_run: bool = False,
 ) -> dict[str, Any]:
-    """Copy SKILL.md and references into a host skill directory."""
+    """Copy SKILL.md, references, and LAUNCHER.json into a host skill directory."""
     source_root = source_root.resolve()
     diagnostics: list[dict[str, str]] = []
 
@@ -795,7 +868,8 @@ def sync_skill_artifacts(
     target_dir.mkdir(parents=True, exist_ok=True)
     target_skill.write_text(merged_text, encoding="utf-8")
 
-    copied = ["SKILL.md", *_copy_references(source_root, target_dir)]
+    launcher_value = _write_launcher_file(target_dir, diagnostics)
+    copied = ["SKILL.md", *_copy_references(source_root, target_dir), LAUNCHER_FILENAME]
     if dedupe["status"] == "ready":
         shutil.rmtree(nested_dir)
         nested_resolved = str(nested_dir.resolve())
@@ -829,6 +903,7 @@ def sync_skill_artifacts(
             "delivered": True,
             "target_dir": str(target_dir),
             "copied": copied,
+            "launcher": launcher_value,
             "playbook_status": playbook_status,
             "changelog": CHANGELOG_POINTER,
             "dedupe": dedupe,

@@ -275,7 +275,7 @@ def test_skill_uses_progressive_disclosure_for_grounded_query_playbook() -> None
     playbook = _read("references/GROUNDED_QUERY_PLAYBOOK.md")
     playbook_link = "[Full grounded query playbook](references/GROUNDED_QUERY_PLAYBOOK.md)"
 
-    assert len(skill.splitlines()) <= 590
+    assert len(skill.splitlines()) <= 567
     assert "references/GROUNDED_QUERY_PLAYBOOK.md" in skill
     assert "Full grounded query playbook" in skill
     assert skill.count(playbook_link) == 2
@@ -283,6 +283,20 @@ def test_skill_uses_progressive_disclosure_for_grounded_query_playbook() -> None
     assert "life-index journal batch-get" in playbook
     assert "answer.insights[]" in playbook
     assert "ensure` -> `discover` -> `navigate" in playbook
+
+
+def test_skill_and_references_use_bare_life_index_commands() -> None:
+    """Skill-facing docs must not send the host into venv paths or dev-mode modules."""
+    forbidden = (".venv/", ".venv\\", "python -m tools")
+    skill = _read("SKILL.md")
+    for token in forbidden:
+        assert token not in skill, f"forbidden command spelling {token!r} in SKILL.md"
+
+    references_dir = REPO_ROOT / "references"
+    for path in sorted(references_dir.rglob("*.md")):
+        text = path.read_text(encoding="utf-8")
+        for token in forbidden:
+            assert token not in text, f"forbidden command spelling {token!r} in {path.name}"
 
 
 def test_grounded_query_playbook_keeps_magazine_output_conditional() -> None:

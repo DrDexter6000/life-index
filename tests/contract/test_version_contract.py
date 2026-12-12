@@ -13,13 +13,14 @@ import json
 import subprocess
 import sys
 
-REQUIRED_TOP_LEVEL_KEYS = {"package_version", "bootstrap_manifest"}
+REQUIRED_TOP_LEVEL_KEYS = {"package_version", "commit", "bootstrap_manifest"}
 REQUIRED_MANIFEST_KEYS = {
     "repo_version",
     "onboarding_schema_version",
     "requires_checkout_sync",
     "required_authority_docs",
 }
+GIT_COMMIT_HEX_DIGITS = set("0123456789abcdef")
 
 
 def _invoke(*extra_args: str) -> subprocess.CompletedProcess:
@@ -73,6 +74,13 @@ class TestVersionContract:
         assert isinstance(manifest["requires_checkout_sync"], bool)
         assert isinstance(manifest["required_authority_docs"], list)
         assert len(manifest["required_authority_docs"]) > 0
+
+    def test_commit_is_null_or_full_hex(self):
+        payload = _parse_payload(_invoke("--version"))
+        commit = payload["commit"]
+        assert commit is None or (
+            isinstance(commit, str) and len(commit) == 40 and set(commit) <= GIT_COMMIT_HEX_DIGITS
+        )
 
     def test_package_version_matches_manifest_repo_version(self):
         payload = _parse_payload(_invoke("--version"))

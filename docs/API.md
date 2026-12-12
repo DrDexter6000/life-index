@@ -8230,6 +8230,9 @@ life-index sync-skill [--json] [--host-skill-dir <path>] [--host-home <path>] [-
 
 - Synchronize the current `SKILL.md` and `references/` artifacts into an existing host agent skill directory.
 - Preserve custom trigger phrases already present in the target `SKILL.md`.
+- Write a `LAUNCHER.json` locator into the delivered skill directory so the host
+  agent can find and call the exact `life-index` console command that performed
+  the delivery (the full file contract is below).
 - Report a missing or ambiguous host skill directory as a loud, non-fatal `skipped` diagnostic with `data.delivered=false`.
 - Support explicit first delivery with `--install` when the caller provides a known host target.
 - List and remove Life Index-managed host agent skill artifacts without touching user data.
@@ -8294,6 +8297,37 @@ life-index sync-skill [--json] [--host-skill-dir <path>] [--host-home <path>] [-
 - `--source-root` defaults to the current installed checkout root, falling back
   to packaged wheel skill artifacts when no checkout root is present.
 
+#### `LAUNCHER.json` contract
+
+Every real delivery — `--install`, or a sync whose `data.delivered` is `true` —
+writes `LAUNCHER.json` into the delivered skill directory:
+
+```json
+{
+  "schema_version": 1,
+  "launcher": "/abs/path/to/.venv/bin/life-index",
+  "version": "1.6.2",
+  "commit": "<full-40-char-git-commit-or-null>",
+  "written_at": "2026-12-12T10:00:00+01:00"
+}
+```
+
+- `launcher` is the absolute path of the `life-index` console command beside the
+  interpreter that performed the delivery (`life-index.exe` on Windows). When
+  that file does not exist, `launcher` is `null` and the delivery diagnostics
+  contain `LAUNCHER_NOT_FOUND`; no other location is guessed and PATH is never
+  searched.
+- `version` is the package version. `commit` is the full git commit of the
+  program checkout (local `git rev-parse HEAD` only; `null` outside a checkout
+  or when unavailable). `written_at` is the local ISO 8601 write time.
+- The file is written atomically (same-directory temp + replace) as UTF-8 with
+  LF line endings and a trailing newline.
+- Re-delivery does not rewrite the file when its content differs only in
+  `written_at`, so repeated syncs keep the original write time.
+- `--dry-run` never writes it; `--uninstall` removes it together with the whole
+  managed skill directory. `SKILL.md` itself stays byte-identical to the
+  repository copy; no path is ever filled into it.
+
 ### JSON contract
 
 ```json
@@ -8308,8 +8342,10 @@ life-index sync-skill [--json] [--host-skill-dir <path>] [--host-home <path>] [-
     "copied": [
       "SKILL.md",
       "references/GROUNDED_QUERY_PLAYBOOK.md",
-      "references/WEATHER_FLOW.md"
+      "references/WEATHER_FLOW.md",
+      "LAUNCHER.json"
     ],
+    "launcher": "<absolute-console-path-or-null>",
     "playbook_status": "updated",
     "changelog": "CHANGELOG.md",
     "dedupe": {
@@ -8338,8 +8374,10 @@ When `--install` creates the target skill directory, `data.status` is
     "copied": [
       "SKILL.md",
       "references/GROUNDED_QUERY_PLAYBOOK.md",
-      "references/WEATHER_FLOW.md"
+      "references/WEATHER_FLOW.md",
+      "LAUNCHER.json"
     ],
+    "launcher": "<absolute-console-path-or-null>",
     "playbook_status": "installed",
     "changelog": "CHANGELOG.md",
     "dedupe": {
@@ -8352,6 +8390,10 @@ When `--install` creates the target skill directory, `data.status` is
   }
 }
 ```
+
+When no `life-index` console command exists beside the interpreter that performs
+the delivery, `data.launcher` is `null` and `data.diagnostics` contains
+`LAUNCHER_NOT_FOUND`.
 
 When `--install --dry-run` previews an install or nested cleanup, no files are
 created, copied, or removed:
@@ -8395,8 +8437,10 @@ an explicit target, `data.target_dir` is the canonical single-level slot and
     "copied": [
       "SKILL.md",
       "references/GROUNDED_QUERY_PLAYBOOK.md",
-      "references/WEATHER_FLOW.md"
+      "references/WEATHER_FLOW.md",
+      "LAUNCHER.json"
     ],
+    "launcher": "<absolute-console-path-or-null>",
     "playbook_status": "updated",
     "changelog": "CHANGELOG.md",
     "dedupe": {
@@ -8524,6 +8568,7 @@ life-index version
 ### 用途
 
 - 暴露当前已安装 package version
+- 暴露程序所在检出的 git commit（与技能目录 `LAUNCHER.json` 的 `commit` 同源，可互相印证）
 - 暴露当前 checkout 所携带的 `bootstrap-manifest.json`
 - 供 onboarding / upgrade / repair 流程做 freshness gate 使用
 
@@ -8532,6 +8577,7 @@ life-index version
 ```json
 {
   "package_version": "<package-version-from-pyproject>",
+  "commit": "<full-40-char-git-commit-or-null>",
   "bootstrap_manifest": {
     "repo_version": "<repo-version-from-bootstrap-manifest>",
     "onboarding_schema_version": "2.0",
@@ -8562,6 +8608,9 @@ life-index version
 ### 说明
 
 - `package_version` mirrors `pyproject.toml` `[project].version`
+- `commit` comes from a local `git rev-parse HEAD` in the program checkout
+  (bounded timeout, no network); wheel installs or other non-checkouts report
+  `null`
 - `bootstrap_manifest.repo_version` mirrors `bootstrap-manifest.json`
 - Formal releases require those two values to match
 - `life-index health` 会在 `data.upgrade_freshness` 暴露会话可见的本地

@@ -53,47 +53,37 @@ triggers:
 
 ## Quick CLI Reference
 
-**⚠️ 所有命令须在技能根目录（本文件所在目录）下执行。所有 Python/CLI 命令必须通过虚拟环境调用。**
+**怎么找到命令**（下文示例统一写作 `life-index <子命令>`）：
 
-**跨平台 venv 路径规则**：
-- **Linux/macOS/WSL**: `.venv/bin/life-index` 或 `.venv/bin/python`
-- **Windows**: `.venv\Scripts\life-index` 或 `.venv\Scripts\python`（首次排障/验证时优先显式使用此路径）
+1. 先读本文件所在目录的 `LAUNCHER.json`，用其中 `launcher` 字段的绝对路径代替下文所有命令里的 `life-index`
+2. 没有这个文件，或 `launcher` 为 `null`：用 PATH 上的 `life-index`
+3. 两样都没有，或命令报告不认识某个子命令：停下，把情况如实告诉用户。**不要去找或使用机器上别的 life-index 安装**——旧版本的程序会用旧规则改写用户的数据
+4. `life-index --version` 返回的 `commit` 字段可用来确认当前调用的是哪一版程序
 
 ```bash
 # 统一 CLI（推荐）
-.venv/bin/life-index fragment add --data '{"text":"用户刚说的话（原样）","expressed_at":"2026-11-12T15:02:10+01:00"}'  # 默认记录：无标题、无摘要、无确认
-.venv/bin/life-index fragment note --data '{"path":"Journals/2026/11/life-index_2026-11-12_001.md","expect_id":"<碎片id>","text":"用户确认的更正","based_on":[{"path":"Journals/2026/11/life-index_2026-11-12_002.md","quote":"依据原文里逐字出现的一句"}],"by":"host-agent"}'  # 补记更正，不改原话
-.venv/bin/life-index write --data '{"title":"...","content":"...","date":"2026-03-14","topic":["work"],"abstract":"...","mood":[],"people":[],"project":"","tags":[],"links":[]}'  # 仅显式要求标题日志时
-.venv/bin/life-index confirm --journal "Journals/2026/03/life-index_2026-03-14_001.md" --location "Beijing, China" --weather "Sunny 25°C"  # 仅 write 后的地点/天气确认
-.venv/bin/life-index search --query "关键词" --topic work --level 3
-.venv/bin/life-index search --query "学习"  # 关键词 + Entity Graph；--semantic* 是兼容 no-op
-.venv/bin/life-index smart-search --query "我和女儿之间有哪些珍贵的回忆？"  # 确定性检索 scaffold（默认不调用 LLM）
-.venv/bin/life-index smart-search --query "..." --explain  # 展示确定性执行详情
-.venv/bin/life-index smart-search --query "..." --include-evidence  # 含 evidence pack + 检索诊断
-.venv/bin/life-index on-this-day --date 2026-05-19 --years-back 3       # 历史同日回顾
-.venv/bin/life-index edit --journal "Journals/2026/03/life-index_2026-03-14_001.md" --set-location "Beijing"
-.venv/bin/life-index entity audit --json
-.venv/bin/life-index entity build --from-journals --preview --json
-.venv/bin/life-index entity maintain --normalize --preview --json
-.venv/bin/life-index abstract --month 2026-03
-.venv/bin/life-index weather --location "Lagos,Nigeria"
-.venv/bin/life-index digest pending  # 一天的整理稿：pending 哪些天没写/已过期；prepare --date <日> 只读快照（write 时 snapshot 原样回传）
-.venv/bin/life-index steward show  # 用户的常设文档 alfred.md：会话开头先读（只读、不创建）；steward write 整文件更新
-.venv/bin/life-index index           # 增量更新
-.venv/bin/life-index index --rebuild # 全量重建
-.venv/bin/life-index sync-skill      # 刷新 host agent 的 SKILL.md + references/
-.venv/bin/life-index health          # 安装健康检查
-
-# Windows 用户主动写入时可用文件参数；onboarding 不应创建首写验证日志
-.venv\Scripts\life-index write --data @journal-entry.json
-
-# 开发者模式
-.venv/bin/python -m tools.write_journal --data '{...}'
-.venv/bin/python -m tools.search_journals --query "关键词"
-.venv/bin/python -m tools.edit_journal --journal "..."
-.venv/bin/python -m tools.generate_index --month 2026-03
-.venv/bin/python -m tools.query_weather --location "Lagos,Nigeria"
-.venv/bin/python -m tools.build_index
+life-index fragment add --data '{"text":"用户刚说的话（原样）","expressed_at":"2026-11-12T15:02:10+01:00"}'  # 默认记录：无标题、无摘要、无确认
+life-index fragment note --data '{"path":"Journals/2026/11/life-index_2026-11-12_001.md","expect_id":"<碎片id>","text":"用户确认的更正","based_on":[{"path":"Journals/2026/11/life-index_2026-11-12_002.md","quote":"依据原文里逐字出现的一句"}],"by":"host-agent"}'  # 补记更正，不改原话
+life-index write --data '{"title":"...","content":"...","date":"2026-03-14","topic":["work"],"abstract":"...","mood":[],"people":[],"project":"","tags":[],"links":[]}'  # 仅显式要求标题日志时；payload 很长或 Windows 转义困难时可用 --data @entry.json；onboarding 不应创建首写验证日志
+life-index confirm --journal "Journals/2026/03/life-index_2026-03-14_001.md" --location "London, United Kingdom" --weather "Sunny 25°C"  # 仅 write 后的地点/天气确认
+life-index search --query "关键词" --topic work --level 3
+life-index search --query "学习"  # 关键词 + Entity Graph；--semantic* 是兼容 no-op
+life-index smart-search --query "去年我去过哪些地方？"  # 确定性检索 scaffold（默认不调用 LLM）
+life-index smart-search --query "..." --explain  # 展示确定性执行详情
+life-index smart-search --query "..." --include-evidence  # 含 evidence pack + 检索诊断
+life-index on-this-day --date 2026-05-19 --years-back 3       # 历史同日回顾
+life-index edit --journal "Journals/2026/03/life-index_2026-03-14_001.md" --set-location "London"
+life-index entity audit --json
+life-index entity build --from-journals --preview --json
+life-index entity maintain --normalize --preview --json
+life-index abstract --month 2026-03
+life-index weather --location "London,United Kingdom"
+life-index digest pending  # 一天的整理稿：pending 哪些天没写/已过期；prepare --date <日> 只读快照（write 时 snapshot 原样回传）
+life-index steward show  # 用户的常设文档 alfred.md：会话开头先读（只读、不创建）；steward write 整文件更新
+life-index index           # 增量更新
+life-index index --rebuild # 全量重建
+life-index sync-skill      # 刷新 host agent 的 SKILL.md + references/
+life-index health          # 安装健康检查
 ```
 
 **历史照片冷启动（import review queue，additive）**：先读
@@ -173,24 +163,11 @@ Do not use `recall`, broad grep, or full-directory reads for new playbooks.
 
 <!-- GROUNDED_QUERY_SKILL_END -->
 
-## Project Structure
+## 运行约定
 
-```
-life-index/                    # 技能根目录
-├── SKILL.md                  # [本文件]；references/ 放各 playbook
-├── tools/                    # 可执行工具：fragment（碎片）、write_journal（标题日志）、
-│                             #   search_journals、smart_search、edit_journal、entity、generate_index、
-│                             #   build_index、query_weather、backup、verify、timeline、on_this_day、
-│                             #   migrate、eval、dev、lib（共享库 SSOT）；每个工具有 schema.json
-├── docs/                     # API.md, ARCHITECTURE.md
-└── tests/                    # 单元/契约/集成测试
-```
-
-**关键约定**：
-- **虚拟环境**: 所有命令通过 `.venv/bin/`（Windows: `.venv\Scripts\`）前缀调用
-- **用户数据目录**: `~/Documents/Life-Index/`（日志、附件、索引，与代码物理隔离）
+- **用户数据目录**: `~/Documents/Life-Index/`（日志、附件、索引，与程序代码物理分离）
 - **跨平台路径**: 自动处理（Agent 传原始路径即可，工具自动转换 Windows↔WSL）
-- **健康检查**: 遇到异常时先运行 `.venv/bin/life-index health` 诊断
+- **健康检查**: 遇到异常时先运行 `life-index health` 诊断
 
 ---
 
@@ -238,11 +215,11 @@ Agent 改成："C:\Users\test\Opus 审计报告.txt"  ← 添加了空格
 
 **仅适用于 `write`；`fragment add` 没有确认步骤、也不查天气（见工作流1）。**
 
-**⚠️ 最常见错误点：看到 `success: true` 就直接结束对话**——`write_journal` 成功返回时会带 `needs_confirmation: true` 与 `confirmation_message`（如 `地点：Lagos, Nigeria；天气：晴天 33°C`），必须展示并等待用户回复。
+**⚠️ 最常见错误点：看到 `success: true` 就直接结束对话**——`write_journal` 成功返回时会带 `needs_confirmation: true` 与 `confirmation_message`（如 `地点：London, United Kingdom；天气：晴天 25°C`），必须展示并等待用户回复。
 
 ```
 ❌ 错误：工具返回 success: true → Agent 直接结束："日志已保存"
-✅ 正确：needs_confirmation: true → Agent："日志已保存。地点：Lagos, Nigeria；天气：晴天 33°C。是否正确？"（单次确认，不一次问多个问题）
+✅ 正确：needs_confirmation: true → Agent："日志已保存。地点：London, United Kingdom；天气：晴天 25°C。是否正确？"（单次确认，不一次问多个问题）
 ```
 
 **⚠️ 用户纠正地点时的完整流程（Correction Flow，仅 `write`）**：用户说"地点不对，应该是 XXX"时，**必须修改已保存的日志，不能重新调用 write_journal 创建新日志**。
@@ -357,7 +334,7 @@ Agent 改成："C:\Users\test\Opus 审计报告.txt"  ← 添加了空格
 用户想留下任何东西时的默认动作：原话一字不改，无标题、无摘要、无 topic/mood/tags、无地点默认值、无天气查询、无确认问题。
 
 ```bash
-.venv/bin/life-index fragment add --data '{"text":"用户刚说的话，一字不改","expressed_at":"2026-11-12T15:02:10+01:00"}'
+life-index fragment add --data '{"text":"用户刚说的话，一字不改","expressed_at":"2026-11-12T15:02:10+01:00"}'
 ```
 
 1. **`text` 就是用户原话**：原样传入，不改写、不总结、不加标题；长度不构成理由，一长段口述仍是一条碎片。工具只统一换行符并去首尾空白；`title`/`topic`/`abstract` 等字段会被拒绝；payload 很长或 Windows 转义困难时改用 `--data-file <file>`。
@@ -370,7 +347,7 @@ Agent 改成："C:\Users\test\Opus 审计报告.txt"  ← 添加了空格
 **更正（`fragment note`）**：用户说"那句说错了，正确的是 X"时：
 
 ```bash
-.venv/bin/life-index fragment note --data '{"path":"<目标 rel_path>","expect_id":"<目标 id>","text":"用户确认的更正","based_on":[{"path":"<依据 rel_path>","quote":"<依据原文中逐字出现的一句>"}],"by":"host-agent"}'
+life-index fragment note --data '{"path":"<目标 rel_path>","expect_id":"<目标 id>","text":"用户确认的更正","based_on":[{"path":"<依据 rel_path>","quote":"<依据原文中逐字出现的一句>"}],"by":"host-agent"}'
 ```
 
 `expect_id` 用 `fragment add` 返回的 `id`（即 `journal get` 输出顶层的 `id`；为 `null` 时省略）；先把用户这句更正的原话照上面的步骤记成一条碎片，`based_on` 就指向它，`quote` 必须逐字出现在它的原文里（先 `journal get` 抄原文，不凭记忆写）。细节与边界见 [Fragment playbook](references/FRAGMENT_PLAYBOOK.md)。
@@ -478,7 +455,7 @@ Aggregation And Heuristic Evidence。不得把 `search_journals.total_found` 直
 ### 工作流4: 生成摘要
 
 1. **确定类型**：月度摘要（`--month YYYY-MM`）或年度摘要（`--year YYYY`）
-2. **执行生成**：`life-index abstract`（或开发者模式 `python -m tools.generate_index`）
+2. **执行生成**：`life-index abstract`
 3. **返回结果**：告知文件路径和统计信息
 
 ### 工作流5: 索引维护
@@ -486,10 +463,10 @@ Aggregation And Heuristic Evidence。不得把 `search_journals.total_found` 直
 | 场景 | 操作 |
 |:---|:---|
 | 日常写入 | 无需手动维护（Write-Through 自动更新） |
-| 搜索结果异常/缺失 | `.venv/bin/life-index index --rebuild` 全量重建 |
-| 首次安装 | `.venv/bin/life-index index` 初始化索引 |
-| 升级后刷新 Agent playbook | `.venv/bin/life-index sync-skill` 同步 `SKILL.md` + `references/` |
-| 手动编辑过日志文件 | `.venv/bin/life-index index` 增量更新 |
+| 搜索结果异常/缺失 | `life-index index --rebuild` 全量重建 |
+| 首次安装 | `life-index index` 初始化索引 |
+| 升级后刷新 Agent playbook | `life-index sync-skill` 同步 `SKILL.md` + `references/` |
+| 手动编辑过日志文件 | `life-index index` 增量更新 |
 
 ### 工作流6: Schema 迁移
 

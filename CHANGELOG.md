@@ -8,6 +8,23 @@ Versioning follows [`docs/VERSIONING.md`](docs/VERSIONING.md). Earlier explorato
 
 ### What users get
 
+- **The host agent can find the command that was actually installed.** Every
+  real `sync-skill` delivery (`--install`, or a sync with `delivered=true`)
+  now writes a `LAUNCHER.json` locator next to the delivered `SKILL.md`:
+  the absolute path of the `life-index` console command that performed the
+  delivery, the package version, the git commit of the program checkout, and
+  the write time. Re-delivery does not rewrite the file when nothing but the
+  timestamp changed; `--dry-run` writes nothing, and uninstall removes it
+  with the directory. `life-index --version` / `version` / `-V` expose the
+  same `commit` (null outside a git checkout) so the host can confirm which
+  program it is calling. The host-agent manual follows: `SKILL.md` and the
+  playbooks now state every command as a bare `life-index <subcommand>` with
+  a short "how to find the command" rule built on `LAUNCHER.json`,
+  replacing the venv-relative and `python -m` spellings that could not run
+  from the delivered skill directory, and dropping the examples that pointed
+  at another machine's installation. The top-level `--help` command list now
+  includes `steward`, and `write --help` / `confirm --help` no longer repeat
+  the subcommand in their usage line.
 - **A standing personal file the assistant can actually keep.** The new
   `steward` route manages `alfred.md`, a user-owned document at the data
   directory root with five fixed sections (persona, about, watch, rules,

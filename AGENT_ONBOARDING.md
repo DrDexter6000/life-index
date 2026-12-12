@@ -104,7 +104,7 @@ Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
 & $LifeIndex sync-skill --uninstall --host-home $HostHome --json
 ```
 Surface `delivered=false`. Bare `sync-skill` does not create host directories.
-Use the exact commands above to inspect or reverse host delivery. Uninstall only removes agent skill artifacts and never deletes journals, data, checkouts, packages, or host-home parents.
+Use the exact commands above to inspect or reverse host delivery. A real delivery (`delivered=true`) also writes `LAUNCHER.json` into the skill directory; its `launcher` field is the absolute console-command path the host should use to call `life-index` (`null` means fall back to PATH). Uninstall only removes agent skill artifacts and never deletes journals, data, checkouts, packages, or host-home parents.
 
 ### 3C. Owner-authorized data maintenance
 

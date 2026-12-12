@@ -101,7 +101,11 @@ triggers:
     assert payload["success"] is True
     assert payload["data"]["status"] == "synced"
     assert payload["data"]["target_dir"] == str(target)
-    assert payload["data"]["copied"] == ["SKILL.md", "references/WEATHER_FLOW.md"]
+    assert payload["data"]["copied"] == [
+        "SKILL.md",
+        "references/WEATHER_FLOW.md",
+        "LAUNCHER.json",
+    ]
     synced_skill = (target / "SKILL.md").read_text(encoding="utf-8")
     assert "# Current Skill" in synced_skill
     assert '  - "/life-index custom"' in synced_skill
@@ -155,9 +159,190 @@ def test_sync_skill_install_creates_host_home_target(tmp_path: Path) -> None:
     assert payload["data"]["status"] == "installed"
     assert payload["data"]["delivered"] is True
     assert payload["data"]["target_dir"] == str(target.resolve())
-    assert payload["data"]["copied"] == ["SKILL.md", "references/WEATHER_FLOW.md"]
+    assert payload["data"]["copied"] == [
+        "SKILL.md",
+        "references/WEATHER_FLOW.md",
+        "LAUNCHER.json",
+    ]
     assert (target / "SKILL.md").exists()
     assert (target / "references" / "WEATHER_FLOW.md").exists()
+
+
+def _launcher_executable_name() -> str:
+    return "life-index.exe" if os.name == "nt" else "life-index"
+
+
+def _install_with_launcher(
+    tmp_path: Path,
+    monkeypatch,
+    launcher: Path | None,
+) -> tuple[Path, Path, dict]:
+    from tools.sync_skill import sync_skill_artifacts
+
+    source_root = tmp_path / "checkout"
+    target = tmp_path / "host" / "skills" / "life-index"
+    source_root.mkdir()
+    _write_source(source_root)
+    monkeypatch.setattr("tools.sync_skill.resolve_console_launcher", lambda: launcher)
+    monkeypatch.setattr("tools.sync_skill.get_program_commit", lambda: "a" * 40)
+    payload = sync_skill_artifacts(source_root=source_root, target_dir=target, install=True)
+    return source_root, target, payload
+
+
+def test_sync_skill_delivery_writes_launcher_json(tmp_path: Path, monkeypatch) -> None:
+    from tools.lib.program_identity import get_package_version
+
+    launcher = tmp_path / "venv" / _launcher_executable_name()
+    launcher.parent.mkdir(parents=True)
+    launcher.write_text("#!/bin/sh\n", encoding="utf-8")
+    _source_root, target, payload = _install_with_launcher(tmp_path, monkeypatch, launcher)
+
+    assert payload["success"] is True
+    assert payload["data"]["launcher"] == str(launcher)
+    assert payload["data"]["copied"][-1] == "LAUNCHER.json"
+    launcher_file = target / "LAUNCHER.json"
+    assert launcher_file.is_file()
+    data = json.loads(launcher_file.read_text(encoding="utf-8"))
+    assert data["schema_version"] == 1
+    assert data["launcher"] == str(launcher)
+    assert Path(data["launcher"]).is_file()
+    assert data["version"] == get_package_version()
+    assert data["commit"] == "a" * 40
+    assert isinstance(data["written_at"], str) and "T" in data["written_at"]
+    raw = launcher_file.read_bytes()
+    assert raw.endswith(b"\n")
+    assert b"\r" not in raw
+
+
+def test_sync_skill_delivery_records_null_launcher_with_diagnostic(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    _source_root, target, payload = _install_with_launcher(tmp_path, monkeypatch, None)
+
+    assert payload["success"] is True
+    assert payload["data"]["launcher"] is None
+    codes = [item["code"] for item in payload["data"]["diagnostics"]]
+    assert "LAUNCHER_NOT_FOUND" in codes
+    data = json.loads((target / "LAUNCHER.json").read_text(encoding="utf-8"))
+    assert data["launcher"] is None
+
+
+def test_sync_skill_dry_run_does_not_write_launcher_file(tmp_path: Path) -> None:
+    from tools.sync_skill import sync_skill_artifacts
+
+    source_root = tmp_path / "checkout"
+    target = tmp_path / "host" / "skills" / "life-index"
+    source_root.mkdir()
+    _write_source(source_root)
+
+    payload = sync_skill_artifacts(
+        source_root=source_root, target_dir=target, install=True, dry_run=True
+    )
+
+    assert payload["success"] is True
+    assert payload["data"]["delivered"] is False
+    assert "launcher" not in payload["data"]
+    assert not (target / "LAUNCHER.json").exists()
+
+
+def test_sync_skill_repeated_delivery_keeps_launcher_written_at(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    from tools.sync_skill import sync_skill_artifacts
+
+    launcher = tmp_path / "venv" / _launcher_executable_name()
+    launcher.parent.mkdir(parents=True)
+    launcher.write_text("#!/bin/sh\n", encoding="utf-8")
+    source_root, target, _payload = _install_with_launcher(tmp_path, monkeypatch, launcher)
+    launcher_file = target / "LAUNCHER.json"
+    frozen = json.loads(launcher_file.read_text(encoding="utf-8"))
+    frozen["written_at"] = "2000-01-01T00:00:00+00:00"
+    launcher_file.write_text(
+        json.dumps(frozen, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+
+    second = sync_skill_artifacts(source_root=source_root, target_dir=target, install=True)
+
+    assert second["success"] is True
+    assert "LAUNCHER.json" in second["data"]["copied"]
+    unchanged = json.loads(launcher_file.read_text(encoding="utf-8"))
+    assert unchanged["written_at"] == "2000-01-01T00:00:00+00:00"
+
+    other_launcher = tmp_path / "venv2" / _launcher_executable_name()
+    other_launcher.parent.mkdir(parents=True)
+    other_launcher.write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setattr("tools.sync_skill.resolve_console_launcher", lambda: other_launcher)
+
+    third = sync_skill_artifacts(source_root=source_root, target_dir=target, install=True)
+
+    assert third["data"]["launcher"] == str(other_launcher)
+    rewritten = json.loads(launcher_file.read_text(encoding="utf-8"))
+    assert rewritten["launcher"] == str(other_launcher)
+    assert rewritten["written_at"] != "2000-01-01T00:00:00+00:00"
+
+
+def test_resolve_console_launcher_finds_command_beside_interpreter(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    import sys as sys_module
+
+    from tools.lib.program_identity import resolve_console_launcher
+
+    fake_python = tmp_path / "venv" / ("python.exe" if os.name == "nt" else "python")
+    fake_python.parent.mkdir(parents=True)
+    fake_python.write_text("# interpreter placeholder\n", encoding="utf-8")
+    launcher = fake_python.parent / _launcher_executable_name()
+    launcher.write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setattr(sys_module, "executable", str(fake_python))
+
+    assert resolve_console_launcher() == launcher
+
+    empty_dir = tmp_path / "empty" / ("python.exe" if os.name == "nt" else "python")
+    empty_dir.parent.mkdir(parents=True)
+    empty_dir.write_text("# interpreter placeholder\n", encoding="utf-8")
+    monkeypatch.setattr(sys_module, "executable", str(empty_dir))
+
+    assert resolve_console_launcher() is None
+
+
+def test_resolve_console_launcher_does_not_follow_interpreter_symlink(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    """A venv interpreter is a symlink on POSIX; the launcher must come from the venv."""
+    import sys as sys_module
+
+    import pytest
+
+    from tools.lib.program_identity import resolve_console_launcher
+
+    real_dir = tmp_path / "real"
+    venv_bin = tmp_path / "venv" / "bin"
+    real_dir.mkdir()
+    venv_bin.mkdir(parents=True)
+    python_name = "python.exe" if os.name == "nt" else "python"
+    real_python = real_dir / python_name
+    real_python.write_text("# interpreter placeholder\n", encoding="utf-8")
+    venv_python = venv_bin / python_name
+    try:
+        os.symlink(real_python, venv_python)
+    except OSError:
+        pytest.skip("symlink creation is not permitted on this platform/user")
+
+    launcher_name = _launcher_executable_name()
+    venv_launcher = venv_bin / launcher_name
+    venv_launcher.write_text("#!/bin/sh\n", encoding="utf-8")
+    other_install_launcher = real_dir / launcher_name
+    other_install_launcher.write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setattr(sys_module, "executable", str(venv_python))
+
+    resolved = resolve_console_launcher()
+
+    assert resolved == venv_launcher
+    assert resolved != other_install_launcher
 
 
 def test_sync_skill_uninstall_removes_only_managed_skill_dirs_and_preserves_data(
@@ -1056,6 +1241,7 @@ def test_sync_skill_cli_uninstall_host_home_roundtrip(tmp_path: Path) -> None:
     )
     assert install.returncode == 0, install.stderr
     assert (target / "SKILL.md").exists()
+    assert (target / "LAUNCHER.json").is_file()
 
     uninstall = subprocess.run(
         [
@@ -1080,6 +1266,7 @@ def test_sync_skill_cli_uninstall_host_home_roundtrip(tmp_path: Path) -> None:
     assert payload["data"]["status"] == "uninstalled"
     assert payload["data"]["removed"] == [str(target.resolve())]
     assert not target.exists()
+    assert not (target / "LAUNCHER.json").exists()
 
 
 def test_sync_skill_cli_list_is_read_only_across_default_host_homes(

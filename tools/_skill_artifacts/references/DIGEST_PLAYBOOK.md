@@ -36,7 +36,7 @@
 4. **提交**：
 
    ```bash
-   .venv/bin/life-index digest write --data @digest.json
+   life-index digest write --data @digest.json
    ```
 
    `digest.json` 的形状：
@@ -94,7 +94,7 @@ marker_outside_quote`）；普通正文里的标记（例如指路用的引用�
 digest 的 id 和用户读到的那一版：
 
 ```bash
-.venv/bin/life-index fragment add --data '{"text":"那天其实没下雨。","expressed_at":"2026-03-08T08:40:00+08:00","reply_to":[{"id":"<digest id>","version":1}]}'
+life-index fragment add --data '{"text":"那天其实没下雨。","expressed_at":"2026-03-08T08:40:00+08:00","reply_to":[{"id":"<digest id>","version":1}]}'
 ```
 
 - `id` 是 digest 的 id（`digest prepare` 的 `existing.id`，或 `digest write` 返回的

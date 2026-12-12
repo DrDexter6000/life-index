@@ -312,7 +312,9 @@ Examples:
     subparsers = parser.add_subparsers(dest="command", help="Command to execute")
 
     # Write command (default)
-    write_parser = subparsers.add_parser("write", help="Write a journal entry")
+    write_parser = subparsers.add_parser(
+        "write", prog="life-index write", help="Write a journal entry"
+    )
     write_parser.add_argument(
         "--data", required=True, help="JSON数据，或 @文件路径 (如 @input.json)"
     )
@@ -343,6 +345,7 @@ Examples:
     # Confirm command
     confirm_parser = subparsers.add_parser(
         "confirm",
+        prog="life-index confirm",
         help="Apply post-write confirmation updates",
         description=(
             "Apply confirmed location/weather corrections and approved related "

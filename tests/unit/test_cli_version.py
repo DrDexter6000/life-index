@@ -3,17 +3,36 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import tomllib
 from pathlib import Path
 
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+GIT_COMMIT_HEX_DIGITS = set("0123456789abcdef")
 
 
 def read_pyproject_version() -> str:
     with (REPO_ROOT / "pyproject.toml").open("rb") as f:
         data = tomllib.load(f)
     return str(data["project"]["version"])
+
+
+def head_commit_via_git() -> str | None:
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return result.stdout.strip() if result.returncode == 0 else None
 
 
 class TestCliVersion:
@@ -38,6 +57,17 @@ class TestCliVersion:
         assert payload["bootstrap_manifest"]["repo_version"] == expected_version
         assert payload["bootstrap_manifest"]["requires_checkout_sync"] is True
 
+    def test_version_info_exposes_commit_field(self) -> None:
+        from tools.__main__ import get_version_info
+
+        payload = get_version_info()
+
+        assert "commit" in payload
+        commit = payload["commit"]
+        if commit is not None:
+            assert len(commit) == 40
+            assert set(commit) <= GIT_COMMIT_HEX_DIGITS
+
     def test_version_command_prints_json_payload(self, capsys) -> None:
         from tools import __main__
 
@@ -49,3 +79,34 @@ class TestCliVersion:
         expected_version = read_pyproject_version()
         assert payload["package_version"] == expected_version
         assert payload["bootstrap_manifest"]["repo_version"] == expected_version
+
+
+class TestProgramIdentity:
+    def test_get_package_version_matches_pyproject(self) -> None:
+        from tools.lib.program_identity import get_package_version
+
+        assert get_package_version() == read_pyproject_version()
+
+    def test_get_program_commit_matches_checkout_head(self) -> None:
+        from tools.lib.program_identity import get_program_commit
+
+        expected = head_commit_via_git()
+        if expected is None or not (REPO_ROOT / ".git").exists():
+            pytest.skip("git or the program checkout is not available")
+        assert get_program_commit() == expected
+
+    def test_get_program_commit_is_none_outside_a_checkout(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from tools.lib import program_identity
+
+        packaged_root = tmp_path / "site-packages" / "tools" / "lib"
+        packaged_root.mkdir(parents=True)
+        monkeypatch.setattr(
+            program_identity,
+            "__file__",
+            str(packaged_root / "program_identity.py"),
+        )
+
+        assert program_identity.find_program_checkout() is None
+        assert program_identity.get_program_commit() is None

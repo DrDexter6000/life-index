@@ -97,6 +97,18 @@ class TestHelpSurface:
         result = _invoke("--help")
         assert "Usage:" in result.stdout
 
+    def test_help_lists_steward_command(self):
+        result = _invoke("--help")
+        assert result.returncode == 0
+        assert "  steward   " in result.stdout
+
+    def test_write_and_confirm_help_usage_lines_do_not_repeat_subcommand(self):
+        for subcmd in ("write", "confirm"):
+            result = _invoke(subcmd, "--help")
+            assert result.returncode == 0, result.stderr
+            assert f"usage: life-index {subcmd} " in result.stdout
+            assert f"life-index {subcmd} {subcmd}" not in result.stdout
+
     def test_help_outputs_run_hint(self):
         result = _invoke("--help")
         assert "Run 'life-index <command> --help'" in result.stdout

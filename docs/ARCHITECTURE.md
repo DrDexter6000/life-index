@@ -181,6 +181,12 @@ closed Core admission domains and stable non-Core classification rules in
 It maps current routes only; it does not own or duplicate those stable rules.
 <!-- PLATFORM-SSOT:PUBLIC-COMMAND-CLASSIFICATION:END -->
 
+`sync-skill` deliveries also write a `LAUNCHER.json` locator into the delivered
+host skill directory so the host agent can call the exact `life-index` console
+command that performed the delivery; the file contract and the `version`
+command's matching `commit` field are owned by [`docs/API.md`](API.md)
+(`sync-skill` and `CLI version / bootstrap authority`).
+
 <!-- PLATFORM-SSOT:EVAL-LLM-DEVIATION:START -->
 ### Eval language-judge compatibility boundary
 

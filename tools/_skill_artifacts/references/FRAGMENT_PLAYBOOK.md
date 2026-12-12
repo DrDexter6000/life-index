@@ -8,8 +8,8 @@ needed to act are in `SKILL.md` 工作流1; this playbook holds the detail and e
 Do not use `write` unless the user explicitly asks for a titled journal entry.
 
 ```
-.venv/bin/life-index fragment add --data '{"text":"用户的话，一字不改"}'
-.venv/bin/life-index fragment add --data-file fragment.json   # Windows 大 payload 用文件
+life-index fragment add --data '{"text":"用户的话，一字不改"}'
+life-index fragment add --data-file fragment.json   # Windows 大 payload 用文件
 ```
 
 规则（机械执行）：
@@ -51,7 +51,7 @@ Do not use `write` unless the user explicitly asks for a titled journal entry.
 （*碎片更正 note 存储形态*）；操作规则在这里：
 
 ```
-.venv/bin/life-index fragment note --data '{"path":"<目标 rel_path>","expect_id":"<目标 id>","text":"<用户确认的更正>","based_on":[{"path":"<依据 rel_path>","id":"<依据 id 或省略>","quote":"<依据原文中逐字出现的一句>"}],"by":"<署名，如 host-agent>"}'
+life-index fragment note --data '{"path":"<目标 rel_path>","expect_id":"<目标 id>","text":"<用户确认的更正>","based_on":[{"path":"<依据 rel_path>","id":"<依据 id 或省略>","quote":"<依据原文中逐字出现的一句>"}],"by":"<署名，如 host-agent>"}'
 ```
 
 规则（机械执行）：

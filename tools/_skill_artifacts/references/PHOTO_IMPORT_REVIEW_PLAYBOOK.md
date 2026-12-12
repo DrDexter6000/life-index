@@ -13,17 +13,17 @@ selection.
 ## Canonical flow
 
 ```bash
-.venv/bin/life-index import plan --source media.photo_timeline --input <photo-dir> --json
-.venv/bin/life-index import validate --source-root <photo-dir> --json
-.venv/bin/life-index import stage --plan <review-plan.json> --source-root <photo-dir> --json
-.venv/bin/life-index import confirm --plan <review-plan.json> --source-root <photo-dir> --json
-.venv/bin/life-index import confirm --edit <review-edit.json> --import-id <parent_id> --expected-queue-revision <q> --json
-.venv/bin/life-index import review --import-id <parent_id> [--offset 0] [--limit 20] [--state …] --json
-.venv/bin/life-index import reviews [--after <import_id>] [--limit 20] --json
-.venv/bin/life-index import status --import-id <parent_id> --json
-.venv/bin/life-index import preview --import-id <parent_id> --attachment <att_id> [--proposal-id <pid>] --source-root <photo-dir> --output - --json
-.venv/bin/life-index import run --import-id <parent_id> --source-root <photo-dir> --json
-.venv/bin/life-index import rollback --import-id <child_batch_id> --json
+life-index import plan --source media.photo_timeline --input <photo-dir> --json
+life-index import validate --source-root <photo-dir> --json
+life-index import stage --plan <review-plan.json> --source-root <photo-dir> --json
+life-index import confirm --plan <review-plan.json> --source-root <photo-dir> --json
+life-index import confirm --edit <review-edit.json> --import-id <parent_id> --expected-queue-revision <q> --json
+life-index import review --import-id <parent_id> [--offset 0] [--limit 20] [--state …] --json
+life-index import reviews [--after <import_id>] [--limit 20] --json
+life-index import status --import-id <parent_id> --json
+life-index import preview --import-id <parent_id> --attachment <att_id> [--proposal-id <pid>] --source-root <photo-dir> --output - --json
+life-index import run --import-id <parent_id> --source-root <photo-dir> --json
+life-index import rollback --import-id <child_batch_id> --json
 ```
 
 `plan` is a recursive read-only scan that groups editable proposals by date.
