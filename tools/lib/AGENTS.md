@@ -100,7 +100,6 @@ Shared infrastructure library for all Life Index atomic tools.
 | fts_search.py | search_journals | ✅ 活跃 | |
 | fs_consistency.py | search_journals (L3 fallback) | ✅ 活跃 | `index_is_current()` 签名检查；旧 mtime/last_updated 规则已删除 |
 | fts_update.py | build_index, search_journals (preflight), event_detectors, search_index (write/edit write-through) | ✅ 活跃 | 只读签名检查 + 单次读取 + 唯一 file→row 插入路径；共享 index lock；pending 强制重读、不可解析文本按原始行索引；不可读文件计入 `unreadable`/`unreadable_paths` |
-| llm_extract.py | 无 | 🗄️ 已退役 | backward-compat shim 已删除；隔离实现仅保留在 `tools/_optional/llm_extract.py`，不在核心工具默认路径导入 |
 | journal_files.py | search_journals, entity, maintenance, backup, __main__, event_detectors, fts_update, metadata_cache | ✅ 活跃 | Journals/ 文件种类 SSOT + `is_live_fragment_path()` 准入谓词；枚举默认只返回 fragment |
 | logger.py | ALL tools | ✅ 活跃 | |
 | metadata_cache.py | search_journals, write_journal | ✅ 活跃 | |

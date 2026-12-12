@@ -8,6 +8,12 @@ Versioning follows [`docs/VERSIONING.md`](docs/VERSIONING.md). Earlier explorato
 
 ### What users get
 
+- **Dormant LLM plumbing is gone from Core.** The retired, zero-production-caller
+  `tools/_optional/llm_extract.py` package and the unused core `get_llm_config` /
+  `save_llm_config` helpers (and their `LIFE_INDEX_LLM_*` environment variables)
+  were removed. Legacy `use_llm` flags stay deterministic no-ops, error codes
+  `E0703` / `E0704` are unchanged, and an existing `config.yaml` that still
+  contains a `llm:` section keeps loading normally and is never rewritten.
 - **The eight fragment/digest/steward subcommand `--help` texts now teach the
   whole call.** `fragment add` / `fragment note` / `digest pending` /
   `digest prepare` / `digest write` / `digest show` / `steward show` /

@@ -7,11 +7,11 @@ from pathlib import Path
 
 import pytest
 
+import tools.lib.config
 from tools.lib.config import (
     _deep_merge,
     _get_env_config,
     _load_yaml_config,
-    get_llm_config,
     get_index_prefixes,
     get_journal_dir,
     get_model_cache_dir,
@@ -20,9 +20,9 @@ from tools.lib.config import (
     get_search_config,
     get_search_weights,
     get_weather_config,
+    load_user_config,
     normalize_path,
     save_default_location,
-    save_llm_config,
     save_search_weights,
 )
 
@@ -170,9 +170,7 @@ class TestLoadYamlConfig:
     def test_valid_yaml_loads_correctly(self, tmp_path):
         """Valid YAML file should load correctly"""
         config_file = tmp_path / "valid.yaml"
-        config_file.write_text(
-            "defaults:\n  location: Test City\nweather:\n  timeout: 30"
-        )
+        config_file.write_text("defaults:\n  location: Test City\nweather:\n  timeout: 30")
         result = _load_yaml_config(config_file)
         assert result["defaults"]["location"] == "Test City"
         assert result["weather"]["timeout"] == 30
@@ -351,81 +349,7 @@ class TestGetSearchConfig:
         assert loaded["search"]["semantic_weight"] == 0.3
 
 
-class TestGetLLMConfig:
-    def test_default_llm_config(self, monkeypatch):
-        monkeypatch.setattr("tools.lib.config.USER_CONFIG", {})
-        monkeypatch.delenv("LIFE_INDEX_LLM_API_KEY", raising=False)
-        monkeypatch.delenv("LIFE_INDEX_LLM_BASE_URL", raising=False)
-        monkeypatch.delenv("LIFE_INDEX_LLM_MODEL", raising=False)
-
-        result = get_llm_config()
-
-        assert result["api_key"] == ""
-        assert result["base_url"] == "https://api.openai.com/v1"
-        assert result["model"] == "gpt-4o-mini"
-
-    def test_config_llm_values_loaded(self, monkeypatch):
-        monkeypatch.setattr(
-            "tools.lib.config.USER_CONFIG",
-            {
-                "llm": {
-                    "api_key": "config-key",
-                    "base_url": "https://openrouter.ai/api/v1",
-                    "model": "openai/gpt-4o-mini",
-                }
-            },
-        )
-        monkeypatch.delenv("LIFE_INDEX_LLM_API_KEY", raising=False)
-        monkeypatch.delenv("LIFE_INDEX_LLM_BASE_URL", raising=False)
-        monkeypatch.delenv("LIFE_INDEX_LLM_MODEL", raising=False)
-
-        result = get_llm_config()
-
-        assert result["api_key"] == "config-key"
-        assert result["base_url"] == "https://openrouter.ai/api/v1"
-        assert result["model"] == "openai/gpt-4o-mini"
-
-    def test_env_vars_override_llm_config(self, monkeypatch):
-        monkeypatch.setattr(
-            "tools.lib.config.USER_CONFIG",
-            {
-                "llm": {
-                    "api_key": "config-key",
-                    "base_url": "https://config.example/v1",
-                    "model": "config-model",
-                }
-            },
-        )
-        monkeypatch.setenv("LIFE_INDEX_LLM_API_KEY", "env-key")
-        monkeypatch.setenv("LIFE_INDEX_LLM_BASE_URL", "https://env.example/v1")
-        monkeypatch.setenv("LIFE_INDEX_LLM_MODEL", "env-model")
-
-        result = get_llm_config()
-
-        assert result["api_key"] == "env-key"
-        assert result["base_url"] == "https://env.example/v1"
-        assert result["model"] == "env-model"
-
-
-class TestSaveLLMConfig:
-    def test_save_llm_config_writes_yaml(self, monkeypatch, tmp_path):
-        config_dir = tmp_path / ".life-index"
-        config_file = config_dir / "config.yaml"
-        monkeypatch.setattr("tools.lib.config.CONFIG_DIR", config_dir)
-        monkeypatch.setattr("tools.lib.config.CONFIG_FILE", config_file)
-        monkeypatch.setattr("tools.lib.config.USER_CONFIG", {})
-
-        save_llm_config(
-            api_key="saved-key",
-            base_url="https://saved.example/v1",
-            model="saved-model",
-        )
-
-        loaded = _load_yaml_config(config_file)
-        assert loaded["llm"]["api_key"] == "saved-key"
-        assert loaded["llm"]["base_url"] == "https://saved.example/v1"
-        assert loaded["llm"]["model"] == "saved-model"
-
+class TestSaveDefaultLocation:
     def test_save_default_location_writes_yaml(self, monkeypatch, tmp_path):
         config_dir = tmp_path / ".life-index"
         config_file = config_dir / "config.yaml"
@@ -437,6 +361,49 @@ class TestSaveLLMConfig:
 
         loaded = _load_yaml_config(config_file)
         assert loaded["defaults"]["location"] == "Lagos, Nigeria"
+
+
+class TestLLMConfigRetired:
+    """Regression: dormant core LLM config helpers are removed; legacy config stays safe."""
+
+    def test_llm_helpers_no_longer_exposed(self):
+        """tools.lib.config must no longer expose get_llm_config / save_llm_config."""
+        for name in ("get_llm_config", "save_llm_config"):
+            assert name not in tools.lib.config.__all__
+            assert not hasattr(tools.lib.config, name)
+
+    def test_llm_env_vars_no_longer_mapped(self, monkeypatch):
+        """LIFE_INDEX_LLM_* environment variables must no longer feed any config section."""
+        monkeypatch.setenv("LIFE_INDEX_LLM_API_KEY", "stale-key")
+        monkeypatch.setenv("LIFE_INDEX_LLM_BASE_URL", "https://stale.example/v1")
+        monkeypatch.setenv("LIFE_INDEX_LLM_MODEL", "stale-model")
+
+        result = _get_env_config()
+
+        assert "llm" not in result
+
+    def test_legacy_llm_config_block_loads_without_rewrite(self, tmp_path, monkeypatch):
+        """A config.yaml still carrying a legacy llm: block loads cleanly, untouched."""
+        config_file = tmp_path / "config.yaml"
+        legacy_text = (
+            "defaults:\n"
+            "  location: Test City\n"
+            "llm:\n"
+            "  api_key: legacy-key\n"
+            "  base_url: https://legacy.example/v1\n"
+            "  model: legacy-model\n"
+        )
+        config_file.write_text(legacy_text, encoding="utf-8")
+        before_bytes = config_file.read_bytes()
+        monkeypatch.setattr("tools.lib.config.CONFIG_FILE", config_file)
+
+        loaded = load_user_config()
+
+        assert loaded["defaults"]["location"] == "Test City"
+        assert loaded["llm"]["api_key"] == "legacy-key"
+        assert loaded["llm"]["base_url"] == "https://legacy.example/v1"
+        assert loaded["llm"]["model"] == "legacy-model"
+        assert config_file.read_bytes() == before_bytes
 
 
 class TestGetIndexPrefixes:

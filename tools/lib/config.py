@@ -92,9 +92,6 @@ def _get_env_config() -> Dict[str, Any]:
         "LIFE_INDEX_WEATHER_TIMEOUT": ("weather", "timeout_seconds"),
         "LIFE_INDEX_SEARCH_LEVEL": ("search", "default_level"),
         "LIFE_INDEX_LOG_LEVEL": ("logging", "level"),
-        "LIFE_INDEX_LLM_API_KEY": ("llm", "api_key"),
-        "LIFE_INDEX_LLM_BASE_URL": ("llm", "base_url"),
-        "LIFE_INDEX_LLM_MODEL": ("llm", "model"),
     }
 
     for env_var, (section, key) in env_mappings.items():
@@ -175,37 +172,8 @@ WEATHER_ARCHIVE_URL = get_weather_config()["archive_url"]
 
 
 # =============================================================================
-# LLM Configuration
+# Default location persistence
 # =============================================================================
-
-
-def get_llm_config() -> Dict[str, str]:
-    """Get LLM configuration with env > config file > defaults priority."""
-    llm_config = USER_CONFIG.get("llm", {})
-    api_key_env = os.environ.get("LIFE_INDEX_LLM_API_KEY", "").strip()
-    base_url_env = os.environ.get("LIFE_INDEX_LLM_BASE_URL", "").strip()
-    model_env = os.environ.get("LIFE_INDEX_LLM_MODEL", "").strip()
-    return {
-        "api_key": api_key_env or str(llm_config.get("api_key") or "").strip(),
-        "base_url": str(
-            base_url_env or llm_config.get("base_url") or "https://api.openai.com/v1"
-        ).strip(),
-        "model": str(model_env or llm_config.get("model") or "gpt-4o-mini").strip(),
-    }
-
-
-def save_llm_config(*, api_key: str, base_url: str, model: str) -> None:
-    """Persist LLM configuration into user config.yaml."""
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    existing = _load_yaml_config(CONFIG_FILE)
-    existing["llm"] = {
-        "api_key": str(api_key).strip(),
-        "base_url": str(base_url).strip(),
-        "model": str(model).strip(),
-    }
-    with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-        yaml.safe_dump(existing, f, allow_unicode=True, sort_keys=False)
-    reload_user_config()
 
 
 def save_default_location(location: str) -> None:
@@ -303,9 +271,6 @@ __all__ = [
     "get_weather_config",
     "WEATHER_API_URL",
     "WEATHER_ARCHIVE_URL",
-    # LLM
-    "get_llm_config",
-    "save_llm_config",
     "save_default_location",
     # Digest
     "DEFAULT_DAY_BOUNDARY",

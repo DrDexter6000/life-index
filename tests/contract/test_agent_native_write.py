@@ -2,18 +2,23 @@
 Contract tests: Agent-Native write_journal default-no-LLM behavior.
 
 Verifies that:
-1. prepare_journal_metadata with default use_llm (omitted) does not call LLM
-2. prepare_journal_metadata with legacy use_llm=True still stays deterministic
-3. Importing tools.lib does not trigger llm_extract import
-4. VALID_TOPICS is importable from a deterministic module (not llm_extract)
+1. tools._optional.llm_extract is retired from this project: the checkout no
+   longer contains it and it cannot be imported through the project-owned
+   ``tools`` package path (never enters sys.modules either)
+2. prepare_journal_metadata with default use_llm (omitted) stays deterministic
+   without importing any optional LLM module
+3. prepare_journal_metadata with legacy use_llm=True still stays deterministic
+4. Importing tools.lib does not trigger llm_extract import
+5. VALID_TOPICS is importable from a deterministic module (not llm_extract)
 """
 
-import importlib
+import importlib.util
 import sys
-from unittest.mock import patch
+from pathlib import Path
 
 import pytest
 
+import tools
 from tools.write_journal.prepare import prepare_journal_metadata
 
 
@@ -35,36 +40,49 @@ class TestDefaultNoLLM:
         assert result["field_sources"]["title"] == "user"
         assert result["topic"] == ["work"]
 
-    def test_default_omitted_does_not_call_extract_metadata_sync(self):
-        """When use_llm is not passed, extract_metadata_sync must not be called."""
-        with patch("tools._optional.llm_extract.extract_metadata_sync") as mock_extract:
-            raw = {
-                "content": "测试正文",
-                "title": "测试标题",
-                "topic": "work",
-            }
-            result = prepare_journal_metadata(raw)
-            mock_extract.assert_not_called()
-            assert "field_sources" in result
+    def test_optional_llm_module_is_retired(self, monkeypatch):
+        """tools._optional.llm_extract must be retired from this project.
+
+        ``tools`` is a namespace package, so its ``__path__`` can also contain
+        portions from an installed copy of the package outside this checkout.
+        The retirement contract is about this project, so the import probe is
+        restricted to the portion owned by this checkout: there the package
+        must be gone (no directory, no spec, import raises).
+        """
+        assert "tools._optional" not in sys.modules
+        assert "tools._optional.llm_extract" not in sys.modules
+
+        repo_root = Path(__file__).resolve().parents[2]
+        project_portion = next(
+            Path(p) for p in tools.__path__ if Path(p).resolve() == repo_root / "tools"
+        )
+        assert not (project_portion / "_optional").exists()
+
+        monkeypatch.setattr(tools, "__path__", [str(project_portion)])
+        assert importlib.util.find_spec("tools._optional") is None
+        # find_spec of the full dotted name raises (it imports the missing
+        # parent first), so the leaf-level proof is the import itself.
+        with pytest.raises(ModuleNotFoundError):
+            importlib.import_module("tools._optional.llm_extract")
 
     def test_default_produces_deterministic_output(self):
-        """Default path produces deterministic results without any LLM."""
-        with patch("tools._optional.llm_extract.extract_metadata_sync") as mock_ext:
-            mock_ext.return_value = {
-                "title": "AI Title",
-                "tags": ["ai-tag"],
-            }
-            raw = {
-                "content": "这是测试内容",
-                "title": "User Title",
-                "topic": "life",
-            }
-            result = prepare_journal_metadata(raw)
+        """Default and legacy use_llm=True paths stay deterministic with no optional LLM import."""
+        before = {k for k in sys.modules if k.startswith("tools._optional")}
+        raw = {
+            "content": "这是测试内容",
+            "title": "User Title",
+            "topic": "life",
+        }
+        default_result = prepare_journal_metadata(raw)
+        legacy_result = prepare_journal_metadata(raw, use_llm=True)
+        after = {k for k in sys.modules if k.startswith("tools._optional")}
 
-            assert result["field_sources"]["title"] == "user"
-            assert result["field_sources"]["topic"] == "user"
-            assert result["llm_status"]["state"] == "disabled"
-            mock_ext.assert_not_called()
+        assert after - before == set()
+        assert default_result["field_sources"]["title"] == "user"
+        assert default_result["field_sources"]["topic"] == "user"
+        assert default_result["llm_status"]["state"] == "disabled"
+        assert legacy_result["field_sources"]["title"] == "user"
+        assert legacy_result["llm_status"]["state"] == "disabled"
 
     def test_legacy_use_llm_true_does_not_import_optional_llm(self):
         """Legacy use_llm=True must not trigger retired tool LLM extraction."""
