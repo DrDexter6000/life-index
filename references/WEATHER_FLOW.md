@@ -1,6 +1,8 @@
 # 天气处理流程
 
-本文档详细说明 Life Index 的天气处理机制。
+> 本文档整个流程仅适用于显式的标题日志写入 `life-index write`；默认碎片记录（`life-index fragment add`）**永不施加默认地点、永不查询天气**。
+
+本文档详细说明 `life-index write` 的天气处理机制。
 
 ## 三层天气处理机制
 
@@ -12,8 +14,8 @@
 
 **示例**：
 ```
-用户：记录日志，地点是 London, United Kingdom，天气晴天，今天完成了...
-→ location = "London, United Kingdom"（用户提供的结构化值，直接使用）
+用户：写一篇日志，地点是 London, United Kingdom，天气晴天，今天完成了...
+→ location = "London, United Kingdom"（用户提供的结构化值，原样保留进 frontmatter）
 → weather = "晴天" → 直接使用
 ```
 
@@ -23,11 +25,17 @@
 
 | 场景 | location 处理 | weather 处理 |
 |------|--------------|--------------|
-| 都未提供 | 使用配置默认地点（见 `config.yaml`） | 调用天气 API 查询 |
-| 仅提供 location | 规范化地点名 | 调用天气 API 查询 |
+| 都未提供 | 按默认地点 fallback 顺序取值（见下）并写入 frontmatter | 调用天气 API 查询 |
+| 仅提供 location | **原样保留进 frontmatter（verbatim，不改写）**；仅天气 API 查询用规范化后的地点名 | 调用天气 API 查询 |
 | 仅提供 weather | 使用默认地点 | 直接使用用户值 |
 
-**地点规范化规则**：
+**location 缺省时的 fallback 顺序**（由配置与环境决定）：
+
+1. `config.yaml` 的 `defaults.location`
+2. 环境变量 `LIFE_INDEX_DEFAULT_LOCATION`
+3. 工具内置代码默认值
+
+**地点规范化规则**（地点规范化只作用于天气 API 查询，**不改写 frontmatter 里的 location**）：
 
 | 用户输入 | 规范化结果 |
 |---------|-----------|
@@ -57,7 +65,7 @@
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│                    用户发起记录请求                           │
+│                用户显式要求写标题日志                          │
 └─────────────────────────┬───────────────────────────────────┘
                           ▼
 ┌─────────────────────────────────────────────────────────────┐
@@ -132,8 +140,8 @@
 | 用户反馈 | Agent 操作 |
 |:---|:---|
 | 用户补充了地点和天气 | 调用 `life-index edit --set-location "..." --set-weather "..."` |
-| 用户只补充了地点 | 1. 调用 `life-index weather --location "..."` 获取天气<br>2. 调用 `life-index edit --set-location "..." --set-weather "..."` |
-| 用户只补充了城市（如 "London"） | 1. 推断为 "London, United Kingdom"<br>2. 调用 `life-index weather --location "London, United Kingdom"`<br>3. 调用 `life-index edit --set-location "..." --set-weather "..."` |
+| 用户只补充了地点 | 1. 调用 `life-index weather --location "..." --date <日志日期 YYYY-MM-DD>` 获取天气<br>2. 调用 `life-index edit --set-location "..." --set-weather "..."` |
+| 用户只补充了城市（如 "London"） | 1. 推断为 "London, United Kingdom"<br>2. 调用 `life-index weather --location "London, United Kingdom" --date 2026-03-10`<br>3. 调用 `life-index edit --set-location "..." --set-weather "..."` |
 
 **错误示例**（不要这样做）：
 ```bash
@@ -144,8 +152,8 @@ life-index edit --set-location "London"
 
 **正确示例**：
 ```bash
-# Step 1: 查询天气
-life-index weather --location "London, United Kingdom"
+# Step 1: 查询天气（--date 用该日志的日期）
+life-index weather --location "London, United Kingdom" --date 2026-03-10
 
 # Step 2: 同时更新地点和天气
 life-index edit --journal "..." --set-location "London, United Kingdom" --set-weather "阵雨 15.3°C/9.5°C"

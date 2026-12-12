@@ -281,7 +281,7 @@ python3 -m venv .venv
 
 **技能触发不稳定** → 用 `"/life-index" + 意图词`（例如 `/life-index 记日志：...`）
 
-**工具报错（ModuleNotFoundError）** → 确认使用 `.venv/bin/python`（而非系统 python）；若在宿主技能目录内运行，先读该目录的 `LAUNCHER.json` 与 `AGENT_ONBOARDING.md`，或运行 `life-index bootstrap --json` 判定安装状态
+**工具报错（ModuleNotFoundError）** → 确认使用 `.venv/bin/python`（而非系统 python）；在宿主技能目录内运行时，先读该目录的 `LAUNCHER.json`（`AGENT_ONBOARDING.md` 在仓库里，用于安装/升级/修复诊断，不在技能目录内），或运行 `life-index bootstrap --json` 判定安装状态
 
 **fresh install 时 health 显示 degraded** → 全新 / 空数据安装的 pre-init `degraded` 属预期，不当作失败；若 `safe_next_steps` 含索引或 skill artifact 命令，按原顺序执行后重跑 health
 

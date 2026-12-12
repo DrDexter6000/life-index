@@ -178,7 +178,7 @@ be answered directly by a structured `aggregate` or `trajectory` result:
 5. Return the count, comparison, trend, or summary while separating confirmed
    conclusions from heuristic inference.
 
-Do not use `search_journals.total_found` as the answer unless the user asks only
+Do not treat `search`'s `total_found` as the answer unless the user asks only
 how many search hits were returned. Hard evidence is a structured field or
 explicit statement. Soft evidence is an indirect proxy such as a late writing
 time or wording like “熬夜/很困/准备睡”. Uncertain evidence cannot support a

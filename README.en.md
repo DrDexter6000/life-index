@@ -280,7 +280,7 @@ python3 -m venv .venv
 
 **Skill trigger is unreliable** → use `"/life-index" + intent keyword` (e.g. `/life-index write journal: ...`)
 
-**Tool error (`ModuleNotFoundError`)** → make sure you use `.venv/bin/python` (not system Python); inside a host skill directory, read its `LAUNCHER.json` and `AGENT_ONBOARDING.md`, or run `life-index bootstrap --json` to classify the install.
+**Tool error (`ModuleNotFoundError`)** → make sure you use `.venv/bin/python` (not system Python); inside a host skill directory, read its `LAUNCHER.json` (`AGENT_ONBOARDING.md` lives in the repository, not the skill directory, and is for install/upgrade/repair diagnosis); or run `life-index bootstrap --json` to classify the install.
 
 **Fresh install shows degraded health** → for a brand-new / empty-data install, a pre-init `degraded` is expected, not a failure; if `safe_next_steps` includes index or skill-artifact commands, run them in order and re-run health.
 

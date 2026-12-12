@@ -9,8 +9,24 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 # The delivered skill bundle is SKILL.md plus the delivered playbooks; host
 # guidance inside it must stay self-contained and repo-doc neutral.
-SKILL_BUNDLE_PATHS = (REPO_ROOT / "SKILL.md", *sorted((REPO_ROOT / "references").glob("*.md")))
+SKILL_BUNDLE_PATHS = (REPO_ROOT / "SKILL.md", *sorted((REPO_ROOT / "references").rglob("*.md")))
 SKILL_BUNDLE_TARGETS = {path.relative_to(REPO_ROOT).as_posix() for path in SKILL_BUNDLE_PATHS}
+
+# Plain-text `docs/` pointers allowed inside SKILL.md (repo-authority pointers
+# used during onboarding/upgrade); references/*.md must stay repo-doc free.
+SKILL_DOC_ALLOWLIST = frozenset({"docs/ARCHITECTURE.md", "docs/AGENT_UPDATE_PLAYBOOK.md"})
+
+# Non-executable Python module/function spellings must not appear in
+# host-facing skill docs; the host invokes bare `life-index` CLI commands.
+NON_EXECUTABLE_PYTHON_SPELLINGS = (
+    "tools.generate_index",
+    "write_journal",
+    "edit_journal",
+    "query_weather",
+    "search_journals",
+    "smart_search",
+    "on_this_day",
+)
 
 
 def _read(path: str) -> str:
@@ -281,7 +297,7 @@ def test_skill_uses_progressive_disclosure_for_grounded_query_playbook() -> None
     playbook = _read("references/GROUNDED_QUERY_PLAYBOOK.md")
     playbook_link = "[Full grounded query playbook](references/GROUNDED_QUERY_PLAYBOOK.md)"
 
-    assert len(skill.splitlines()) <= 285
+    assert len(skill.splitlines()) <= 290
     assert "references/GROUNDED_QUERY_PLAYBOOK.md" in skill
     assert "Full grounded query playbook" in skill
     assert skill.count(playbook_link) == 2
@@ -294,20 +310,25 @@ def test_skill_uses_progressive_disclosure_for_grounded_query_playbook() -> None
 def test_delivered_skill_files_only_link_within_delivered_bundle_and_stay_neutral() -> None:
     """The delivered skill bundle is self-contained and doc-SSOT neutral.
 
-    (a) every relative Markdown link resolves to a file inside the delivered
-        bundle (SKILL.md or references/*.md);
-    (b) references/*.md never send the host to undelivered repo docs;
-    (c) SKILL.md never points at undelivered repo sources;
+    (a) every relative Markdown link — inline `[text](target)` or
+        reference-style `[text]: target` — resolves to a file inside the
+        delivered bundle (SKILL.md or references/*.md);
+    (b) references/*.md never mention repo `docs/` paths at all;
+    (c) SKILL.md mentions repo `docs/` paths only from the narrow allowlist;
     (d) WEATHER_FLOW.md stays free of a hardcoded default city.
     """
     skill = _read("SKILL.md")
     references_dir = REPO_ROOT / "references"
 
     link_pattern = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
+    reference_definition_pattern = re.compile(r"^\s*\[[^\]]+\]:\s*(\S+)", re.MULTILINE)
     for path in SKILL_BUNDLE_PATHS:
         text = path.read_text(encoding="utf-8")
-        for match in link_pattern.finditer(text):
-            target = match.group(1).strip()
+        targets = [match.group(1).strip() for match in link_pattern.finditer(text)]
+        targets.extend(
+            match.group(1).strip() for match in reference_definition_pattern.finditer(text)
+        )
+        for target in targets:
             if target.startswith(("http://", "https://", "#")):
                 continue
             resolved = (path.parent / target.split("#", 1)[0]).resolve()
@@ -317,12 +338,15 @@ def test_delivered_skill_files_only_link_within_delivered_bundle_and_stay_neutra
                 resolved_rel in SKILL_BUNDLE_TARGETS
             ), f"{path.name} links outside the delivered skill bundle: {target}"
 
-    for path in sorted(references_dir.glob("*.md")):
+    for path in sorted(references_dir.rglob("*.md")):
         text = path.read_text(encoding="utf-8")
-        for token in ("docs/API.md", "docs/ARCHITECTURE.md"):
-            assert token not in text, f"references/{path.name} must not point at {token}"
+        assert "docs/" not in text, f"references/{path.name} must not point at repo docs/"
 
-    for token in ("docs/API.md", "docs/ENTITY_GRAPH.md", "tools/lib/topics.py"):
+    skill_docs = set(re.findall(r"docs/[\w./-]+", skill))
+    offenders = skill_docs - SKILL_DOC_ALLOWLIST
+    assert not offenders, f"SKILL.md points at repo docs outside the allowlist: {sorted(offenders)}"
+
+    for token in ("tools/lib/topics.py",):
         assert token not in skill, f"SKILL.md must not point at {token}"
 
     weather = _read("references/WEATHER_FLOW.md")
@@ -334,7 +358,7 @@ def test_delivered_skill_files_only_link_within_delivered_bundle_and_stay_neutra
 
 def test_skill_and_references_use_bare_life_index_commands() -> None:
     """Skill-facing docs must not send the host into venv paths or dev-mode modules."""
-    forbidden = (".venv/", ".venv\\", "python -m tools")
+    forbidden = (".venv/", ".venv\\", "python -m tools", *NON_EXECUTABLE_PYTHON_SPELLINGS)
     skill = _read("SKILL.md")
     for token in forbidden:
         assert token not in skill, f"forbidden command spelling {token!r} in SKILL.md"
@@ -344,6 +368,111 @@ def test_skill_and_references_use_bare_life_index_commands() -> None:
         text = path.read_text(encoding="utf-8")
         for token in forbidden:
             assert token not in text, f"forbidden command spelling {token!r} in {path.name}"
+
+
+def test_skill_keeps_backup_restore_verification_and_fail_closed_reasons() -> None:
+    """Regression: SKILL.md keeps the safety/recovery guardrails.
+
+    Covers the backup canonical-source list and restore verification modes,
+    all four E0202 fail-closed reasons, durable-commit success_degraded
+    semantics, relationship query routing, and the attachment media pointer.
+    """
+    skill = _read("SKILL.md")
+
+    # Workflow 8: backup canonical sources and restore verification modes.
+    for token in (
+        "manifest_verified",
+        "recovery_manifest_verified=true",
+        "legacy_unverified",
+        "alfred.md",
+        ".revisions/",
+        "Journals/",
+        "attachments/",
+        "entity_graph.yaml",
+    ):
+        assert token in skill, f"SKILL.md lost backup guardrail token: {token}"
+    assert "把目标完全清空后才允许重试" in skill
+    assert "绝不把旧 `.index/` 当真相来源" in skill
+
+    # Workflow 3: all four E0202 fail-closed reasons plus the dated
+    # location-correction weather lookup.
+    for reason in (
+        "unreadable",
+        "not_round_trippable",
+        "content_key_in_frontmatter",
+        "no_frontmatter_block",
+    ):
+        assert reason in skill, f"SKILL.md lost E0202 fail-closed reason: {reason}"
+    assert "life-index weather --location" in skill
+    assert "--date" in skill
+
+    # Workflow 1B: durable commit vs degraded side effects.
+    assert "success_degraded" in skill
+    assert "side_effects[].recovery_strategy" in skill
+
+    # Relationship queries reach the entity-neighbors navigation; attachment
+    # media delivery points at its own --help contract.
+    assert "index-tree navigate --entity-neighbors" in skill
+    assert "life-index attachment media --help" in skill
+
+
+def test_readmes_do_not_imply_agent_onboarding_is_in_host_skill_directory() -> None:
+    """Regression: AGENT_ONBOARDING.md is repo-only, never inside the skill dir."""
+    readme = _read("README.md")
+    readme_en = _read("README.en.md")
+
+    # The retired phrasing claimed the onboarding doc sits next to LAUNCHER.json.
+    assert "先读该目录的 `LAUNCHER.json` 与 `AGENT_ONBOARDING.md`" not in readme
+    assert "`AGENT_ONBOARDING.md` 在仓库里" in readme
+    assert "不在技能目录内" in readme
+
+    assert "read its `LAUNCHER.json` and `AGENT_ONBOARDING.md`" not in readme_en
+    assert "lives in the repository, not the skill directory" in readme_en
+
+
+def test_weather_flow_scopes_to_write_and_correction_lookup_carries_date() -> None:
+    """Regression: WEATHER_FLOW.md covers `life-index write` only.
+
+    Default fragment capture never applies a default location and never
+    queries weather, and the location-correction weather lookup passes
+    `--date`.
+    """
+    weather = _read("references/WEATHER_FLOW.md")
+
+    assert "永不施加默认地点、永不查询天气" in weather
+    assert "fragment add" in weather
+    assert "本文档详细说明 `life-index write` 的天气处理机制" in weather
+    # The opening example must be an explicit titled write, not a bare record.
+    assert "写一篇日志，地点是" in weather
+    assert "记录日志，地点是" not in weather
+    assert "用户显式要求写标题日志" in weather
+
+    # Every correction weather lookup invocation carries --date.
+    for invocation in re.findall(r"life-index weather[^\n`]*", weather):
+        if "--location" in invocation:
+            assert "--date" in invocation, f"weather lookup missing --date: {invocation}"
+
+
+def test_entity_playbook_documents_profile_name_lookup_and_user_only_direct_edit() -> None:
+    """Regression: profile --name lookup and user-only direct entity_graph edits."""
+    playbook = _read("references/ENTITY_MAINTENANCE_PLAYBOOK.md")
+    flattened = " ".join(playbook.split())
+
+    assert "life-index entity profile --id ENTITY_ID --json" in playbook
+    assert "life-index entity profile --name NAME --json" in playbook
+    assert "ENTITY_PROFILE_AMBIGUOUS_NAME" in playbook
+
+    # Minimal payload examples matching `life-index entity --help`.
+    assert '{"id":"actor-alice","type":"actor","primary_name":"Alice"}' in playbook
+    assert '{"kind":"entity","primary_name":"...","entity_type":"actor","reason":"..."}' in playbook
+    assert "entities: [{id, type, primary_name, aliases?, attributes?}]" in flattened
+    assert "relationships: [{source, target, relation}]" in flattened
+
+    # Direct entity_graph.yaml editing is user-only; the host agent must use
+    # CLI primitives.
+    assert "user-only" in flattened
+    assert "the host agent must NEVER edit `entity_graph.yaml` directly" in flattened
+    assert "must always use CLI primitives" in flattened
 
 
 def test_grounded_query_playbook_keeps_magazine_output_conditional() -> None:

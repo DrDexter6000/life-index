@@ -115,8 +115,8 @@ that form.
 
 Run `life-index --help` (or `python -m tools --help` in a developer checkout)
 for the command list, and `life-index <command> --help` for that command's
-flags, payload fields, examples, and error codes. Full CLI and envelope
-contracts live in `docs/API.md`.
+flags, payload fields where applicable, examples, and error codes. Full CLI
+and envelope contracts live in `docs/API.md`.
 
 ## Data And Privacy Boundary
 

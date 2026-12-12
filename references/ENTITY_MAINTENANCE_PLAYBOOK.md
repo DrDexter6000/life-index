@@ -32,10 +32,13 @@ light, continue with `life-index entity audit --json` and the sections below.
 
 ## Answer With Profiles (实体档案回报)
 
-For "about this person/project/entity" questions, resolve the entity ID with
-`life-index entity profile --id ENTITY_ID --json` and read
-`<data>/Entities/<entity_id>.md` first. Follow the profile's `mentions`
-pointers into journals; if the profile is missing or insufficient, run
+For "about this person/project/entity" questions, resolve the entity first
+with `life-index entity profile --id ENTITY_ID --json` (preferred) or
+`life-index entity profile --name NAME --json`; when `--name` matches several
+entities the command fails closed with `ENTITY_PROFILE_AMBIGUOUS_NAME` — rerun
+with `--id`. Then read `<data>/Entities/<entity_id>.md` first. Follow the
+profile's `mentions` pointers into journals; if the profile is missing or
+insufficient, run
 `life-index abstract --entities --id ENTITY_ID --json` (or the full
 `life-index abstract --entities --json`) to generate it, then continue with
 `search`. When search expands aliases or relationships, use the
@@ -104,9 +107,10 @@ Do not wait for the user to ask why the graph was not updated.
 ### Queue-external observations (队列外观察义务)
 
 While writing journals or reading evidence, a new name or relationship clue is
-worth one light sentence to the user, or a silent
-`life-index entity --propose '<json>'` into the candidate pool. Candidates
-never affect confirmed retrieval; they wait for the next interview round.
+worth one light sentence to the user, or a silent candidate-pool proposal:
+`life-index entity --propose '{"kind":"entity","primary_name":"...","entity_type":"actor","reason":"..."}'`.
+Candidates never affect confirmed retrieval; they wait for the next interview
+round.
 
 ## Normalize
 
@@ -134,7 +138,8 @@ evidence, then interview the user before any confirmed write. When the user
 dictates family members or relationships, ask for identities and direction
 first, and ask 哪个实体是你本人 (which entity represents the user). After the
 user confirms each item, create `source=user,status=confirmed` entities with
-`life-index entity --add '<json>'`, write the user-confirmed relationship
+`life-index entity --add '{"id":"actor-alice","type":"actor","primary_name":"Alice"}'`,
+write the user-confirmed relationship
 edges with the `--preview` / `--apply` form of `life-index entity maintain --add-relationship`,
 then set the self anchor with `life-index entity --set-self --id ENTITY_ID --json`
 and run `life-index entity --check`. `evidence=[]` is a healthy state for
@@ -145,8 +150,9 @@ user-confirmed facts. If the user later revokes that anchor, run
 
 Do not demand a fixed template: the user may hand you an Excel/CSV/Markdown
 table, a paragraph, or photo transcriptions. Restate the parsed structure and
-obtain batch authorization, convert the material to a JSON or YAML batch file,
-then run:
+obtain batch authorization, convert the material to a JSON or YAML batch file
+(carrying `entities: [{id, type, primary_name, aliases?, attributes?}]` and
+optional `relationships: [{source, target, relation}]`), then run:
 
 1. `life-index entity build --from-batch FILE --preview --json`
 2. `life-index entity build --from-batch FILE --apply --json`
@@ -159,8 +165,10 @@ Name conflicts go to review. Do not auto-merge them.
 For users who prefer tables:
 `life-index entity --review --export csv --output review.csv` (or
 `--export xlsx`), let the user fill the decision column, then
-`life-index entity --review --import review.csv`. Advanced users may edit
-`entity_graph.yaml` directly, but must run `life-index entity --check`
+`life-index entity --review --import review.csv`. Direct editing of
+`entity_graph.yaml` is **user-only** (human operators): the host agent must
+NEVER edit `entity_graph.yaml` directly and must always use CLI primitives.
+Human operators who edit it directly must run `life-index entity --check`
 afterwards, and can sanity-check retrieval with
 `life-index smart-search --query "..."`.
 
