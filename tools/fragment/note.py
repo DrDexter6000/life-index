@@ -39,6 +39,7 @@ from ..lib.fragment_notes import (
     split_fragment_notes,
 )
 from ..lib.frontmatter import frontmatter_rewrite_blocker, parse_frontmatter
+from ..lib.help_fields import FieldHelp
 from ..lib.journal_files import is_live_fragment_path
 from ..lib.journal_rewrite import (
     OutgoingJournalRefused,
@@ -57,8 +58,64 @@ from .core import _after_publish, _parse_offset_datetime, _rel_path, _validate_n
 
 logger = get_logger(__name__)
 
-_ALLOWED_TOP_LEVEL = frozenset({"path", "expect_id", "text", "based_on", "by", "noted_at"})
-_BASIS_KEYS = frozenset({"path", "id", "quote"})
+# 顶层输入键与 `fragment note --help` 的字段表共用一张表
+# （tools/lib/help_fields.py）：校验接受的键集合从表推导，帮助渲染同一张表；
+# 改一处，另一处自动跟着变。未知键一律拒绝并点名。
+_BASIS_FIELDS: Tuple[FieldHelp, ...] = (
+    FieldHelp(
+        "path",
+        "string",
+        "required",
+        "rel_path of a live fragment (never a symlink, revision, or digest)",
+    ),
+    FieldHelp("id", "string", "optional", "must equal that file's id when given"),
+    FieldHelp(
+        "quote",
+        "string",
+        "required",
+        "must occur verbatim in that file's original words (notes excluded)",
+    ),
+)
+_BASIS_KEYS = frozenset(field.name for field in _BASIS_FIELDS)
+
+FRAGMENT_NOTE_FIELDS: Tuple[FieldHelp, ...] = (
+    FieldHelp(
+        "path",
+        "string",
+        "required",
+        "rel_path of the fragment being corrected "
+        "(Journals/YYYY/MM/life-index_YYYY-MM-DD_NNN.md)",
+    ),
+    FieldHelp(
+        "expect_id",
+        "string",
+        "required when the target has an id",
+        "must equal the target's frontmatter id (what fragment add returned); "
+        "omit when the target has none",
+    ),
+    FieldHelp(
+        "text",
+        "string",
+        "required",
+        "the user-confirmed correction; LF endings, trimmed; no line may start "
+        "with a note marker prefix",
+    ),
+    FieldHelp(
+        "based_on",
+        "array",
+        "required, non-empty",
+        "the fragment(s) in which the user confirmed the correction",
+        _BASIS_FIELDS,
+    ),
+    FieldHelp("by", "string", "required", "one non-blank line: who wrote this note"),
+    FieldHelp(
+        "noted_at",
+        "string",
+        "optional",
+        "ISO 8601 date-time with a UTC offset; default: now in the machine zone",
+    ),
+)
+_ALLOWED_TOP_LEVEL = frozenset(field.name for field in FRAGMENT_NOTE_FIELDS)
 
 _FRAGMENT_NAME_RE = re.compile(r"^life-index_\d{4}-\d{2}-\d{2}_\d+\.md$")
 

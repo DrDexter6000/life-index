@@ -29,6 +29,7 @@ from ..lib.entry_id import new_entry_id
 from ..lib.file_lock import FileLock, LockTimeoutError, get_journals_lock_path
 from ..lib.fragment_notes import split_fragment_notes
 from ..lib.frontmatter import format_frontmatter, frontmatter_is_unreadable, parse_frontmatter
+from ..lib.help_fields import FieldHelp
 from ..lib.journal_files import iter_month_journal_files
 from ..lib.logger import get_logger
 from ..lib.metadata_cache import upsert_journal_cache_row
@@ -54,20 +55,98 @@ from ..write_journal.utils import generate_filename, get_next_sequence
 
 logger = get_logger(__name__)
 
-# 顶层输入键。未知键一律拒绝并点名；这组键单独解释“碎片只存用户的原话与事实”。
-_ALLOWED_TOP_LEVEL = frozenset(
-    {
-        "text",
-        "expressed_at",
-        "occurred",
-        "source",
-        "location",
-        "place",
-        "weather",
-        "reply_to",
-        "attachments",
-    }
+# 顶层输入键与 `fragment add --help` 的字段表共用一张表
+# （tools/lib/help_fields.py）：校验接受的键集合从表推导，帮助渲染同一张表；
+# 改一处，另一处自动跟着变。未知键一律拒绝并点名；_FRAGMENT_ONLY_KEYS 单独
+# 解释“碎片只存用户的原话与事实”。
+_OCCURRED_FIELDS: Tuple[FieldHelp, ...] = (
+    FieldHelp("from", "string", "required", "year, YYYY-MM, YYYY-MM-DD, or full date-time"),
+    FieldHelp("to", "string", "required", "same shapes as from"),
+    FieldHelp("precision", "string", "required", "one of year|month|day|time"),
 )
+_OCCURRED_KEYS = frozenset(field.name for field in _OCCURRED_FIELDS)
+_SOURCE_FIELDS: Tuple[FieldHelp, ...] = (
+    FieldHelp("channel", "string", "optional", "non-empty line, e.g. wechat"),
+    FieldHelp("input", "string", "optional", "non-empty line"),
+    FieldHelp("persona", "string", "optional", "non-empty line"),
+    FieldHelp("message_id", "string", "optional", "non-empty line; dedupe key with channel"),
+)
+_SOURCE_KEYS = frozenset(field.name for field in _SOURCE_FIELDS)
+_PLACE_FIELDS: Tuple[FieldHelp, ...] = (
+    FieldHelp("lat", "number", "required", "-90..90"),
+    FieldHelp("lon", "number", "required", "-180..180"),
+    FieldHelp("from", "string", "required", "one of device|stated|carried"),
+    FieldHelp("observed_at", "string", "optional", "date-time with a UTC offset"),
+    FieldHelp(
+        "carried_from",
+        "string",
+        "optional",
+        "non-empty source fragment id; shape only, never looked up",
+    ),
+)
+_PLACE_KEYS = frozenset(field.name for field in _PLACE_FIELDS)
+_PLACE_PROVENANCE = frozenset({"device", "stated", "carried"})
+_REPLY_TO_FIELDS: Tuple[FieldHelp, ...] = (
+    FieldHelp("id", "string", "id form", "non-empty id of the entry being answered"),
+    FieldHelp("version", "integer or string", "with id", "which version of it"),
+    FieldHelp("quote", "string", "with id", "the words being answered"),
+    FieldHelp("prompt", "string", "prompt form", "the question as asked in conversation"),
+    FieldHelp("by", "string", "with prompt", "one non-blank line: who asked"),
+)
+_REPLY_TO_KEYS = frozenset(field.name for field in _REPLY_TO_FIELDS)
+_ATTACHMENT_FIELDS: Tuple[FieldHelp, ...] = (
+    FieldHelp("source_path", "string", "required", "path of an existing local file"),
+    FieldHelp("description", "string", "optional", "free text"),
+)
+_ATTACHMENT_KEYS = frozenset(field.name for field in _ATTACHMENT_FIELDS)
+
+FRAGMENT_ADD_FIELDS: Tuple[FieldHelp, ...] = (
+    FieldHelp(
+        "text",
+        "string",
+        "required",
+        "the user's own words; LF endings, boundary whitespace trimmed, "
+        "nothing else changed; empty after trimming is refused",
+    ),
+    FieldHelp(
+        "expressed_at",
+        "string",
+        "optional",
+        "ISO 8601 date-time with a UTC offset (real calendar); " "default: now in the machine zone",
+    ),
+    FieldHelp(
+        "occurred",
+        "object",
+        "optional",
+        "the real-world time the words refer to",
+        _OCCURRED_FIELDS,
+    ),
+    FieldHelp(
+        "source",
+        "object",
+        "optional",
+        "where the words came from; channel + message_id turn on dedupe",
+        _SOURCE_FIELDS,
+    ),
+    FieldHelp("location", "string", "optional", "one line; never defaulted"),
+    FieldHelp("place", "object", "optional", "coordinates of the moment", _PLACE_FIELDS),
+    FieldHelp("weather", "string", "optional", "one line; never looked up"),
+    FieldHelp(
+        "reply_to",
+        "array",
+        "optional",
+        "what these words answer; each entry exactly one of the id form or the prompt form",
+        _REPLY_TO_FIELDS,
+    ),
+    FieldHelp(
+        "attachments",
+        "array",
+        "optional",
+        "local files to copy in; a source_url entry is refused (never any network)",
+        _ATTACHMENT_FIELDS,
+    ),
+)
+_ALLOWED_TOP_LEVEL = frozenset(field.name for field in FRAGMENT_ADD_FIELDS)
 _FRAGMENT_ONLY_KEYS = frozenset(
     {"title", "topic", "people", "mood", "tags", "abstract", "project", "content"}
 )
@@ -76,8 +155,6 @@ _FRAGMENT_ONLY_MESSAGE = (
     "write remains the command for title-and-topic journals"
 )
 
-_SOURCE_KEYS = frozenset({"channel", "input", "persona", "message_id"})
-_PLACE_PROVENANCE = frozenset({"device", "stated", "carried"})
 _OCCURRED_PRECISIONS = frozenset({"year", "month", "day", "time"})
 
 # occurred.from / occurred.to 接受的形状：年、年-月、日、完整 date-time。
@@ -253,7 +330,7 @@ def _validate_occurred_bound(value: Any, field: str) -> str:
 
 def _validate_occurred(value: Any) -> Dict[str, str]:
     obj = _require_object(value, "occurred")
-    _reject_unknown_keys(obj, frozenset({"from", "to", "precision"}), "occurred")
+    _reject_unknown_keys(obj, _OCCURRED_KEYS, "occurred")
     for bound in ("from", "to"):
         if bound not in obj:
             raise _InvalidFragment(f"occurred.{bound} is required", {"field": f"occurred.{bound}"})
@@ -269,9 +346,7 @@ def _validate_occurred(value: Any) -> Dict[str, str]:
 
 def _validate_place(value: Any) -> Dict[str, Any]:
     obj = _require_object(value, "place")
-    _reject_unknown_keys(
-        obj, frozenset({"lat", "lon", "from", "observed_at", "carried_from"}), "place"
-    )
+    _reject_unknown_keys(obj, _PLACE_KEYS, "place")
     for key in ("lat", "lon", "from"):
         if key not in obj:
             raise _InvalidFragment(f"place.{key} is required", {"field": f"place.{key}"})
@@ -306,9 +381,6 @@ def _validate_place(value: Any) -> Dict[str, Any]:
             obj["carried_from"], "place.carried_from"
         )
     return normalized
-
-
-_REPLY_TO_KEYS = frozenset({"id", "version", "quote", "prompt", "by"})
 
 
 def _validate_reply_to(value: Any) -> List[Dict[str, Any]]:
@@ -393,7 +465,7 @@ def _validate_attachments(value: Any) -> List[Dict[str, Any]]:
                 f"{field} uses source_url; fragment add never touches the network",
                 {"field": field, "key": "source_url"},
             )
-        _reject_unknown_keys(obj, frozenset({"source_path", "description"}), field)
+        _reject_unknown_keys(obj, _ATTACHMENT_KEYS, field)
         if "source_path" not in obj:
             raise _InvalidFragment(
                 f"{field}.source_path is required", {"field": f"{field}.source_path"}

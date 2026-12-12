@@ -30,6 +30,7 @@ from ..lib.config import ensure_dirs
 from ..lib.errors import ErrorCode
 from ..lib.file_lock import FileLock, LockTimeoutError, get_journals_lock_path
 from ..lib.frontmatter import is_frontmatter_delimiter_line
+from ..lib.help_fields import FieldHelp
 from ..lib.journal_rewrite import normalize_lf, replace_with_retry
 from ..lib.paths import get_user_data_dir
 from ..lib.quote_check import quote_in_original
@@ -67,8 +68,33 @@ from .files import (
     verify_rendered_steward,
 )
 
-# The payload's own keys; everything else is refused by name.
-_ALLOWED_TOP_LEVEL = frozenset({"text", "expected_sha256", "withdrawn"})
+# The payload's own keys and the `steward write --help` field table share one
+# source (tools/lib/help_fields.py): the accepted key set is derived from the
+# table and the help renders the same table. Everything else is refused by name.
+STEWARD_WRITE_FIELDS: tuple[FieldHelp, ...] = (
+    FieldHelp(
+        "text",
+        "string",
+        "required",
+        "the whole steward file as steward show served it, or just the five "
+        "sections; frontmatter inside is ignored, never stored",
+    ),
+    FieldHelp(
+        "expected_sha256",
+        "string or null",
+        "required",
+        "the file_sha256 of the caller's last steward show; "
+        "null exactly when the file does not exist (first write)",
+    ),
+    FieldHelp(
+        "withdrawn",
+        "array",
+        "required",
+        "the item ids removed from this request, each 8 lowercase hex; exactly "
+        "the removed set, [] when none",
+    ),
+)
+_ALLOWED_TOP_LEVEL = frozenset(field.name for field in STEWARD_WRITE_FIELDS)
 
 _BOM = "﻿"
 

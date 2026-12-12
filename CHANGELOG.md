@@ -8,6 +8,21 @@ Versioning follows [`docs/VERSIONING.md`](docs/VERSIONING.md). Earlier explorato
 
 ### What users get
 
+- **The eight fragment/digest/steward subcommand `--help` texts now teach the
+  whole call.** `fragment add` / `fragment note` / `digest pending` /
+  `digest prepare` / `digest write` / `digest show` / `steward show` /
+  `steward write` each describe in `--help` what the command does (and whether
+  it is read-only), one row per JSON payload field with type, required-ness,
+  and the rule (nested keys indented), a runnable `life-index …` example, the
+  error codes the command itself returns with what to do on each, and — for
+  the read-only commands — the response fields a caller most needs. The field
+  names are not a second hand-copied list: each command's validator derives
+  its accepted-key set from the same table `--help` renders
+  (`tools/lib/help_fields.py`), and a contract test pins both directions, so
+  the help and the validator cannot drift apart. `docs/API.md` now states in
+  the fragment / digest / steward sections that fields and error codes are
+  authoritative in the commands' own `--help`, with the section as an
+  expansion of the same contract.
 - **The host agent can find the command that was actually installed.** Every
   real `sync-skill` delivery (`--install`, or a sync with `delivered=true`)
   now writes a `LAUNCHER.json` locator next to the delivered `SKILL.md`:

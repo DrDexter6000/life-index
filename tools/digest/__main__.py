@@ -19,13 +19,14 @@ from typing import Any, Dict
 
 from ..lib.config import ensure_dirs
 from ..lib.errors import ErrorCode
+from ..lib.help_fields import render_field_help
 from ..lib.json_output import emit_json
 from ..lib.stdin_text import read_stdin_utf8
 from .files import error_envelope
 from .pending import pending_digests
 from .prepare import prepare_day
 from .show import show_digest
-from .write import write_digest
+from .write import DIGEST_WRITE_FIELDS, write_digest
 
 
 def _load_payload(args: argparse.Namespace) -> Dict[str, Any]:
@@ -108,6 +109,142 @@ def _cmd_pending(args: argparse.Namespace) -> int:
     return 0 if result.get("success") else 1
 
 
+# The one runnable example, shared with the contract test that executes it:
+# the exact line shown in `--help` must be the command the test runs.
+PENDING_EXAMPLE = "life-index digest pending"
+
+_PENDING_EPILOG = (
+    "Read-only: the archive-wide work list. Days with fragments and no digest\n"
+    "(pending), stored digests that no longer match their day (stale), fragments\n"
+    "sitting in month folders their day's two-folder scan cannot see (misfiled).\n"
+    "No lock, no writes, no directories.\n"
+    "\n"
+    "Fields worth reading in the response:\n"
+    "    pending            days with fragments and no digest; writable says\n"
+    "                       whether digest write would accept the day now\n"
+    "    stale              days whose stored digest differs from the day as it is\n"
+    "                       now; reasons use the same kinds as write's E0901\n"
+    "    misfiled           fragments outside their attributed day's two month\n"
+    "                       folders; reported, never moved\n"
+    "    digest_problems    days whose digest file is not a readable day digest\n"
+    '    current_day        the day "now" belongs to under the configured boundary\n'
+    "    scan.complete      false means the answer is incomplete; unreadable_paths\n"
+    "                       names what could not be read\n"
+    "\n"
+    "Examples:\n"
+    f"    {PENDING_EXAMPLE}\n"
+    "    life-index digest pending --range 2026-03-01..2026-03-31\n"
+    "\n"
+    "Refusals (exit 1, one JSON envelope; success exits 0):\n"
+    "    E0001  --range is not A..B over calendar days, or A is after B\n"
+    "    E0003  the digest.day_boundary setting is invalid; fix config.yaml\n"
+)
+
+_PREPARE_EPILOG = (
+    "Read-only snapshot of one day: the fragments attributed to it, their byte\n"
+    "fingerprints, and the day's existing digest if any. No lock, no writes, no\n"
+    "directories. The returned snapshot is exactly what `digest write` accepts\n"
+    "back; `fragments` is the reading material for the body.\n"
+    "\n"
+    "Fields worth reading in the response:\n"
+    "    snapshot    send it back unchanged with digest write; complete must be\n"
+    "                true; inputs carries {id, path, sha256} per fragment; existing\n"
+    "                is the current digest's {id, revision, file_sha256} or null\n"
+    "    fragments   one entry per fragment of the day, in day order; text is the\n"
+    "                fragment's own words (notes split out) and sha256 is the\n"
+    "                fingerprint digest write will precondition on\n"
+    "    existing    information about the existing digest (or null); never a\n"
+    "                precondition by itself\n"
+    "    problems    what makes the day unwritable right now; non-empty means\n"
+    "                digest write will refuse\n"
+    "\n"
+    "Example:\n"
+    "    life-index digest prepare --date 2026-03-07\n"
+    "\n"
+    "Refusals (exit 1, one JSON envelope; success exits 0):\n"
+    "    E0001  --date is not a real calendar day in YYYY-MM-DD form\n"
+    "    E0003  the digest.day_boundary setting is invalid; fix config.yaml\n"
+)
+
+_WRITE_EPILOG = (
+    "Publish (or rewrite) one day's digest from a snapshot returned by\n"
+    "`digest prepare`. Write command, inside the journals lock: the digest file\n"
+    "is created or replaced only when the day still matches the echoed snapshot\n"
+    "and every claimed quote is verbatim.\n"
+    "\n"
+    "JSON payload fields (the accepted top-level keys; unknown keys are refused\n"
+    "by name; id / revision / kind / level / schema_version / inputs / written_at\n"
+    "are written by the tool and refused from a caller, as is written_by.note):\n"
+    f"{render_field_help(DIGEST_WRITE_FIELDS)}\n"
+    "\n"
+    "Start from a `digest prepare` response: date names the day, body is the\n"
+    "Markdown narrative, snapshot is prepare's snapshot echoed back unchanged. To\n"
+    "quote a fragment, end a blockquote's last line with the fragment id's first\n"
+    "8-32 hex characters in corner brackets; the words must be verbatim.\n"
+    "\n"
+    "Examples (the payload is long; file or stdin is the usual form):\n"
+    "    life-index digest write --data @digest.json\n"
+    "    life-index digest write --data - < digest.json\n"
+    "\n"
+    "Refusals (exit 1, one JSON envelope, error.code says which; success exits 0):\n"
+    "    E0001  the payload is not JSON / not UTF-8, or a field is broken as named;\n"
+    "           fix the named field and retry\n"
+    "    E0100  the payload file (--data-file or --data @file) does not exist\n"
+    "    E0003  the digest.day_boundary setting is invalid; fix config.yaml\n"
+    "    E0005  the journals lock timed out; wait a moment and retry\n"
+    "    E0905  the existing digest file is not a readable day digest; report it,\n"
+    "           do not retry or repair automatically\n"
+    "    E0902  a digest already exists for the day, or appeared while publishing;\n"
+    "           nothing was overwritten; run digest prepare again and rewrite\n"
+    "    E0903  the existing digest is not the revision this request expected; run\n"
+    "           digest prepare again and rewrite from its snapshot\n"
+    "    E0900  the day's fragments cannot be snapshotted completely; fix the named\n"
+    "           fragment problems and prepare again\n"
+    "    E0901  the day no longer matches the echoed snapshot; prepare again\n"
+    "    E0904  a claimed quote failed its check (details.reason names it); quote\n"
+    "           the fragment's words verbatim or drop the source marker\n"
+    "    E0202  the existing frontmatter cannot be rewritten without loss; report it\n"
+    "    E0200  a filesystem failure while staging or publishing; resolve it and\n"
+    "           retry with the same snapshot\n"
+)
+
+_SHOW_EPILOG = (
+    "Read-only: serve one stored day digest (or one stored earlier revision)\n"
+    "with its claimed-quote report, the live day's staleness, and the fragments\n"
+    "that reply to it. No lock, no writes, no directories. Select exactly one of\n"
+    "--date / --id.\n"
+    "\n"
+    "Fields worth reading in the response:\n"
+    "    digest      the served digest: id, revision, rel_path, body, and quotes;\n"
+    "                each quote's verified is true / false / source_unknown /\n"
+    "                source_ambiguous / source_missing, checked against the\n"
+    "                fragments as they are now\n"
+    "    revisions   stored earlier revisions with their own file_sha256\n"
+    "    stale       whether the live day differs from the digest's inputs\n"
+    "                (stale_reasons names the differences); null for a historical\n"
+    "                revision\n"
+    "    replies     fragments whose reply_to names this digest, with the revision\n"
+    "                each one answered\n"
+    "\n"
+    "Examples:\n"
+    "    life-index digest show --date 2026-03-07\n"
+    "    life-index digest show --id <digest id> --revision 1\n"
+    "\n"
+    "Refusals (exit 1, one JSON envelope; success exits 0):\n"
+    "    E0001  the selector is missing or doubled, or --date/--id/--revision is\n"
+    "           malformed\n"
+    "    E0003  the digest.day_boundary setting is invalid; fix config.yaml\n"
+    "    E0906  no digest exists for that day, or for that id\n"
+    "    E0905  the digest file (or the requested revision) is not a readable day\n"
+    "           digest, or two stored files claim the revision; report it, do not\n"
+    "           repair\n"
+    "    E0907  that revision was never stored; revisions_available lists what is\n"
+    "    E0908  more than one digest carries this id; report the duplicates\n"
+    "    E0909  no digest carries this id and the scan was incomplete; the answer\n"
+    "           is unknown, not missing\n"
+)
+
+
 def main() -> None:
     """CLI entry point."""
     parser = argparse.ArgumentParser(
@@ -128,6 +265,11 @@ Examples:
     pending_parser = subparsers.add_parser(
         "pending",
         help="Read-only work list: days missing a digest, stale digests, misfiled fragments",
+        description=(
+            "Read-only work list: days missing a digest, stale digests, misfiled fragments."
+        ),
+        epilog=_PENDING_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     pending_parser.add_argument(
         "--range",
@@ -138,6 +280,11 @@ Examples:
     prepare_parser = subparsers.add_parser(
         "prepare",
         help="Read-only snapshot of one day: its fragments, fingerprints and existing digest",
+        description=(
+            "Read-only snapshot of one day: its fragments, fingerprints and existing digest."
+        ),
+        epilog=_PREPARE_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     prepare_parser.add_argument("--date", required=True, help="The day to prepare, YYYY-MM-DD")
     prepare_parser.set_defaults(func=_cmd_prepare)
@@ -145,6 +292,9 @@ Examples:
     write_parser = subparsers.add_parser(
         "write",
         help="Publish (or rewrite) the day digest from a prepare snapshot",
+        description="Publish (or rewrite) the day digest from a prepare snapshot.",
+        epilog=_WRITE_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     input_group = write_parser.add_mutually_exclusive_group(required=True)
     input_group.add_argument(
@@ -156,6 +306,9 @@ Examples:
     show_parser = subparsers.add_parser(
         "show",
         help="Read-only: serve one stored day digest (or one stored earlier revision)",
+        description=("Read-only: serve one stored day digest (or one stored earlier revision)."),
+        epilog=_SHOW_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     selector = show_parser.add_mutually_exclusive_group(required=True)
     selector.add_argument("--date", help="The digest's day, YYYY-MM-DD")

@@ -36,6 +36,7 @@ from ..lib.entry_id import is_valid_entry_id, new_entry_id
 from ..lib.errors import ErrorCode
 from ..lib.file_lock import FileLock, LockTimeoutError, get_journals_lock_path
 from ..lib.frontmatter import frontmatter_rewrite_blocker
+from ..lib.help_fields import FieldHelp
 from ..lib.journal_rewrite import normalize_lf
 from ..lib.quote_check import quote_in_original
 from ..lib.revisions import (
@@ -73,17 +74,79 @@ from .files import (
 from .prepare import DaySnapshot, FragmentInput, day_differences, scan_day
 from .quotes import QuoteParse, parse_quotes, resolve_marker
 
-# The payload's own keys; everything else is refused by name.
-_ALLOWED_TOP_LEVEL = frozenset({"date", "body", "written_by", "snapshot"})
+# The payload's own keys and the `digest write --help` field table share one
+# source (tools/lib/help_fields.py): the accepted key sets are derived from the
+# table and the help renders the same table, so a field changed in one place
+# moves the other. Everything else is refused by name.
+_WRITTEN_BY_FIELDS: tuple[FieldHelp, ...] = (
+    FieldHelp("persona", "string", "1-3 together", "one non-blank line"),
+    FieldHelp("harness", "string", "1-3 together", "one non-blank line"),
+    FieldHelp("model", "string", "1-3 together", "one non-blank line"),
+)
+_WRITTEN_BY_KEYS = frozenset(field.name for field in _WRITTEN_BY_FIELDS)
+_SNAPSHOT_INPUT_FIELDS: tuple[FieldHelp, ...] = (
+    FieldHelp("id", "string", "required", "32 lowercase hex: the fragment's id"),
+    FieldHelp("path", "string", "required", "the fragment's rel_path"),
+    FieldHelp("sha256", "string", "required", "64 lowercase hex: that read's fingerprint"),
+)
+_SNAPSHOT_INPUT_KEYS = frozenset(field.name for field in _SNAPSHOT_INPUT_FIELDS)
+_SNAPSHOT_EXISTING_FIELDS: tuple[FieldHelp, ...] = (
+    FieldHelp("id", "string", "required", "the existing digest's id"),
+    FieldHelp("revision", "integer", "required", ">= 1"),
+    FieldHelp("file_sha256", "string", "required", "64 lowercase hex"),
+)
+_SNAPSHOT_EXISTING_KEYS = frozenset(field.name for field in _SNAPSHOT_EXISTING_FIELDS)
+_SNAPSHOT_FIELDS: tuple[FieldHelp, ...] = (
+    FieldHelp(
+        "complete",
+        "boolean",
+        "required",
+        "must be true; false sends the caller back to digest prepare",
+    ),
+    FieldHelp("day_boundary", "string", "required", "HH:MM exactly as prepare reported it"),
+    FieldHelp(
+        "inputs",
+        "array",
+        "required, non-empty",
+        "one entry per fragment of the day, from prepare",
+        _SNAPSHOT_INPUT_FIELDS,
+    ),
+    FieldHelp(
+        "existing",
+        "object or null",
+        "required",
+        "the day's digest at prepare time; null exactly for a first write",
+        _SNAPSHOT_EXISTING_FIELDS,
+    ),
+)
+_SNAPSHOT_KEYS = frozenset(field.name for field in _SNAPSHOT_FIELDS)
+
+DIGEST_WRITE_FIELDS: tuple[FieldHelp, ...] = (
+    FieldHelp("date", "string", "required", "the digest's day, YYYY-MM-DD"),
+    FieldHelp(
+        "body", "string", "required", "the Markdown narrative; LF endings, trimmed non-empty"
+    ),
+    FieldHelp(
+        "written_by",
+        "object",
+        "optional",
+        "who wrote it; the field is omitted entirely when absent",
+        _WRITTEN_BY_FIELDS,
+    ),
+    FieldHelp(
+        "snapshot",
+        "object",
+        "required",
+        "the digest prepare snapshot echoed back unchanged",
+        _SNAPSHOT_FIELDS,
+    ),
+)
+_ALLOWED_TOP_LEVEL = frozenset(field.name for field in DIGEST_WRITE_FIELDS)
 # Keys the tool writes; a caller that sends one is refused, never silently obeyed.
 _RESERVED_KEYS = frozenset(
     {"id", "revision", "kind", "level", "schema_version", "inputs", "written_at"}
 )
 _RESERVED_WRITTEN_BY_KEYS = frozenset({"note"})
-_SNAPSHOT_KEYS = frozenset({"complete", "day_boundary", "inputs", "existing"})
-_SNAPSHOT_INPUT_KEYS = frozenset({"id", "path", "sha256"})
-_SNAPSHOT_EXISTING_KEYS = frozenset({"id", "revision", "file_sha256"})
-_WRITTEN_BY_KEYS = frozenset({"persona", "harness", "model"})
 
 _WRITTEN_BY_THE_TOOL = "written by the tool: a caller never supplies it in a digest write payload"
 
@@ -998,6 +1061,7 @@ def _success_envelope(
 
 
 __all__ = [
+    "DIGEST_WRITE_FIELDS",
     "QuoteCheck",
     "WriteOutcome",
     "WriteRequest",

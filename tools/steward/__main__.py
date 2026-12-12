@@ -18,11 +18,12 @@ from typing import Any, Dict
 
 from ..lib.config import ensure_dirs
 from ..lib.errors import ErrorCode
+from ..lib.help_fields import render_field_help
 from ..lib.json_output import emit_json
 from ..lib.stdin_text import read_stdin_utf8
 from .files import error_envelope
 from .show import show_steward
-from .write import write_steward
+from .write import STEWARD_WRITE_FIELDS, write_steward
 
 
 def _load_payload(args: argparse.Namespace) -> Dict[str, Any]:
@@ -91,6 +92,77 @@ def _cmd_write(args: argparse.Namespace) -> int:
     return 0 if result.get("success") else 1
 
 
+# The one runnable example, shared with the contract test that executes it:
+# the exact line shown in `--help` must be the command the test runs.
+SHOW_EXAMPLE = "life-index steward show"
+
+_SHOW_EPILOG = (
+    "Read-only: serve the steward file alfred.md (the user-owned standing\n"
+    "document) as text plus parsed items, each item's source state against the\n"
+    "live fragments, its bare lines, and its stored revisions. Creates nothing:\n"
+    "a missing file is the normal pre-first-write state and returns exists=false,\n"
+    "not an error.\n"
+    "\n"
+    "Fields worth reading in the response:\n"
+    "    exists                false before the first write; nothing was created\n"
+    "    text / file_sha256    the file as last stored; write these back with\n"
+    "                          steward write together with expected_sha256\n"
+    "    items                 parsed items: id, section, text, and (for items\n"
+    "                          citing a fragment) source_state: unchanged / changed /\n"
+    "                          missing / ambiguous\n"
+    "    structure_valid /     grammar breaks with 1-based line numbers; a broken\n"
+    "    problems              file is still served, never repaired\n"
+    "    bare_lines            hand-written list lines stored without an id\n"
+    "    revisions             stored earlier versions under .revisions/\n"
+    "\n"
+    "Example:\n"
+    f"    {SHOW_EXAMPLE}\n"
+    "\n"
+    "Refusals (exit 1, one JSON envelope; success exits 0):\n"
+    "    E0200  the steward file exists but could not be read; report it, do not\n"
+    "           retry automatically\n"
+)
+
+_WRITE_EPILOG = (
+    "Replace the whole steward file from the caller's last read (whole-file round\n"
+    "trip: send the text `steward show` served plus the file_sha256 it reported).\n"
+    "Write command, inside the journals lock; the tool re-derives every frontmatter\n"
+    "key itself, so frontmatter inside text is ignored, never stored.\n"
+    "\n"
+    "JSON payload fields (the accepted top-level keys; unknown keys are refused\n"
+    "by name):\n"
+    f"{render_field_help(STEWARD_WRITE_FIELDS)}\n"
+    "\n"
+    "A first write may send nothing but the five section headers; unchanged items\n"
+    "are never re-verified, so only new and changed items need verbatim quotes.\n"
+    "\n"
+    "Examples (a first write inline; the usual round trip through a file):\n"
+    '    life-index steward write --data \'{"text":"## persona\\n\\n## about\\n## watch\\n'
+    '## rules\\n## open","expected_sha256":null,"withdrawn":[]}\'\n'
+    "    life-index steward write --data @alfred.json\n"
+    "    life-index steward write --data - < alfred.json\n"
+    "\n"
+    "Refusals (exit 1, one JSON envelope, error.code says which; success exits 0):\n"
+    "    E0001  the payload is not JSON / not UTF-8, or a field is broken as named;\n"
+    "           fix the named field and retry\n"
+    "    E0100  the payload file (--data-file or --data @file) does not exist\n"
+    "    E1000  the file is not the version this request expected (sha precondition,\n"
+    "           a file appearing while publishing, or a revision conflict); re-run\n"
+    "           steward show and write from what it serves\n"
+    "    E1001  the stored file or the request body breaks the stored grammar (line\n"
+    "           numbers named); a broken stored file is never rewritten - report it;\n"
+    "           fix the named request line(s) and retry\n"
+    "    E1002  a new or changed item failed its source or id check\n"
+    "           (details.reason names it); re-read the cited fragment and quote its\n"
+    "           words verbatim\n"
+    "    E1003  withdrawn does not exactly name the ids removed from the request;\n"
+    "           name each removed id (or put it back)\n"
+    "    E0202  the rendered file did not read back as intended; report it\n"
+    "    E0200  a filesystem failure; resolve it and retry the same request\n"
+    "    E0005  the journals lock timed out; wait a moment and retry\n"
+)
+
+
 def main() -> None:
     """CLI entry point."""
     parser = argparse.ArgumentParser(
@@ -111,12 +183,22 @@ Examples:
     show_parser = subparsers.add_parser(
         "show",
         help="Read-only: serve the steward file, its items' source states and its revisions",
+        description=(
+            "Read-only: serve the steward file, its items' source states and its revisions."
+        ),
+        epilog=_SHOW_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     show_parser.set_defaults(func=_cmd_show)
 
     write_parser = subparsers.add_parser(
         "write",
         help="Replace the steward file from the caller's last read (whole-file round trip)",
+        description=(
+            "Replace the steward file from the caller's last read (whole-file round trip)."
+        ),
+        epilog=_WRITE_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     input_group = write_parser.add_mutually_exclusive_group(required=True)
     input_group.add_argument(

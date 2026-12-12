@@ -1033,6 +1033,10 @@ python -m tools.write_journal confirm --journal "Journals/2026/03/life-index_202
 
 ## fragment
 
+字段与错误码以命令自己的 `--help` 为准（`life-index fragment add --help`、
+`life-index fragment note --help`，随程序同一版本下发）；本节是对同一契约的
+展开说明。
+
 ### 端点
 
 ```bash
@@ -1279,6 +1283,9 @@ metadata cache、on-this-day）只取原文；`fragment add` 去重只比较原�
 ---
 
 ## digest
+
+字段与错误码以命令自己的 `--help` 为准（`life-index digest pending --help` /
+`prepare` / `write` / `show`，随程序同一版本下发）；本节是对同一契约的展开说明。
 
 ### 端点
 
@@ -1710,6 +1717,10 @@ fingerprint）、已存的历史修订清单、正文里声明的引用及其现
 ---
 
 ## steward
+
+字段与错误码以命令自己的 `--help` 为准（`life-index steward show --help` /
+`life-index steward write --help`，随程序同一版本下发）；本节是对同一契约的
+展开说明。
 
 ### 端点
 
