@@ -34,7 +34,6 @@ Shared infrastructure library for all Life Index atomic tools.
 
 - **attachment.py**: Attachment normalization for write-input and stored-metadata modes. Extracted from frontmatter.py.
 - **config.py**: Centralized configuration, paths, templates. All paths use `pathlib.Path` for cross-platform compatibility.
-- **entity_cache.py**: SQLite-backed lookup cache helper for entity graph. Round 7 Phase 1 提供 `is_cache_fresh()` + `resolve_entity_cached()`；当前 search/write 主热路径主要使用 `entity_runtime.py`。
 - **entity_candidates.py**: Write-time entity candidate extraction (Round 7 Phase 2). Covers frontmatter + content body alias matching via runtime view.
 - **entity_graph.py**: YAML entity graph load/save/resolve. Foundational module for entity operations. `load_entity_graph()` memoizes the validated parse per resolved path and file `(mtime_ns, size)` and returns a deep copy, so repeated loads in one process skip YAML parsing while in-place caller edits cannot corrupt the memo; `save_entity_graph()` updates the memo.
 - **entity_relations.py**: Relation vocabulary normalization (Round 7 Phase 3). Canonical mapping + alias helper for search/review/check.
@@ -87,7 +86,6 @@ Shared infrastructure library for all Life Index atomic tools.
 | config.py | ALL tools | ✅ 活跃 | 路径 SSOT |
 | content_analysis.py | write_journal | ✅ 活跃 | |
 | chinese_tokenizer.py | search_journals (fts_search, fts_update, keyword_pipeline) | ✅ 活跃 | Round 8 Phase 1 新增：jieba 中文分词模块（index/query 双模式） |
-| entity_cache.py | entity_runtime 相关 helper / tests | ✅ 活跃 | Round 7 Phase 1 已落地 cache-first helper，但不是当前 search/write 主热路径 |
 | entity_candidates.py | write_journal | ✅ 活跃 | Round 7 Phase 2 新增：write-time candidate extraction |
 | entity_graph.py | write_journal, entity tool, entity_runtime | ✅ 活跃 | Round 7 Phase 1 runtime view 底层 |
 | entity_relations.py | entity_runtime, check, review | ✅ 活跃 | Round 7 Phase 3 新增：relation vocabulary normalization |

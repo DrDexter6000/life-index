@@ -483,7 +483,6 @@ class TestBoostDecayPlaceholder:
         forbidden_modules = [
             "tools.lib.search_constants",
             "tools.search_journals",
-            "tools.eval.calibrate",
         ]
         for module_name in forbidden_modules:
             try:

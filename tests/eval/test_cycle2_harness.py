@@ -1,139 +1,14 @@
 """Cycle2 multi-signal eval harness tests.
 
-A5 TDD RED tests: validate cycle2 fixture loading, per-category R@5/MRR@5
-metrics, and baseline delta output shape.
+Per-category R@5/MRR@5 metrics and baseline delta output shape for the
+cycle2 multi-signal eval (A5), implemented directly in ``tools/eval/run_eval.py``.
 """
 
 import json
 from pathlib import Path
 
-import pytest
-
-
-@pytest.fixture
-def cycle2_fixture_dir(tmp_path: Path) -> Path:
-    fixture_dir = tmp_path / "gold" / "cycle2-multi-signal"
-    fixture_dir.mkdir(parents=True)
-
-    c1_queries = [
-        {
-            "id": "C2-C1-001",
-            "query": "Python code",
-            "category": "C1_keyword_exact",
-            "expected": {"min_results": 1, "must_contain_title": ["Life Index"]},
-        },
-        {
-            "id": "C2-C1-002",
-            "query": "integration testing",
-            "category": "C1_keyword_exact",
-            "expected": {"min_results": 1},
-        },
-    ]
-    c2_queries = [
-        {
-            "id": "C2-C2-001",
-            "query": "feeling exhausted",
-            "category": "C2_paraphrase",
-            "expected": {"min_results": 1},
-        },
-    ]
-    c3_queries = [
-        {
-            "id": "C2-C3-001",
-            "query": "last Saturday",
-            "category": "C3_temporal",
-            "expected": {"min_results": 1},
-        },
-    ]
-    c4_queries = [
-        {
-            "id": "C2-C4-001",
-            "query": "Dexter Life Index discussion",
-            "category": "C4_entity_heavy",
-            "expected": {"min_results": 1},
-        },
-        {
-            "id": "C2-C4-002",
-            "query": "OpenClaw project",
-            "category": "C4_entity_heavy",
-            "expected": {"min_results": 1},
-        },
-    ]
-
-    (fixture_dir / "C1_keyword_exact.json").write_text(
-        json.dumps(c1_queries, ensure_ascii=False), encoding="utf-8"
-    )
-    (fixture_dir / "C2_paraphrase.json").write_text(
-        json.dumps(c2_queries, ensure_ascii=False), encoding="utf-8"
-    )
-    (fixture_dir / "C3_temporal.json").write_text(
-        json.dumps(c3_queries, ensure_ascii=False), encoding="utf-8"
-    )
-    (fixture_dir / "C4_entity_heavy.json").write_text(
-        json.dumps(c4_queries, ensure_ascii=False), encoding="utf-8"
-    )
-    return fixture_dir
-
-
-class TestCycle2FixtureLoader:
-    def test_load_cycle2_queries_returns_all_categories(self, cycle2_fixture_dir: Path) -> None:
-        from tools.eval.cycle2_loader import load_cycle2_queries
-
-        queries = load_cycle2_queries(cycle2_fixture_dir)
-
-        categories = {q["category"] for q in queries}
-        assert categories >= {
-            "C1_keyword_exact",
-            "C2_paraphrase",
-            "C3_temporal",
-            "C4_entity_heavy",
-        }
-
-    def test_load_cycle2_queries_preserves_fixture_shape(self, cycle2_fixture_dir: Path) -> None:
-        from tools.eval.cycle2_loader import load_cycle2_queries
-
-        queries = load_cycle2_queries(cycle2_fixture_dir)
-
-        for q in queries:
-            assert "id" in q
-            assert "query" in q
-            assert "category" in q
-            assert "expected" in q
-            assert isinstance(q["expected"], dict)
-            assert "min_results" in q["expected"]
-
-    def test_load_cycle2_queries_count_matches_fixture(self, cycle2_fixture_dir: Path) -> None:
-        from tools.eval.cycle2_loader import load_cycle2_queries
-
-        queries = load_cycle2_queries(cycle2_fixture_dir)
-
-        assert len(queries) == 6
-
-    def test_load_cycle2_queries_empty_dir_raises(self, tmp_path: Path) -> None:
-        from tools.eval.cycle2_loader import load_cycle2_queries
-
-        empty_dir = tmp_path / "empty_gold"
-        empty_dir.mkdir()
-        with pytest.raises(FileNotFoundError):
-            load_cycle2_queries(empty_dir)
-
 
 class TestCycle2PerCategoryMetrics:
-    def test_per_category_recall_at_5(self, cycle2_fixture_dir: Path) -> None:
-        from tools.eval.cycle2_loader import load_cycle2_queries
-
-        queries = load_cycle2_queries(cycle2_fixture_dir)
-
-        by_category: dict[str, list] = {}
-        for q in queries:
-            by_category.setdefault(q["category"], []).append(q)
-
-        for category, items in by_category.items():
-            assert len(items) >= 1, f"Category {category} has no queries"
-            for item in items:
-                assert "expected" in item
-                assert "min_results" in item["expected"]
-
     def test_per_category_mrr_at_5(self, tmp_path: Path, monkeypatch) -> None:
         from tools.eval.run_eval import run_evaluation
 

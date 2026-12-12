@@ -8,7 +8,8 @@ Covers:
   4. expected_titles_add / must_contain_title_override post-overlay dict
   5. broad_eval query preserves mode/predicate
   6. Unknown future fields preserved
-  7. run_eval.py does not import eval_query_specs / QuerySpec
+  7. Dependency direction: eval_query_specs never imports run_eval, and
+     run_eval._build_ir_eval_section imports eval_query_specs explicitly
 """
 
 from __future__ import annotations
@@ -332,28 +333,97 @@ class TestUnknownFieldPreservation:
 
 
 # ---------------------------------------------------------------------------
-# 7. Runtime integration check
+# 7. Dependency direction / runtime integration check
 # ---------------------------------------------------------------------------
 
 
-class TestRuntimeIsolation:
-    """run_eval.py must not import eval_query_specs or QuerySpec."""
+class TestEvalQuerySpecsDependencyDirection:
+    """Dependency-direction and runtime contract between run_eval and
+    eval_query_specs.
 
-    def test_run_eval_no_import(self) -> None:
-        import importlib
+    - ``eval_query_specs`` must not import ``run_eval`` (no reverse cycle:
+      run_eval is the consumer, eval_query_specs is the typed loader).
+    - ``run_eval._build_ir_eval_section`` must import ``eval_query_specs``
+      explicitly (no string-obfuscated dynamic import) and execute cleanly.
+    """
 
-        run_eval = importlib.import_module("tools.eval.run_eval")
-        source = Path(run_eval.__file__).read_text(encoding="utf-8")
-        assert "eval_query_specs" not in source
-        assert "QuerySpec" not in source
+    @staticmethod
+    def _collected_imports(module_path: Path) -> set[str]:
+        import ast
 
-    def test_main_no_import(self) -> None:
-        main_path = Path("tools/eval/__main__.py")
-        if not main_path.exists():
-            pytest.skip("__main__.py does not exist")
-        source = main_path.read_text(encoding="utf-8")
-        assert "eval_query_specs" not in source
-        assert "QuerySpec" not in source
+        tree = ast.parse(module_path.read_text(encoding="utf-8"))
+        imports: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imports.update(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                imports.add(node.module)
+        return imports
+
+    def test_eval_query_specs_does_not_import_run_eval(self) -> None:
+        import tools.eval.eval_query_specs as eval_query_specs
+
+        imports = self._collected_imports(Path(eval_query_specs.__file__))
+        reverse = {name for name in imports if name == "tools.eval.run_eval"}
+        assert not reverse, f"eval_query_specs must not import run_eval: found {reverse}"
+
+    def test_run_eval_build_ir_eval_section_imports_specs_explicitly(self) -> None:
+        import inspect
+
+        import tools.eval.run_eval as run_eval
+
+        func_source = inspect.getsource(run_eval._build_ir_eval_section)
+        assert (
+            "from tools.eval.eval_query_specs import" in func_source
+        ), "_build_ir_eval_section must import eval_query_specs explicitly"
+        assert (
+            "importlib" not in func_source
+        ), "_build_ir_eval_section must not load eval_query_specs via dynamic importlib"
+        assert "__import__" not in func_source
+
+    def test_run_eval_build_ir_eval_section_executes_cleanly(self) -> None:
+        from tools.eval.eval_doc_catalog import DocRecord, make_doc_id_from_route
+        from tools.eval.run_eval import _build_ir_eval_section
+
+        route = "Journals/2026/01/2026-01-01.md"
+        doc_id = make_doc_id_from_route(route)
+        queries = [
+            {
+                "id": "IR-001",
+                "query": "alpha",
+                "category": "test",
+                "description": "runtime check query",
+                "expected": {"min_results": 1, "must_contain_title": ["Doc One"]},
+            },
+            {
+                "id": "IR-002",
+                "query": "nothing matches",
+                "category": "test",
+                "description": "negative query",
+                "expected": {"min_results": 0},
+            },
+        ]
+        catalog = [
+            DocRecord(
+                doc_id=doc_id,
+                title="Doc One",
+                date="2026-01-01",
+                journal_route_path=route,
+            )
+        ]
+
+        section = _build_ir_eval_section(
+            queries=queries,
+            per_query=[],
+            doc_catalog=catalog,
+            result_dict={},
+        )
+
+        assert section["artifacts"]["qrels"]["IR-001"] == {doc_id: 1}
+        assert section["artifacts"]["qrels"]["IR-002"] == {}
+        assert section["qrel_coverage"]["total_queries"] == 2
+        assert section["qrel_coverage"]["resolved"] == 1
+        assert section["qrel_coverage"]["negative"] == 1
 
 
 # ---------------------------------------------------------------------------

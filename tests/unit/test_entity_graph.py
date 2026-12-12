@@ -241,23 +241,6 @@ class TestEntityGraphPersistence:
         assert resolved["id"] == "mama"
 
 
-class TestEntityCache:
-    def test_build_and_query_entity_cache(self, tmp_path: Path) -> None:
-        from tools.lib.entity_cache import build_entity_cache, query_entity_cache
-        from tools.lib.entity_graph import save_entity_graph
-
-        graph_path = tmp_path / "entity_graph.yaml"
-        db_path = tmp_path / "entity_cache.db"
-        payload = _sample_entity_graph()["entities"]
-        save_entity_graph(payload, graph_path)
-
-        build_entity_cache(graph_path, db_path)
-        results = query_entity_cache(db_path, "婆婆")
-
-        assert len(results) == 1
-        assert results[0]["id"] == "mama"
-
-
 class TestEntityCli:
     def test_entity_list_cli(self, isolated_data_dir: Path, monkeypatch, capsys) -> None:
         from tools import __main__

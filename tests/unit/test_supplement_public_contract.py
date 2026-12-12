@@ -9,8 +9,6 @@ Contract:
   1. ``--semantic-policy supplement`` is rejected by argparse before search runs.
   2. ``hierarchical_search`` ``semantic_policy`` annotation admits only
      ``hybrid`` and ``fallback``.
-  3. ``tools.search_journals.supplement_policy`` does not export public default
-     names such as ``SEMANTIC_POLICY`` or ``MAX_RESULTS``.
 
 Tests must not require real user data or semantic model downloads.
 """
@@ -110,70 +108,3 @@ class TestHierarchicalSearchPolicyAnnotation:
         assert (
             "supplement" not in allowed
         ), "'supplement' must not appear in semantic_policy Literal annotation"
-
-
-# ---------------------------------------------------------------------------
-# 3. supplement_policy does not export public default names
-# ---------------------------------------------------------------------------
-
-
-class TestSupplementPolicyNoPublicDefaults:
-    """``tools.search_journals.supplement_policy`` must not export public
-    default names such as ``SEMANTIC_POLICY`` or ``MAX_RESULTS``."""
-
-    def test_no_semantic_policy_export(self):
-        import tools.search_journals.supplement_policy as sp
-
-        assert not hasattr(
-            sp, "SEMANTIC_POLICY"
-        ), "supplement_policy must not export SEMANTIC_POLICY"
-
-    def test_no_max_results_export(self):
-        import tools.search_journals.supplement_policy as sp
-
-        assert not hasattr(sp, "MAX_RESULTS"), "supplement_policy must not export MAX_RESULTS"
-
-    def test_no_public_all_export(self):
-        """``__all__`` must not contain supplement-mode constants."""
-        import tools.search_journals.supplement_policy as sp
-
-        if hasattr(sp, "__all__"):
-            public_names = set(sp.__all__)
-        else:
-            # No __all__ means every non-underscore name is public
-            public_names = {
-                name for name in dir(sp) if not name.startswith("_") and not name.startswith("__")
-            }
-
-        forbidden = {"SEMANTIC_POLICY", "MAX_RESULTS", "SUPPLEMENT_MODE"}
-        leaked = public_names & forbidden
-        assert not leaked, f"supplement_policy exports forbidden names: {leaked}"
-
-    def test_only_private_helpers_exported(self):
-        """Module should only export underscore-prefixed helpers.
-
-        ``from __future__ import annotations`` and ``from typing import ...``
-        leak into ``dir()`` as public names; we filter those out so the test
-        targets business-logic exports only.
-        """
-        import typing
-
-        import tools.search_journals.supplement_policy as sp
-
-        typing_names = set(dir(typing))
-
-        if hasattr(sp, "__all__"):
-            public_names = {n for n in sp.__all__ if not n.startswith("_")}
-        else:
-            public_names = {
-                name
-                for name in dir(sp)
-                if not name.startswith("_")
-                and not name.startswith("__")
-                and name not in typing_names
-                and name != "annotations"
-            }
-
-        assert (
-            not public_names
-        ), f"supplement_policy should have no public exports, found: {public_names}"

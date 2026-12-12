@@ -464,7 +464,6 @@ BOOST_DECAY_FORBIDDEN_FILES = {
     REPO_ROOT / "tools" / "search_journals" / "core.py",
     REPO_ROOT / "tools" / "search_journals" / "__main__.py",
     REPO_ROOT / "tools" / "search_journals" / "ranking.py",
-    REPO_ROOT / "tools" / "eval" / "calibrate.py",
 }
 
 
