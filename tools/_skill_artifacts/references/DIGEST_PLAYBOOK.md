@@ -2,7 +2,7 @@
 
 `digest` 把某个归属日的碎片整理成**宿主 agent 自己写的一天叙述**。碎片记录的是用户
 的原话，是这条档案的记录本身；digest 是建立在这些原话之上的整理稿。命令细节与响应
-字段见 `docs/API.md` 的 `digest` 一节，存储形态与引用语法见 `docs/ARCHITECTURE.md`。
+字段运行 `life-index digest <子命令> --help` 查看。
 
 ## 一条 day digest 是什么
 
@@ -80,10 +80,9 @@ marker_outside_quote`）；普通正文里的标记（例如指路用的引用�
 
 - 标记行的前缀越长越不容易撞车；两条碎片前缀相同时工具会拒绝（`E0904
   source_ambiguous`）并给出候选，换更长的前缀即可。
-- 引文必须是被引碎片**原文**的逐字子串：不改一个字、不加省略号、不合并两句话、
-  不改空白。工具不做任何模糊匹配。
-- **note 里的文字不是用户的原话**，因此不能被引用（引用它会被拒为
-  `quote_not_found`）。note 是更正，可以写进叙述，但不能放进带标记的引用里。
+- 引文必须是被引碎片**原文**的逐字子串——逐字引用规则（先 `journal get` 抄原文、
+  不做模糊匹配、note 文字不算原话）见 [Fragment playbook](FRAGMENT_PLAYBOOK.md)；
+  引用 note 里的文字会被拒为 `quote_not_found`。
 - **没有标记的块引用是普通 Markdown**：不检查、不会拒绝。写完后看 `digest write`
   响应里的 `unchecked_blockquotes`（每项一个 `body_line`），确认哪些块没有被当成
   引用检查——如果那本该是一句引用，补上标记再写一次。

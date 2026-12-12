@@ -18,7 +18,7 @@ triggers:
 # Life Index Agent Skill
 
 > **Authority Chain**: `bootstrap-manifest.json` 是 freshness / authority anchor。涉及安装、升级、repair、环境判断时，必须先刷新 `bootstrap-manifest.json`，再按其 `required_authority_docs` 刷新对应文档，然后才允许 sync checkout 或 route 判断。
-> **工具参数与错误码**: 详见 [API.md](docs/API.md)
+> **工具参数与错误码**: 以已安装命令的 `life-index <command> --help` 为准
 > **平台边界**: `CHARTER.md §1.10` 独占闭合 Core 准入域；`docs/ARCHITECTURE.md` 的 `PLATFORM-SSOT:PUBLIC-COMMAND-CLASSIFICATION` 命名块独占 public route 的精确分类。Distribution/Host Operations 即使与 Core 同包分发也属于 non-Core；`weather` 是 #166 跟踪的 Legacy External Adapter。本 Skill 不复制域目录或命令分类表。
 
 <!-- PLATFORM-SSOT:HOST-AGENT-ROUTING:START -->
@@ -48,7 +48,7 @@ triggers:
 | 历史同日 | "去年今天在做什么"、"历史上的今天"、"on-this-day"、"历史同日" | `on_this_day` |
 | 编辑日志 | "修改日志"、"补充日记"、"更新记录"、"edit journal"、"update log"、"查看修订历史"、"编辑记录" | `edit_journal` |
 | 实体图谱 | "列出实体"、"解析人物关系"、"谁是谁的..."、"整理人物"、"entity graph" | `entity`——维护与访谈从工作流7的速查入口进（[Entity maintenance playbook](references/ENTITY_MAINTENANCE_PLAYBOOK.md)） |
-| 历史照片导入复核 | 批量导入历史照片、"photo import" | 按 [Historical photo import review playbook](references/PHOTO_IMPORT_REVIEW_PLAYBOOK.md) 走 plan → validate/stage → confirm → review → run；精确参数与错误码在 `docs/API.md` |
+| 历史照片导入复核 | 批量导入历史照片、"photo import" | 按 [Historical photo import review playbook](references/PHOTO_IMPORT_REVIEW_PLAYBOOK.md) 走 plan → validate/stage → confirm → review → run；精确参数与错误码运行 `life-index import --help` 查看 |
 | 生成摘要 | "生成摘要"、"月度总结"、"年度总结"、"generate summary" | `life-index abstract` / `tools.generate_index` |
 | 定时报告 | 日报/周报/月报/年报 | Life Index 无内置 scheduler；由宿主平台定时能力编排 CLI |
 
@@ -66,7 +66,7 @@ triggers:
 **安装 / 首次验证 / 故障恢复指针**：
 - 首次安装、upgrade、repair、fresh install 判断 → 读 `AGENT_ONBOARDING.md`，运行 `bootstrap --json`，按 `execution_policy` / `needs_human` / `safe_next_steps` 执行
 - `ModuleNotFoundError`、venv 损坏、`health` 异常、Windows 首次写入转义问题 → 先回到 `bootstrap --json` 输出，不自行扩写 repair 决策树
-- 写入成功后的状态字段解释（`needs_confirmation` / `index_status` / `side_effects_status` / 附件处理计数）→ 读 `docs/API.md` 中 `write_journal` 返回语义
+- 写入成功后的状态字段解释（`needs_confirmation` / `index_status` / `side_effects_status` / 附件处理计数）→ 运行 `life-index write --help` 查看返回语义
 - If an installed Skill cannot access repository docs, run the exact `life-index <command> --help` for that installed command and do not guess options.
 **会话 freshness / 运维纪律（升级摩擦 UF-1 + Ops）**：
 - 升级先运行 `life-index upgrade --plan --json`；`--apply` 只会只读诊断并返回 no-op 或 `UPGRADE_REINSTALL_REQUIRED`，后者须按 `AGENT_ONBOARDING.md` 新建 dedicated install，保持现有环境、checkout 与用户数据不动。
@@ -179,12 +179,12 @@ life-index fragment add --data '{"text":"用户刚说的话，一字不改"}'
 **仅当用户明确要求一篇带标题的日志（"写一篇日志"、"写日记"、"write a journal entry"）时使用；默认记录走工作流1；本节全部规则仅适用于 `write`。**
 
 1. **解析意图**：title, content, date, topic；**提取元数据**：mood(1-3个)、tags、people、project（提取不到传空值如 `"people": []`）；**生成摘要**：abstract ≤100字
-2. **调用工具**：`write_journal` 包含所有必填字段（title/content/date/abstract/topic/mood/tags 必须有值）；完整字段表与类型见 `docs/API.md` 或 `life-index write --help`；topic 合法值 SSOT 是 `tools/lib/topics.py`；payload 很长时可用 `--data @entry.json`
+2. **调用工具**：`write_journal` 包含所有必填字段（title/content/date/abstract/topic/mood/tags 必须有值）；完整字段表与类型运行 `life-index write --help` 查看；payload 很长时可用 `--data @entry.json`
 3. **地点/天气**：从自然语言提取的值作为结构化参数传入；trim 后非空的参数为权威值，空白/缺失才允许 Core 使用对应默认值；正文 marker 行保持普通原文
 4. **检查确认**（⚠️ 最常见错误：直接跳过）：`needs_confirmation` 为 true？→ 展示 `confirmation_message` → 等待用户"是否正确？"
 5. **澄清规则**：分不清"新写一篇"还是"修改已有日志"，或无法负责任地构造最小可写 payload → 先澄清，不得把缺失的用户意图留给工具运行时"猜"
 6. **失败与后续**：tool failure 不得假装已保存；`journal_commit.status == "complete"` 即已持久化，即使后续步骤失败也绝不能再次 write 创建同一篇日志；write 成功但用户拒绝自动补全值 → 走上面的 Correction Flow，不得把已成功写入重新表述为"写入失败"；必须区分：未保存 / 已保存但待确认 / 已保存但存在降级 side effects
-7. **返回语义指针**：`write_journal` 的 `needs_confirmation` / `index_status` / `side_effects_status` / `fts_row` / `mark_pending` / 附件处理计数的权威解释在 `docs/API.md`；派生索引的新鲜度与工具外修改边界在 `docs/ARCHITECTURE.md` 的 *Metadata cache freshness*
+7. **返回语义指针**：`write_journal` 的 `needs_confirmation` / `index_status` / `side_effects_status` / `fts_row` / `mark_pending` / 附件处理计数运行 `life-index write --help` 查看权威解释
 8. **附件**：content 中的本地文件路径自动检测；媒体交付用 `life-index attachment --help`（`attachment media <path> --variant thumbnail|preview|original`；GUI/backend 必须走该 CLI 契约，不直接读数据目录）
 
 ### 工作流2: 检索日志
@@ -226,7 +226,7 @@ Aggregation And Heuristic Evidence。不得把 `search_journals.total_found` 直
 2. **确认修改**：展示当前内容，明确修改范围；不清楚用户要 append、replace 还是 metadata update → 先澄清；听起来更像"新增一段人生记录" → 切回记录 vs 编辑澄清（新建默认录碎片，只有显式要求标题日志才走 `write`）
 3. **执行编辑**：`edit_journal`；edit tool 执行失败不得宣称修改已成功
 4. **如修改地点**：必须同时更新 location 和 weather——先 `query_weather` 获取新天气，失败可由 Agent 手动联网查询后再一起更新；coupled-field prerequisite（如新地点对应天气）尚未解决时，不得把 edit 当作可安全执行；journal mutation 完成但 weather alignment 未完成时，诚实区分"编辑状态"和"字段语义对齐状态"
-5. **`E0202` fail-closed**：`edit` 返回 `E0202` 且 `details.reason` 为 `unreadable` 或 `not_round_trippable` 时，告诉用户是哪个文件、为什么（该 frontmatter 无法在不丢失内容的前提下重写）；**不要重试，也不要改用其它方式修复该文件**，除非用户明确要求（规则见 `docs/ARCHITECTURE.md` 的 *Frontmatter 重写边界*）
+5. **`E0202` fail-closed**：`edit` 返回 `E0202` 且 `details.reason` 为 `unreadable` 或 `not_round_trippable` 时，告诉用户是哪个文件、为什么（该 frontmatter 无法在不丢失内容的前提下重写）；**不要重试，也不要改用其它方式修复该文件**，除非用户明确要求（运行 `life-index edit --help` 查看重写边界规则）
 
 ### 工作流4: 生成摘要
 
@@ -253,14 +253,14 @@ Aggregation And Heuristic Evidence。不得把 `search_journals.total_found` 直
 ### 工作流7: 实体图谱访谈（实体维护速查）
 
 任何"检查/维护/整理实体图谱"任务，第一步先运行 `life-index health --json`。若 `data.upgrade_freshness.suggested_refresh_step` 存在，只运行该只读 `life-index upgrade --plan --json` 指针并按返回的 `AGENT_ONBOARDING.md` 处理；然后看 `data.entity_maintenance.traffic_light`、`pending_count` 和 `next_step.command`。绿灯且无待决即可结束；黄/红灯再运行 `life-index entity audit --json`，按返回的 `next_step` 进入访谈或 `--preview`。
-建议自由，**写入必须有人判**（逐条确认或批量授权均可）；完整访谈（筛 → 荐 → 问 → 写）、实体档案回报、冷启动、批量录入与维护节律都在 [Entity maintenance playbook](references/ENTITY_MAINTENANCE_PLAYBOOK.md)；契约见 `docs/API.md` 与 `docs/ENTITY_GRAPH.md`。
+建议自由，**写入必须有人判**（逐条确认或批量授权均可）；完整访谈（筛 → 荐 → 问 → 写）、实体档案回报、冷启动、批量录入与维护节律都在 [Entity maintenance playbook](references/ENTITY_MAINTENANCE_PLAYBOOK.md)；契约运行 `life-index entity --help` 查看。
 
 ### 工作流8: 备份与灾难恢复
 
 1. **备份**：`life-index backup --dest DEST --full`；仅当 `success=true` 且 `recovery_manifest_path` 指向 timestamped backup 内的 `.life-index-recovery-manifest.json` 才算 complete；`files_excluded` 把 journals、attachments 或 `entity_graph.yaml` 全部排除时不算成功，也不得用 exclude pattern 移除它们。
 2. **恢复**：只恢复到已证明不存在或完全为空的目录（设为 `LIFE_INDEX_DATA_DIR` 后运行 `life-index backup --restore BACKUP_PATH`）；非空目标必须停止处理，不 overlay、不手工绕过保护。
 3. **重建与验证**：恢复成功后 `life-index index --rebuild` + `life-index generate-index --rebuild`，用已知关键词 `life-index search` 验证，最后 `life-index verify --json`。
-4. **失败判断**：copy/hash/manifest 校验失败即不 complete，如实报告 `errors[]` 中的具体 artifact 并停止，不宣称灾备成功；`legacy_unverified` 的 warning 原样呈现，不升格为 verified。完整 manifest 边界与失败规则见 `life-index backup --help` 与 `docs/API.md`。
+4. **失败判断**：copy/hash/manifest 校验失败即不 complete，如实报告 `errors[]` 中的具体 artifact 并停止，不宣称灾备成功；`legacy_unverified` 的 warning 原样呈现，不升格为 verified。完整 manifest 边界与失败规则见 `life-index backup --help`。
 
 ### 响应中的 events 和 _trace
 
@@ -273,11 +273,6 @@ Aggregation And Heuristic Evidence。不得把 `search_journals.total_found` 直
 
 | 文档 | 用途 |
 |------|------|
-| [bootstrap-manifest.json](bootstrap-manifest.json) | authority / freshness 锚点；先刷新它，再按 `required_authority_docs` 获取当前权威文档 |
-| [AGENT_ONBOARDING.md](AGENT_ONBOARDING.md) | 一页 bootstrap 执行入口；按 `execution_policy` / `needs_human` / `safe_next_steps` 操作 |
-| [API.md](docs/API.md) | 工具 API 接口、参数详情、错误码与恢复策略 |
-| [ARCHITECTURE.md](docs/ARCHITECTURE.md) | 架构设计、核心原则、关键决策；**§1.5 定义人-Agent-CLI 三层信息流交互范式** |
-| [ENTITY_GRAPH.md](docs/ENTITY_GRAPH.md) | 实体图谱契约与操作规范 |
 | [Fragment playbook](references/FRAGMENT_PLAYBOOK.md) | 碎片记录与 `fragment note` 更正的边界、读回与幂等细节 |
 | [Digest playbook](references/DIGEST_PLAYBOOK.md) | 一天的整理稿（`digest`）：循环、引用标记、回复、红线 |
 | [Steward playbook](references/STEWARD_PLAYBOOK.md) | 用户的常设文档 alfred.md（`steward`）：会话开头、条目语法、收养手写行、红线 |

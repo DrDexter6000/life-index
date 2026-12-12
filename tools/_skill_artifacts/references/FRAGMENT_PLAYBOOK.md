@@ -48,8 +48,7 @@ life-index fragment add --data-file fragment.json   # Windows 大 payload 用文
 ## 更正（fragment note）
 
 用户确认某条碎片里的话**说错了**（"是周二，不是周一"）时，不改原话——用
-`fragment note` 把更正记在原话旁边。存储语法归 `docs/ARCHITECTURE.md`
-（*碎片更正 note 存储形态*）；操作规则在这里：
+`fragment note` 把更正记在原话旁边。操作规则在这里：
 
 ```
 life-index fragment note --data '{"path":"<目标 rel_path>","expect_id":"<目标 id>","text":"<用户确认的更正>","based_on":[{"path":"<依据 rel_path>","id":"<依据 id 或省略>","quote":"<依据原文中逐字出现的一句>"}],"by":"<署名，如 host-agent>"}'

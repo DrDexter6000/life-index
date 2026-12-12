@@ -112,6 +112,6 @@ current `--source-root` and revalidate the same root identity.
   expose adapter messages, filenames, source paths, or arbitrary extension
   fields.
 
-For exact parameters, envelopes, and error codes, read `docs/API.md` when the
-repository is available. In an installed skill without repository docs, use
-the exact installed command's `--help` and do not guess options.
+For exact parameters, envelopes, and error codes, run the exact installed
+command's `--help` (for example `life-index import <subcommand> --help`)
+and do not guess options.

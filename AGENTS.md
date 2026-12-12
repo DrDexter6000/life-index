@@ -113,36 +113,10 @@ that form.
 
 ## Common Commands
 
-```bash
-life-index write --data '{"title":"...","content":"...","date":"2026-03-07","topic":"work"}'
-life-index confirm
-life-index search --query "keyword" --level 3
-life-index smart-search --query "natural language query"
-life-index edit --journal "Journals/2026/03/life-index_2026-03-07_001.md" --set-weather "sunny"
-life-index abstract --month 2026-03
-life-index weather --location "London,United Kingdom"
-life-index index
-life-index index --rebuild
-life-index generate-index
-life-index backup --dest "/path/to/backups/Life-Index"
-life-index verify --json
-life-index timeline --range 2026-01 2026-03
-life-index migrate --dry-run
-life-index migrate --apply
-life-index entity --audit
-life-index entity --stats
-life-index entity --check
-life-index entity --review
-life-index eval
-life-index aggregate --range 2026-01-01..2026-03-31 --unit month --predicate journal_count
-life-index analyze --range 2026-01-01..2026-03-31 --unit day --predicate entry_time_after=22:00
-life-index health
-life-index health --data-audit
-life-index version
-life-index on-this-day --date 2026-05-19 --years-back 3 --json
-```
-
-Full command details live in `docs/API.md`.
+Run `life-index --help` (or `python -m tools --help` in a developer checkout)
+for the command list, and `life-index <command> --help` for that command's
+flags, payload fields, examples, and error codes. Full CLI and envelope
+contracts live in `docs/API.md`.
 
 ## Data And Privacy Boundary
 

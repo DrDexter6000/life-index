@@ -261,27 +261,15 @@ python3 -m venv .venv
 
 <br>
 
-| 操作                       | 命令                                                                      |
-|:------------------------ |:----------------------------------------------------------------------- |
-| 激活虚拟环境                   | `source .venv/bin/activate` (Windows: `.venv\Scripts\activate`)         |
-| 统一 CLI（推荐）               | `life-index --help`                                                     |
-| 查看版本                     | `life-index --version`                                                  |
-| 健康检查                     | `life-index health`                                                     |
-| 记录（默认，碎片）              | `life-index fragment add --data '{"text":"..."}'`                       |
-| 写标题日志（仅显式要求）           | `life-index write --data '{...}'`                                       |
-| 搜索日志（关键词 + Entity Graph） | `life-index search --query "关键词"`                                       |
-| 宿主导航（index-tree）         | `life-index index-tree discover` / `navigate`                           |
-| 搜索 + 时间/主题预过滤            | `life-index search --query "关键词" --year 2026 --topic work`              |
-| 兼容旧语义开关（no-op）           | `life-index search --query "关键词" --semantic --semantic-policy fallback` |
-| 生成索引树（月/年/根）             | `life-index generate-index --month 2026-03`                             |
-| 全量重建索引树                  | `life-index generate-index --rebuild`                                   |
-| 备份数据                     | `life-index backup --dest <backup-dir>`                                 |
-| Schema 迁移（预览 / 执行）       | `life-index migrate --dry-run` / `--apply`                              |
-| Entity 质量审计              | `life-index entity --audit`                                             |
-| 历史同日回顾                   | `life-index on-this-day --date 2026-05-19 --years-back 3 --json`        |
-| 运行单元测试                   | `python -m pytest tests/unit/ -v`                                       |
+| 操作                                       | 命令                                                                      |
+|:----------------------------------------- |:----------------------------------------------------------------------- |
+| 激活虚拟环境                                 | `source .venv/bin/activate` (Windows: `.venv\Scripts\activate`)         |
+| 完整命令列表                                 | `life-index --help`                                                     |
+| 版本 + commit                             | `life-index --version`                                                  |
+| 单个命令的 flags / payload 字段 / 示例 / 错误码 | `life-index <command> --help`                                           |
+| 完整 CLI 与 envelope 契约                  | `docs/API.md`                                                           |
+| 运行单元测试                                  | `python -m pytest tests/unit/ -v`                                       |
 
-> **提示**：先 `source .venv/bin/activate`，之后所有命令无需 `.venv/bin/` 前缀。
 > **安全调试**：手工调试 / 验收时，显式设置临时 `LIFE_INDEX_DATA_DIR` 用沙盒数据，不要直接操作真实用户目录。
 
 </details>
@@ -293,7 +281,7 @@ python3 -m venv .venv
 
 **技能触发不稳定** → 用 `"/life-index" + 意图词`（例如 `/life-index 记日志：...`）
 
-**工具报错（ModuleNotFoundError）** → 确认使用 `.venv/bin/python`（而非系统 python），且在技能根目录下
+**工具报错（ModuleNotFoundError）** → 确认使用 `.venv/bin/python`（而非系统 python）；若在宿主技能目录内运行，先读该目录的 `LAUNCHER.json` 与 `AGENT_ONBOARDING.md`，或运行 `life-index bootstrap --json` 判定安装状态
 
 **fresh install 时 health 显示 degraded** → 全新 / 空数据安装的 pre-init `degraded` 属预期，不当作失败；若 `safe_next_steps` 含索引或 skill artifact 命令，按原顺序执行后重跑 health
 

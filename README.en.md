@@ -263,24 +263,12 @@ python3 -m venv .venv
 | Action | Command |
 |:---|:---|
 | Activate virtual environment | `source .venv/bin/activate` (Windows: `.venv\Scripts\activate`) |
-| Unified CLI | `life-index --help` |
-| Version check | `life-index --version` |
-| Health check | `life-index health` |
-| Record (default, fragment) | `life-index fragment add --data '{"text":"..."}'` |
-| Write journal (explicit request only) | `life-index write --data '{...}'` |
-| Search journals (Keyword + Entity Graph) | `life-index search --query "keyword"` |
-| Host navigation (index-tree) | `life-index index-tree discover` / `navigate` |
-| Search + time/topic pre-filter | `life-index search --query "keyword" --year 2026 --topic work` |
-| Legacy semantic switch (no-op) | `life-index search --query "keyword" --semantic --semantic-policy fallback` |
-| Generate index tree (month/year/root) | `life-index generate-index --month 2026-03` |
-| Full rebuild index tree | `life-index generate-index --rebuild` |
-| Backup data | `life-index backup --dest <backup-dir>` |
-| Schema migration (preview / apply) | `life-index migrate --dry-run` / `--apply` |
-| Entity quality audit | `life-index entity --audit` |
-| On-this-day review | `life-index on-this-day --date 2026-05-19 --years-back 3 --json` |
+| Full command list | `life-index --help` |
+| Version + commit | `life-index --version` |
+| Per-command flags / payload fields / examples / error codes | `life-index <command> --help` |
+| Full CLI and envelope contract | `docs/API.md` |
 | Run unit tests | `python -m pytest tests/unit/ -v` |
 
-> **Tip**: activate the virtual environment once; after that, commands do not need the `.venv/bin/` prefix.
 > **Safe debugging**: for manual testing/acceptance, set a temporary `LIFE_INDEX_DATA_DIR` and use copied sandbox data instead of operating on the real user directory.
 
 </details>
@@ -292,7 +280,7 @@ python3 -m venv .venv
 
 **Skill trigger is unreliable** → use `"/life-index" + intent keyword` (e.g. `/life-index write journal: ...`)
 
-**Tool error (`ModuleNotFoundError`)** → make sure you use `.venv/bin/python` (not system Python), from the skill root.
+**Tool error (`ModuleNotFoundError`)** → make sure you use `.venv/bin/python` (not system Python); inside a host skill directory, read its `LAUNCHER.json` and `AGENT_ONBOARDING.md`, or run `life-index bootstrap --json` to classify the install.
 
 **Fresh install shows degraded health** → for a brand-new / empty-data install, a pre-init `degraded` is expected, not a failure; if `safe_next_steps` includes index or skill-artifact commands, run them in order and re-run health.
 

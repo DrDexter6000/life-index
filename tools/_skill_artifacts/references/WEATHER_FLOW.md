@@ -4,7 +4,7 @@
 
 ## 三层天气处理机制
 
-`tools.write_journal` 内置完整天气处理逻辑，Agent 只需调用工具，无需额外处理。
+`life-index write` 内置完整天气处理逻辑，Agent 只需调用命令，无需额外处理。
 
 ### 第一层：用户提及为准
 
@@ -23,7 +23,7 @@
 
 | 场景 | location 处理 | weather 处理 |
 |------|--------------|--------------|
-| 都未提供 | 使用默认 "Chongqing, China" | 调用天气 API 查询 |
+| 都未提供 | 使用配置默认地点（见 `config.yaml`） | 调用天气 API 查询 |
 | 仅提供 location | 规范化地点名 | 调用天气 API 查询 |
 | 仅提供 weather | 使用默认地点 | 直接使用用户值 |
 
@@ -31,14 +31,14 @@
 
 | 用户输入 | 规范化结果 |
 |---------|-----------|
-| "重庆" | "Chongqing, China" |
-| "重庆，中国" | "Chongqing, China" |
+| "北京" | "Beijing, China" |
+| "北京，中国" | "Beijing, China" |
 | "Tokyo, Japan" | "Tokyo, Japan" (不变) |
 | 其他中文城市 | "{城市}, China" |
 
 ### 第三层：写入后确认（强制）
 
-`tools.write_journal` 返回 JSON 后，Agent **必须执行**：
+`life-index write` 返回 JSON 后，Agent **必须执行**：
 
 1. **检查 `needs_confirmation` 字段**
 2. **如果为 `true`**：
@@ -61,7 +61,7 @@
 └─────────────────────────┬───────────────────────────────────┘
                           ▼
 ┌─────────────────────────────────────────────────────────────┐
-│  Agent 调用 write_journal.py                                 │
+│  Agent 调用 life-index write                                 │
 │  参数: title, content, date, [location?], [weather?]         │
 └─────────────────────────┬───────────────────────────────────┘
                           ▼
@@ -74,8 +74,8 @@
                    │             │
                    ▼             ▼
          ┌──────────────┐  ┌──────────────────────┐
-         │ 使用用户值    │  │ 默认 "Chongqing,     │
-         │              │  │ China"               │
+         │ 使用用户值    │  │ 使用配置默认地点     │
+         │              │  │                      │
          └──────┬───────┘  └──────────┬───────────┘
                 │                     │
                 └──────────┬──────────┘
@@ -89,8 +89,8 @@
                    │             │
                    ▼             ▼
          ┌──────────────┐  ┌──────────────────────┐
-         │ 使用用户值    │  │ 调用 query_weather   │
-         │              │  │ 自动查询天气          │
+         │ 使用用户值    │  │ 调用 life-index      │
+         │              │  │ weather 自动查询天气 │
          └──────┬───────┘  └──────────┬───────────┘
                 │                     │
                 └──────────┬──────────┘
@@ -115,7 +115,7 @@
                    │             │
                    ▼             ▼
               ┌────────┐  ┌──────────────────────┐
-              │ 完成   │  │ 调用 edit_journal.py │
+              │ 完成   │  │ 调用 life-index edit │
               └────────┘  │ 更新 location/weather│
                           └─────────────────────┘
 ```
@@ -153,11 +153,11 @@ life-index edit --journal "..." --set-location "London, United Kingdom" --set-we
 
 ## 天气 API 故障处理
 
-当 `query_weather` 工具的天气 API 不可用时，遵循以下 **Fallback 链**：
+当 `life-index weather` 的天气 API 不可用时，遵循以下 **Fallback 链**：
 
 ### 第一层：工具内置 API（自动）
 
-`write_journal` 内部调用 `query_weather`，如果 API 返回错误：
+`life-index write` 内部调用 `life-index weather`，如果 API 返回错误：
 - 工具返回 `weather_auto_filled: false`
 - 日志正常写入，weather 字段为空
 - 返回 `needs_confirmation: true`
@@ -171,7 +171,7 @@ life-index edit --journal "..." --set-location "London, United Kingdom" --set-we
    - 从搜索结果中提取天气信息
 
 2. **Fallback 成功**
-   - 将搜索到的天气信息通过 `edit_journal` 写入日志
+   - 将搜索到的天气信息通过 `life-index edit` 写入日志
    - 告知用户天气来源
 
 3. **Fallback 失败**
@@ -196,8 +196,8 @@ life-index edit --journal "..." --set-location "London, United Kingdom" --set-we
       ▼           ▼
 ┌──────────┐  ┌──────────────────┐
 │ 调用      │  │ 告知用户失败      │
-│ edit_    │  │ 询问是否手动输入  │
-│ journal  │  └──────────────────┘
+│ life-    │  │ 询问是否手动输入  │
+│ index    │  └──────────────────┘
 └──────────┘
 ```
 

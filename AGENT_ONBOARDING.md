@@ -105,6 +105,7 @@ Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
 ```
 Surface `delivered=false`. Bare `sync-skill` does not create host directories.
 Use the exact commands above to inspect or reverse host delivery. A real delivery (`delivered=true`) also writes `LAUNCHER.json` into the skill directory; its `launcher` field is the absolute console-command path the host should use to call `life-index` (`null` means fall back to PATH). Uninstall only removes agent skill artifacts and never deletes journals, data, checkouts, packages, or host-home parents.
+The user data directory (`~/Documents/Life-Index`) lies outside most host working directories, and some host runtimes (for example, `opencode`) deny external paths by default — the user must allow access to it in their host configuration; Life Index does not modify host config.
 
 ### 3C. Owner-authorized data maintenance
 
@@ -129,10 +130,7 @@ Read the JSON in this order:
 skills, modify `.venv`, or touch user journal content. Those actions happen
 only if their exact commands appear in `safe_next_steps`.
 
-Retrieval is keyword (FTS5) + Entity Graph — there is no semantic/vector
-indexing to wait for, so keyword readiness is all onboarding needs. The
-`--semantic*` flags are accepted as deprecated no-ops for backward
-compatibility (see WP-CLI-SEM-RM).
+Retrieval is keyword (FTS5) + Entity Graph — there is no semantic/vector indexing to wait for, so keyword readiness is all onboarding needs. The `--semantic*` flags are accepted as deprecated no-ops for backward compatibility (see WP-CLI-SEM-RM).
 
 ## 5. Completion Report
 

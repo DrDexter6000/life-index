@@ -12,7 +12,7 @@ Verifies:
 - Omitting --date defaults to today.
 - Does not write data directory.
 - docs/API.md contains M24 contract block.
-- README.md contains on-this-day command reference.
+- README.md points developers to `life-index --help` and `docs/API.md`.
 - CHANGELOG.md [Unreleased] mentions on-this-day.
 """
 
@@ -293,12 +293,14 @@ class TestOnThisDayCliContract:
             '"target_date"' not in return_example
         ), "docs/API.md M24 example still shows stale target_date"
 
-        # README.md must have on-this-day command
+        # README.md must point developers to the command list and API contract
+        # (the duplicated command table was replaced by that pointer block).
         readme = Path(__file__).resolve().parent.parent.parent / "README.md"
         readme_content = readme.read_text(encoding="utf-8")
         assert (
-            "life-index on-this-day" in readme_content
-        ), "README.md missing 'life-index on-this-day'"
+            "life-index --help" in readme_content
+        ), "README.md missing 'life-index --help' command-list pointer"
+        assert "docs/API.md" in readme_content, "README.md missing 'docs/API.md' contract pointer"
 
         # CHANGELOG.md must include on-this-day in the current release history
         changelog = Path(__file__).resolve().parent.parent.parent / "CHANGELOG.md"

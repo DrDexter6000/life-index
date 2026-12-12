@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+# The delivered skill bundle is SKILL.md plus the delivered playbooks; host
+# guidance inside it must stay self-contained and repo-doc neutral.
+SKILL_BUNDLE_PATHS = (REPO_ROOT / "SKILL.md", *sorted((REPO_ROOT / "references").glob("*.md")))
+SKILL_BUNDLE_TARGETS = {path.relative_to(REPO_ROOT).as_posix() for path in SKILL_BUNDLE_PATHS}
 
 
 def _read(path: str) -> str:
@@ -275,7 +281,7 @@ def test_skill_uses_progressive_disclosure_for_grounded_query_playbook() -> None
     playbook = _read("references/GROUNDED_QUERY_PLAYBOOK.md")
     playbook_link = "[Full grounded query playbook](references/GROUNDED_QUERY_PLAYBOOK.md)"
 
-    assert len(skill.splitlines()) <= 292
+    assert len(skill.splitlines()) <= 285
     assert "references/GROUNDED_QUERY_PLAYBOOK.md" in skill
     assert "Full grounded query playbook" in skill
     assert skill.count(playbook_link) == 2
@@ -283,6 +289,47 @@ def test_skill_uses_progressive_disclosure_for_grounded_query_playbook() -> None
     assert "life-index journal batch-get" in playbook
     assert "answer.insights[]" in playbook
     assert "ensure` -> `discover` -> `navigate" in playbook
+
+
+def test_delivered_skill_files_only_link_within_delivered_bundle_and_stay_neutral() -> None:
+    """The delivered skill bundle is self-contained and doc-SSOT neutral.
+
+    (a) every relative Markdown link resolves to a file inside the delivered
+        bundle (SKILL.md or references/*.md);
+    (b) references/*.md never send the host to undelivered repo docs;
+    (c) SKILL.md never points at undelivered repo sources;
+    (d) WEATHER_FLOW.md stays free of a hardcoded default city.
+    """
+    skill = _read("SKILL.md")
+    references_dir = REPO_ROOT / "references"
+
+    link_pattern = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
+    for path in SKILL_BUNDLE_PATHS:
+        text = path.read_text(encoding="utf-8")
+        for match in link_pattern.finditer(text):
+            target = match.group(1).strip()
+            if target.startswith(("http://", "https://", "#")):
+                continue
+            resolved = (path.parent / target.split("#", 1)[0]).resolve()
+            assert resolved.is_file(), f"{path.name} links to a missing file: {target}"
+            resolved_rel = resolved.relative_to(REPO_ROOT).as_posix()
+            assert (
+                resolved_rel in SKILL_BUNDLE_TARGETS
+            ), f"{path.name} links outside the delivered skill bundle: {target}"
+
+    for path in sorted(references_dir.glob("*.md")):
+        text = path.read_text(encoding="utf-8")
+        for token in ("docs/API.md", "docs/ARCHITECTURE.md"):
+            assert token not in text, f"references/{path.name} must not point at {token}"
+
+    for token in ("docs/API.md", "docs/ENTITY_GRAPH.md", "tools/lib/topics.py"):
+        assert token not in skill, f"SKILL.md must not point at {token}"
+
+    weather = _read("references/WEATHER_FLOW.md")
+    for token in ("Chongqing", "重庆"):
+        assert (
+            token not in weather
+        ), f"references/WEATHER_FLOW.md must not hardcode a default city: {token}"
 
 
 def test_skill_and_references_use_bare_life_index_commands() -> None:
