@@ -25,7 +25,7 @@ def _stable_hash(payload: Any) -> str:
 
 def _get_tool_version() -> str:
     try:
-        from tools.__main__ import get_package_version
+        from tools.lib.program_identity import get_package_version
 
         return get_package_version()
     except Exception:

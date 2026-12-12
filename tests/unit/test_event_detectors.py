@@ -259,6 +259,97 @@ class TestEntityProfilesStaleDetector:
         assert events[0].data["reason"] == "source_hash_mismatch"
 
 
+class TestLibImportRelocations:
+    """Shared helpers live in tools.lib; consumers import downward.
+
+    The detector's ``except Exception: return []`` is intentionally broad, so a
+    broken import would silently silence it. These tests are non-silent on
+    purpose: if the helper imports regress (back to a feature package or the
+    CLI entry point) or the lib functions move, they fail loudly instead of
+    letting the detector return [] for the wrong reason.
+    """
+
+    @staticmethod
+    def _write_confirmed_graph(data_dir: Path) -> None:
+        save_entity_graph(
+            [
+                {
+                    "id": "actor-alice",
+                    "type": "actor",
+                    "primary_name": "Alice",
+                    "aliases": [],
+                    "attributes": {"kind": "human"},
+                    "relationships": [],
+                    "source": "user",
+                    "status": "confirmed",
+                }
+            ],
+            data_dir / "entity_graph.yaml",
+        )
+
+    def test_entity_graph_source_hash_is_the_lib_function(self, tmp_path: Path):
+        """tools.lib owns the hash; the entity_profiles name is a re-export of it."""
+        import hashlib
+
+        from tools.generate_index.entity_profiles import entity_graph_source_hash as profiles_hash
+        from tools.lib.entity_graph import entity_graph_source_hash as lib_hash
+
+        assert profiles_hash is lib_hash
+
+        missing = tmp_path / "does_not_exist.yaml"
+        assert lib_hash(missing) == "sha256:" + hashlib.sha256(b"").hexdigest()
+
+        graph_path = tmp_path / "entity_graph.yaml"
+        graph_path.write_bytes(b"entities: []\n")
+        expected = "sha256:" + hashlib.sha256(graph_path.read_bytes()).hexdigest()
+        assert lib_hash(graph_path) == expected
+        assert profiles_hash(graph_path) == expected
+
+    def test_detector_emits_on_missing_profiles_without_silent_import_failure(self, tmp_path: Path):
+        """Confirmed graph + no Entities/index.md must emit (not silently return [])."""
+        from tools.lib.event_detectors import check_entity_profiles_stale
+
+        self._write_confirmed_graph(tmp_path)
+
+        events = check_entity_profiles_stale({"data_dir": tmp_path})
+
+        assert len(events) == 1
+        event = events[0]
+        assert event.type == "entity_profiles_stale"
+        assert event.data["reason"] == "missing_profiles"
+
+    def test_detector_emits_on_hash_mismatch_without_silent_import_failure(self, tmp_path: Path):
+        """Confirmed graph + a stale Entities/index.md hash must emit."""
+        from tools.lib.event_detectors import check_entity_profiles_stale
+
+        self._write_confirmed_graph(tmp_path)
+        entities_dir = tmp_path / "Entities"
+        entities_dir.mkdir()
+        stale_hash = "sha256:" + "0" * 16
+        (entities_dir / "index.md").write_text(
+            "---\n"
+            'generated_by: "life-index abstract --entities"\n'
+            f'source_hash: "{stale_hash}"\n'
+            "---\n"
+            "# Entity Profiles\n",
+            encoding="utf-8",
+        )
+
+        events = check_entity_profiles_stale({"data_dir": tmp_path})
+
+        assert len(events) == 1
+        event = events[0]
+        assert event.type == "entity_profiles_stale"
+        assert event.data["reason"] == "source_hash_mismatch"
+
+    def test_observability_version_comes_from_program_identity(self):
+        """The version lookup reads tools.lib.program_identity, not tools.__main__."""
+        from tools.lib import observability
+        from tools.lib.program_identity import get_package_version
+
+        assert observability._get_tool_version() == get_package_version()
+
+
 class TestSchemaMigrationAvailableDetector:
     def test_detects_outdated_schema(self, tmp_path: Path):
         """Journals with old schema version should trigger event."""

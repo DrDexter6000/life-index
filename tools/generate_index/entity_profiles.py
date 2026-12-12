@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from tools.entity.profile import build_entity_profile
-from tools.lib.entity_graph import load_entity_graph
+from tools.lib.entity_graph import entity_graph_source_hash, load_entity_graph
 from tools.lib.entity_schema import EntityGraphValidationError
 from tools.lib.frontmatter import parse_frontmatter
 from tools.lib.paths import get_user_data_dir
@@ -22,11 +21,6 @@ ROOT_ENTITIES_END = "<!-- LIFE_INDEX_ENTITIES_END -->"
 
 def _safe_rel(path: Path, data_dir: Path) -> str:
     return path.relative_to(data_dir).as_posix()
-
-
-def entity_graph_source_hash(graph_path: Path) -> str:
-    data = graph_path.read_bytes() if graph_path.exists() else b""
-    return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
 def _now_iso() -> str:

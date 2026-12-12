@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -90,6 +91,12 @@ def save_entity_graph(entities: list[dict[str, Any]], path: Path) -> None:
     with path.open("w", encoding="utf-8") as f:
         yaml.safe_dump({"entities": validated}, f, allow_unicode=True, sort_keys=False)
     _cache_graph(path, validated)
+
+
+def entity_graph_source_hash(graph_path: Path) -> str:
+    """The graph file's content hash; the staleness key for generated profiles."""
+    data = graph_path.read_bytes() if graph_path.exists() else b""
+    return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
 def resolve_entity(query: str, graph: list[dict[str, Any]]) -> dict[str, Any] | None:

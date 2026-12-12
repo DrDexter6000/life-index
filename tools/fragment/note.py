@@ -52,8 +52,11 @@ from ..lib.logger import get_logger
 from ..lib.paths import get_journals_dir
 from ..lib.quote_check import quote_in_original
 from ..lib.timing import Timer
-from ..lib.workflow_signals import SideEffectExecutionStatus, derive_write_statuses
-from ..write_journal.core import _record_side_effect
+from ..lib.workflow_signals import (
+    SideEffectExecutionStatus,
+    derive_write_statuses,
+    record_side_effect,
+)
 from .core import _after_publish, _parse_offset_datetime, _rel_path, _validate_nonempty_string
 
 logger = get_logger(__name__)
@@ -603,7 +606,7 @@ def add_note_to_fragment(data: Any) -> Dict[str, Any]:
                 raise _NoteRefused(_blocker_response(target, "not_round_trippable")) from exc
 
             replace_journal_bytes(target, new_bytes)
-            _record_side_effect(
+            record_side_effect(
                 result,
                 name="journal_commit",
                 phase="commit",

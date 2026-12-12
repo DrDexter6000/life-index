@@ -501,3 +501,161 @@ def test_boost_decay_not_imported_by_search_ranking() -> None:
     assert (
         offenders == []
     ), f"Search ranking/BM25/RRF/calibration files must not reference boost_decay: {offenders}"
+
+
+# --- static module boundary invariants (R1/R2/R3) ---
+
+
+TOOLS_ROOT = REPO_ROOT / "tools"
+
+
+def _module_name(path: Path) -> str:
+    """The dotted module a file defines ('tools/x/__init__.py' -> 'tools.x')."""
+    parts = list(path.with_suffix("").relative_to(REPO_ROOT).parts)
+    if parts[-1] == "__init__":
+        parts.pop()
+    return ".".join(parts)
+
+
+def _resolved_imports(path: Path) -> list[tuple[str, str]]:
+    """Every (resolved_module, imported_name) binding the file's imports create.
+
+    Absolute and relative imports both resolve against the file's own position:
+    ``from .__main__ import main`` inside ``tools/query_weather/__init__.py``
+    yields ``('tools.query_weather.__main__', 'main')``, NOT
+    ``('tools.__main__', 'main')``. ``from tools import X`` yields
+    ``('tools.X', 'X')`` because that form binds the submodule.
+    """
+    mod_parts = _module_name(path).split(".")
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    bindings: list[tuple[str, str]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                bindings.append((alias.name, alias.name))
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                # Level 1 stays inside a package's own __init__.py but walks
+                # out of a regular module to its containing package.
+                if path.name == "__init__.py":
+                    base = mod_parts[: len(mod_parts) - (node.level - 1)]
+                else:
+                    base = mod_parts[: -node.level] if node.level <= len(mod_parts) else []
+                tail = node.module.split(".") if node.module else []
+                module = ".".join(base + tail)
+            else:
+                module = node.module or ""
+            for alias in node.names:
+                if module == "tools":
+                    bindings.append((f"tools.{alias.name}", alias.name))
+                else:
+                    bindings.append((module, alias.name))
+    return bindings
+
+
+def test_lib_modules_do_not_import_feature_packages_or_main() -> None:
+    """R1: tools/lib/ is downward-only.
+
+    Shared modules may import stdlib, third parties, and tools.lib.* — never a
+    feature package (tools.<other_pkg>, other_pkg != lib) and never the CLI
+    entry point tools.__main__. Zero allowlist: an upward import from lib is
+    always a layering bug.
+    """
+    offenders: list[str] = []
+    for path in sorted((TOOLS_ROOT / "lib").rglob("*.py")):
+        rel = path.relative_to(REPO_ROOT).as_posix()
+        for module, _name in _resolved_imports(path):
+            if module == "tools.__main__" or (
+                module.startswith("tools.") and module.split(".")[1] != "lib"
+            ):
+                offenders.append(f"{rel}: {module}")
+
+    assert offenders == [], f"tools/lib/ imports upward (feature package or __main__): {offenders}"
+
+
+# Frozen legacy allowlist: the ONLY cross-package private imports that may
+# exist anywhere under tools/. Each entry names exactly one existing import;
+# once the underlying import is cleaned up, its entry must be deleted, so the
+# list can only shrink — never grow.
+CROSS_PACKAGE_PRIVATE_IMPORT_ALLOWLIST = {
+    ("tools/digest/files.py", "tools.lib.frontmatter", "_rewrite_form"),
+    ("tools/digest/files.py", "tools.lib.frontmatter", "_same_value"),
+    ("tools/edit_journal/__init__.py", "tools.lib.frontmatter", "_same_value"),
+    ("tools/evidence/builder.py", "tools.lib.entity_runtime", "_contains_entity_term"),
+    ("tools/migrate/__init__.py", "tools.lib.frontmatter", "_same_value"),
+    ("tools/search_journals/core.py", "tools.lib.entity_runtime", "_expand_related_entities"),
+    ("tools/search_journals/core.py", "tools.lib.entity_runtime", "_get_matching_role_labels"),
+    ("tools/search_journals/core.py", "tools.lib.entity_runtime", "_iter_entity_term_spans"),
+    ("tools/steward/files.py", "tools.lib.frontmatter", "_rewrite_form"),
+    ("tools/steward/files.py", "tools.lib.frontmatter", "_same_value"),
+}
+
+
+def test_no_new_cross_package_private_imports() -> None:
+    """R2: private names never cross package borders outside the frozen allowlist.
+
+    A ``from <other_package> import _name`` reaches into another package's
+    internals, so the importer and the owner can no longer change
+    independently. Dunder names (``__all__``-style) are exempt; the ten legacy
+    tools.lib entries above are frozen, and both halves of the contract are
+    asserted: nothing new may appear, and no stale entry may linger.
+    """
+    offenders: list[str] = []
+    seen: set[tuple[str, str, str]] = set()
+    for path in sorted(TOOLS_ROOT.rglob("*.py")):
+        rel = path.relative_to(REPO_ROOT).as_posix()
+        my_pkg = rel.split("/")[1]
+        for module, name in _resolved_imports(path):
+            is_private = name.startswith("_") and not (
+                name.startswith("__") and name.endswith("__")
+            )
+            if not is_private:
+                continue
+            target = f"tools.{name}" if module == "tools" else module
+            if not target.startswith("tools."):
+                continue
+            if target.split(".")[1] == my_pkg:
+                continue
+            entry = (rel, target, name)
+            seen.add(entry)
+            if entry not in CROSS_PACKAGE_PRIVATE_IMPORT_ALLOWLIST:
+                offenders.append(f"{rel}: {target}.{name}")
+
+    assert offenders == [], f"new cross-package private import(s): {offenders}"
+
+    stale = sorted(CROSS_PACKAGE_PRIVATE_IMPORT_ALLOWLIST - seen)
+    assert stale == [], f"allowlist entries no longer present (delete them): {stale}"
+
+
+# Temporary allowlist: the host-agent-channel dispatcher still re-exports the
+# health payload builder from the CLI entry point. This entry comes down when
+# tools/health/ is extracted into its own package.
+TOOLS_MAIN_IMPORT_ALLOWLIST = {"tools/host_agent_channel/dispatcher.py"}
+
+
+def test_production_tools_do_not_import_tools_main() -> None:
+    """R3: nothing under tools/ may import the CLI entry point tools.__main__.
+
+    tools.__main__ is the composition root — importing it from production code
+    drags every command registration into the importer. The only allowed form
+    is the dispatcher entry above (temporary). Both the ``import``/``from``
+    forms and their relative equivalents (resolving to tools.__main__) are
+    caught; ``from .__main__ import ...`` inside a subpackage correctly
+    resolves to that subpackage's own module and is never flagged.
+    """
+    offenders: list[str] = []
+    seen: set[str] = set()
+    for path in sorted(TOOLS_ROOT.rglob("*.py")):
+        rel = path.relative_to(REPO_ROOT).as_posix()
+        if rel == "tools/__main__.py":
+            continue
+        for module, _name in _resolved_imports(path):
+            if module == "tools.__main__":
+                seen.add(rel)
+                if rel not in TOOLS_MAIN_IMPORT_ALLOWLIST:
+                    offenders.append(f"{rel}: tools.__main__")
+
+    assert offenders == [], f"production code imports tools.__main__: {offenders}"
+
+    stale = sorted(TOOLS_MAIN_IMPORT_ALLOWLIST - seen)
+    assert stale == [], f"allowlist entries no longer present (delete them): {stale}"

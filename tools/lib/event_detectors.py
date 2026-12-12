@@ -178,8 +178,7 @@ def check_entity_profiles_stale(context: dict) -> list[Event]:
         return []
 
     try:
-        from tools.generate_index.entity_profiles import entity_graph_source_hash
-        from tools.lib.entity_graph import load_entity_graph
+        from tools.lib.entity_graph import entity_graph_source_hash, load_entity_graph
 
         entities = load_entity_graph(graph_path)
     except Exception:
