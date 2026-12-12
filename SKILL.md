@@ -1,6 +1,6 @@
 ---
 name: life-index
-description: "Personal life journaling system with deterministic keyword/entity retrieval. Use when user says 'record journal', 'log this', 'search logs', 'generate summary', '记日志', '写日记', '搜索记录', '生成摘要'. Features: auto weather, Entity Graph search, attachment handling."
+description: "Personal life archive: the user's own words kept as fragments, day digests, a standing document of the user's lasting instructions and unfinished matters, and deterministic keyword/entity retrieval. Use when the user wants something recorded or recalled, gives a lasting instruction, parks or closes a matter, or asks what is still pending: 'log this', 'record journal', 'search logs', 'generate summary', 'what is still open', '记一下', '记日志', '写日记', '搜索记录', '生成摘要', '以后都这样', '先挂着', '还有什么事挂着'. Features: auto weather, Entity Graph search, attachment handling."
 user-invocable: true
 disable-model-invocation: false
 metadata: {"clawdbot":{"emoji":"📖","requires":{"bins":["python"]}}}
@@ -38,18 +38,17 @@ triggers:
 
 | 意图 | 触发词 | 工具 |
 |:---:|:---|:---|
+| **每次会话开头** | 无需触发词：本次会话第一次回复之前 | `steward show`——读用户的常设文档 `alfred.md`，把里面的吩咐与未完事项当作已知；文件不存在也正常（[Steward playbook](references/STEWARD_PLAYBOOK.md)） |
 | **记录（默认）**：用户想留下任何东西 | "记一下"、"记录一下"、"记日志"、"记下来"、"把这句话记下来"、"存下这条消息"、"log this"、"record this"、"save this"、"fragment"，或用户在记录语境下直接说、口述一段话 | `fragment add`——原话一字不改、无标题、无摘要、无确认（工作流1；边界与细节见 [Fragment playbook](references/FRAGMENT_PLAYBOOK.md)） |
+| 要一直记住的事 | 长期吩咐（"以后…都…"、"记住…"）、先挂着的事（"先挂着"、"回头要办"）、挂着的事办完了、"我还有什么事挂着？" | 先 `fragment add` 存下原话，再读 [Steward playbook](references/STEWARD_PLAYBOOK.md) 用 `steward write` 更新 `alfred.md`（吩咐进 `rules`，未完的事进 `open`，办完的从 `open` 撤下）；被问到未完事项时读 `steward show`，再搜一遍碎片，不要只因文档为空就答"没有" |
 | 写标题日志（仅显式要求） | "写一篇日志"、"写日记"、"write journal"、"write a journal entry"、"titled journal entry" | `write_journal`（兼容路径：标题、摘要、topic/mood/tags 加地点/天气确认，见工作流1B） |
 | 搜索日志 | "查找日志"、"搜索记录"、"找一下关于...的日记"、"search journal"、"find log" | `search_journals` |
 | 智能搜索 | "帮我回忆..."、"我和女儿之间有哪些珍贵的回忆？"、"smart search" | `smart_search`（确定性 scaffold；合成与判断由宿主 agent 完成） |
 | 历史同日 | "去年今天在做什么"、"历史上的今天"、"on-this-day"、"历史同日" | `on_this_day` |
-| 编辑日志 | "修改日志"、"补充日记"、"更新记录"、"edit journal"、"update log" | `edit_journal` |
+| 编辑日志 | "修改日志"、"补充日记"、"更新记录"、"edit journal"、"update log"、"查看修订历史"、"编辑记录" | `edit_journal` |
 | 实体图谱 | "列出实体"、"解析人物关系"、"entity graph"、"谁是谁的..." | `entity` |
 | 生成摘要 | "生成摘要"、"月度总结"、"年度总结"、"generate summary" | `life-index abstract` / `tools.generate_index` |
-| 修订历史 | "查看修订历史"、"编辑记录" | `edit_journal` |
 | 定时报告 | 日报/周报/月报/年报 | Life Index 无内置 scheduler；由宿主平台定时能力编排 CLI |
-
----
 
 ## Quick CLI Reference
 
@@ -62,7 +61,7 @@ triggers:
 
 ```bash
 # 统一 CLI（推荐）
-life-index fragment add --data '{"text":"用户刚说的话（原样）","expressed_at":"2026-11-12T15:02:10+01:00"}'  # 默认记录：无标题、无摘要、无确认
+life-index fragment add --data '{"text":"用户刚说的话（原样）","expressed_at":"2026-11-12T15:02:10+01:00"}'  # 默认记录：无标题、无摘要、无确认；expressed_at 是用户说这句话的真实时刻，拿不准就整个省略（命令会用当前时间），不要编
 life-index fragment note --data '{"path":"Journals/2026/11/life-index_2026-11-12_001.md","expect_id":"<碎片id>","text":"用户确认的更正","based_on":[{"path":"Journals/2026/11/life-index_2026-11-12_002.md","quote":"依据原文里逐字出现的一句"}],"by":"host-agent"}'  # 补记更正，不改原话
 life-index write --data '{"title":"...","content":"...","date":"2026-03-14","topic":["work"],"abstract":"...","mood":[],"people":[],"project":"","tags":[],"links":[]}'  # 仅显式要求标题日志时；payload 很长或 Windows 转义困难时可用 --data @entry.json；onboarding 不应创建首写验证日志
 life-index confirm --journal "Journals/2026/03/life-index_2026-03-14_001.md" --location "London, United Kingdom" --weather "Sunny 25°C"  # 仅 write 后的地点/天气确认
