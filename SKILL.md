@@ -83,7 +83,7 @@ Choose the route once here; later workflows add only task-specific execution rul
 
 | Query shape | Route |
 |:---|:---|
-| Strict keyword / FTS-only | `life-index search --query "..."`；`--no-semantic` 只是弃用的兼容 no-op，**不是**"严格 FTS-only 开关"——逐字/原文主张必须用 `journal get`（单篇）/ `journal batch-get`（多篇）读原文 |
+| Literal / exact wording claim（逐字/原文主张） | `life-index search --query "..."` 先定位候选——注意 `search` 会经 Entity Graph 扩展查询，`--no-semantic` 是弃用的兼容 no-op、**不会**关闭扩展；逐字/原文主张**必须**用 `life-index journal get`（单篇）/ `life-index journal batch-get`（多篇）对原文核实 |
 | Ordinary keyword, entity-weighted, or filtered retrieval | `life-index search --query "..."` |
 | Open recall or scaffold/evidence discovery | `life-index smart-search --query "..." --include-evidence` |
 | Time-scoped, facet, count, enumeration, or cross-facet | Load the [Full grounded query playbook](references/GROUNDED_QUERY_PLAYBOOK.md); use `index-tree ensure`, then `ensure` -> `discover` -> `navigate` before bounded journal reads |

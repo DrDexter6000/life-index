@@ -232,6 +232,30 @@ class TestHelpExamplesRun:
         assert envelope["success"] is True
         assert envelope["exists"] is False
 
+    def test_entity_build_help_embeds_the_shared_example_batch(self) -> None:
+        from tools.entity.__main__ import BUILD_BATCH_EXAMPLE_YAML
+
+        result = _run_cli("entity", "build", "--help")
+        assert result.returncode == 0, result.stderr
+        # The help shows the exact batch the contract test executes below.
+        assert BUILD_BATCH_EXAMPLE_YAML in result.stdout
+
+    def test_entity_build_example_batch_runs_as_documented(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from tools.entity.__main__ import BUILD_BATCH_EXAMPLE_YAML
+
+        monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(tmp_path / "data"))
+        batch_file = tmp_path / "batch.yaml"
+        batch_file.write_text(BUILD_BATCH_EXAMPLE_YAML, encoding="utf-8")
+        result = _run_cli("entity", "build", "--from-batch", str(batch_file), "--preview", "--json")
+        assert result.returncode == 0, f"stdout: {result.stdout}\nstderr: {result.stderr}"
+        envelope = json.loads(result.stdout)
+        assert envelope["success"] is True
+        assert envelope["data"]["new_entities"] == 2
+        assert envelope["data"]["new_relationships"] == 1
+        assert envelope["data"]["conflicts"] == 0
+
 
 # The public subcommand helps whose --help is itself the host agent's
 # documentation: each must exit 0, show at least one bare `life-index`
@@ -372,6 +396,61 @@ class TestHelpContractMarkers:
             "IMPORT_BATCH_ALREADY_ACTIVE",
         ):
             assert marker in result.stdout, f"import confirm --help missing marker: {marker}"
+
+    def test_write_help_documents_abstract_absolute_path_and_status_fields(self) -> None:
+        result = _run_cli("write", "--help")
+        assert result.returncode == 0, result.stderr
+        for marker in (
+            "abstract",
+            "index_status",
+            "side_effects_status",
+            "attachments_detected_count",
+            "attachments_processed_count",
+            "attachments_failed_count",
+        ):
+            assert marker in result.stdout, f"write --help missing marker: {marker}"
+        # journal_path is resolved under LIFE_INDEX_DATA_DIR (absolute by
+        # default, or relative when LIFE_INDEX_DATA_DIR is relative), not a
+        # bare canonical rel_path.
+        assert "LIFE_INDEX_DATA_DIR" in result.stdout
+        assert "excludes explicit" in result.stdout
+        assert "simulated under --dry-run" in result.stdout
+        assert "canonical rel_path" not in result.stdout
+
+    def test_import_confirm_help_documents_actual_edit_response_fields(self) -> None:
+        result = _run_cli("import", "confirm", "--help")
+        assert result.returncode == 0, result.stderr
+        for marker in (
+            "IMPORT_REVIEW_PROPOSAL_FROZEN",
+            "queue_counts",
+            "reason_code",
+            "IMPORT_REVIEW_EMPTY_SELECTION_SKIPPED",
+            "IMPORT_REVIEW_DATE_REQUIRED",
+        ):
+            assert marker in result.stdout, f"import confirm --help missing marker: {marker}"
+        # Batch history belongs to `import status`; the confirm response does
+        # not carry batches[] or recovery_required.
+        assert "batches[]" not in result.stdout
+        assert "recovery_required" not in result.stdout
+
+    def test_import_status_help_documents_recovery_and_child_batches(self) -> None:
+        result = _run_cli("import", "status", "--help")
+        assert result.returncode == 0, result.stderr
+        # recovery_required covers plan/ledger disagreement, corrupt stored
+        # child batch authority, AND unsettled child recovery (interrupted
+        # rollback with rollback_available=true).
+        assert "invalid_child_authority" in result.stdout
+        assert "rollback_available=true" in result.stdout
+        assert "batches[]" in result.stdout
+        assert "active_child_id" in result.stdout
+        assert "queue_counts" in result.stdout
+
+    def test_digest_write_help_describes_unchecked_markers_as_prose_references(self) -> None:
+        result = _run_cli("digest", "write", "--help")
+        assert result.returncode == 0, result.stderr
+        assert "prose lines outside" in result.stdout
+        assert "quote claims" in result.stdout
+        assert "could not be verified" not in result.stdout
 
 
 class TestHelpRegressions:

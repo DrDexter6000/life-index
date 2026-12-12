@@ -453,6 +453,52 @@ def test_weather_flow_scopes_to_write_and_correction_lookup_carries_date() -> No
             assert "--date" in invocation, f"weather lookup missing --date: {invocation}"
 
 
+def test_weather_flow_fallback_order_puts_env_var_first() -> None:
+    """Regression: the default-location fallback order matches the runtime.
+
+    `load_user_config` deep-merges env config over the file config, so the
+    environment variable overrides `config.yaml` and both override the
+    built-in code default.
+    """
+    weather = _read("references/WEATHER_FLOW.md")
+
+    env_pos = weather.index("环境变量 `LIFE_INDEX_DEFAULT_LOCATION`")
+    config_pos = weather.index("`config.yaml` 的 `defaults.location`")
+    code_pos = weather.index("工具内置代码默认值")
+    assert env_pos < config_pos < code_pos
+
+
+def test_weather_flow_edit_invocations_carry_journal_flag() -> None:
+    """Regression: every valid `life-index edit` invocation passes --journal.
+
+    `edit --journal` is a required CLI argument; only the fenced block that is
+    explicitly marked 错误示例 may show a truncated invocation.
+    """
+    weather = _read("references/WEATHER_FLOW.md")
+    lines = weather.splitlines()
+    fence_starts = [i for i, line in enumerate(lines) if line.strip().startswith("```")]
+    for start, end in zip(fence_starts[::2], fence_starts[1::2]):
+        intro = next((lines[j] for j in range(start - 1, -1, -1) if lines[j].strip()), "")
+        if "错误示例" in intro:
+            continue
+        for line in lines[start + 1 : end]:
+            if line.strip().startswith("life-index edit"):
+                assert "--journal" in line, f"edit invocation missing --journal: {line}"
+
+
+def test_skill_and_playbook_do_not_label_search_as_strict_fts() -> None:
+    """Regression: `search` expands via the Entity Graph, so no host-facing
+    route may label `search` (or the deprecated `--no-semantic` no-op) as a
+    strict keyword/FTS-only matcher; literal claims must verify the original
+    text with journal get / journal batch-get instead.
+    """
+    for path in ("SKILL.md", "references/GROUNDED_QUERY_PLAYBOOK.md"):
+        text = _read(path)
+        for banned in ("Strict keyword / FTS-only", "Strict keyword match"):
+            assert banned not in text, f"{path} still labels search as {banned!r}"
+        assert "Literal / exact wording claim" in text, f"{path} lost the literal-claim route"
+
+
 def test_entity_playbook_documents_profile_name_lookup_and_user_only_direct_edit() -> None:
     """Regression: profile --name lookup and user-only direct entity_graph edits."""
     playbook = _read("references/ENTITY_MAINTENANCE_PLAYBOOK.md")

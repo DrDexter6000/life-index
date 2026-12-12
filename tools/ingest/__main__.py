@@ -1036,11 +1036,20 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Query import job status.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""Key response fields:
-    recovery_required   true means the persisted plan and ledger disagree with
-                        no durable intent; repair is left to the operator
+    recovery_required   true when (1) the persisted plan and ledger disagree
+                        with no durable intent (operator repair), (2) stored
+                        child batch authority is corrupt
+                        (authority_status: "invalid_child_authority", operator
+                        repair), or (3) a child batch has an unsettled recovery
+                        such as an interrupted rollback (inspect batches[];
+                        when rollback_available=true, retry
+                        `life-index import rollback --import-id <batch_id>`)
     queue_revision      concurrency token; send it as --expected-queue-revision
                         on a subsequent import confirm --edit
+    queue_counts        per-state counts over this parent's proposals
+    active_child_id     the active child batch job id, or null
     batches[]           child batch jobs under this parent review job
+                        (durable history for rollback lookup)
 
 Example:
     life-index import status --import-id <import_id> --json
@@ -1078,6 +1087,9 @@ Example:
 Key error codes (error.code in the envelope):
     IMPORT_REVIEW_REVISION_CONFLICT   queue_revision moved; re-read the queue
                                       and retry with --expected-queue-revision
+    IMPORT_REVIEW_PROPOSAL_FROZEN     the target proposal is already
+                                      batching/imported and can no longer be
+                                      edited
     IMPORT_REVIEW_EDIT_INVALID        the edit payload is malformed or carries
                                       an unknown field; fix the named field
     IMPORT_BATCH_ALREADY_ACTIVE       a child batch is already running for this
@@ -1087,8 +1099,12 @@ Key error codes (error.code in the envelope):
     IMPORT_WRITE_FAILURE              the journal/attachment write failed;
                                       nothing partial is reported as success
 
-Key response fields: queue_revision (next concurrency token), batches[],
-recovery_required, retryable (on error envelopes).
+Key response fields (confirm --edit success): proposal (the decided
+proposal's review projection), queue_revision (next concurrency token),
+plan_revision, queue_counts, reason_code (null normally;
+IMPORT_REVIEW_EMPTY_SELECTION_SKIPPED when deselecting all photos forces the
+proposal to "skipped"; IMPORT_REVIEW_DATE_REQUIRED when a confirmed dateless
+proposal stays "pending"). Batch history lives in `life-index import status`.
 
 Examples:
     life-index import confirm --plan review_plan.json --json

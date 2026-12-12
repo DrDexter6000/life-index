@@ -31,8 +31,8 @@
 
 **location 缺省时的 fallback 顺序**（由配置与环境决定）：
 
-1. `config.yaml` 的 `defaults.location`
-2. 环境变量 `LIFE_INDEX_DEFAULT_LOCATION`
+1. 环境变量 `LIFE_INDEX_DEFAULT_LOCATION`
+2. `config.yaml` 的 `defaults.location`
 3. 工具内置代码默认值
 
 **地点规范化规则**（地点规范化只作用于天气 API 查询，**不改写 frontmatter 里的 location**）：
@@ -139,15 +139,15 @@
 
 | 用户反馈 | Agent 操作 |
 |:---|:---|
-| 用户补充了地点和天气 | 调用 `life-index edit --set-location "..." --set-weather "..."` |
-| 用户只补充了地点 | 1. 调用 `life-index weather --location "..." --date <日志日期 YYYY-MM-DD>` 获取天气<br>2. 调用 `life-index edit --set-location "..." --set-weather "..."` |
-| 用户只补充了城市（如 "London"） | 1. 推断为 "London, United Kingdom"<br>2. 调用 `life-index weather --location "London, United Kingdom" --date 2026-03-10`<br>3. 调用 `life-index edit --set-location "..." --set-weather "..."` |
+| 用户补充了地点和天气 | 调用 `life-index edit --journal "<journal_path>" --set-location "..." --set-weather "..."` |
+| 用户只补充了地点 | 1. 调用 `life-index weather --location "..." --date <日志日期 YYYY-MM-DD>` 获取天气<br>2. 调用 `life-index edit --journal "<journal_path>" --set-location "..." --set-weather "..."` |
+| 用户只补充了城市（如 "London"） | 1. 推断为 "London, United Kingdom"<br>2. 调用 `life-index weather --location "London, United Kingdom" --date 2026-03-10`<br>3. 调用 `life-index edit --journal "<journal_path>" --set-location "..." --set-weather "..."` |
 
 **错误示例**（不要这样做）：
 ```bash
 # 只传 location，期望工具自动查询天气
-life-index edit --set-location "London"
-# ❌ 结果：weather 字段不会更新
+life-index edit --journal "<journal_path>" --set-location "London"
+# ❌ 结果：被 E0504 拒绝，整篇日志保持未修改（修改地点必须同时提供 --set-weather）
 ```
 
 **正确示例**：
@@ -218,7 +218,7 @@ Agent：
 1. 检测到天气查询失败
 2. 使用网络搜索："London United Kingdom weather March 10 2026"
 3. 从搜索结果提取天气信息："Partly cloudy, 15°C"
-4. 调用 `life-index edit --set-weather "Partly cloudy, 15°C"`
+4. 调用 `life-index edit --journal "<journal_path>" --set-weather "Partly cloudy, 15°C"`
 5. 告知用户：日志已保存。天气来源于网络搜索：Partly cloudy, 15°C。是否正确？
 ```
 

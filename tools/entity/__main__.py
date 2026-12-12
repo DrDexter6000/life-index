@@ -14,6 +14,25 @@ from tools.lib.paths import get_user_data_dir
 
 SCHEMA_VERSION = "m16.entity.v0"
 
+# The one runnable example batch, shared with the contract test that executes
+# it: the exact YAML shown in `entity build --help` is the batch the test runs
+# against a temporary data directory.
+BUILD_BATCH_EXAMPLE_YAML = """\
+entities:
+  - id: actor-alice
+    type: actor
+    primary_name: Alice
+    aliases: [爱丽丝]         # optional
+    attributes: {kind: human} # optional
+  - id: actor-bob
+    type: actor
+    primary_name: Bob
+relationships:                # optional
+  - source: actor-alice
+    target: actor-bob
+    relation: colleague
+"""
+
 
 def _graph_path() -> Path:
     return get_user_data_dir() / "entity_graph.yaml"
@@ -352,27 +371,21 @@ def _run_build_workflow(argv: list[str]) -> None:
     build_parser = argparse.ArgumentParser(
         prog="life-index entity build",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""Batch file schema (--from-batch FILE, JSON or YAML):
-  entities:
-    - id: actor-alice
-      type: actor
-      primary_name: Alice
-      aliases: [爱丽丝]        # optional
-      attributes: {kind: human} # optional
-  relationships:                # optional
-    - source: actor-alice
-      target: actor-bob
-      relation: colleague
-
---preview prints the planned graph writes without mutating entity_graph.yaml;
---apply writes them. Exactly one of --preview / --apply is required with
---from-batch.
-
-Examples:
-  life-index entity build --from-batch batch.yaml --preview --json
-  life-index entity build --from-batch batch.yaml --apply --json
-  life-index entity build --from-journals --preview --json
-""",
+        epilog=(
+            "Batch file schema (--from-batch FILE, JSON or YAML). The sample below\n"
+            "is the executable example batch (also run by the contract tests):\n"
+            "\n"
+            f"{BUILD_BATCH_EXAMPLE_YAML}"
+            "\n"
+            "--preview prints the planned graph writes without mutating entity_graph.yaml;\n"
+            "--apply writes them. Exactly one of --preview / --apply is required with\n"
+            "--from-batch.\n"
+            "\n"
+            "Examples:\n"
+            "  life-index entity build --from-batch batch.yaml --preview --json\n"
+            "  life-index entity build --from-batch batch.yaml --apply --json\n"
+            "  life-index entity build --from-journals --preview --json\n"
+        ),
     )
     build_parser.add_argument("--from-batch", dest="from_batch")
     build_parser.add_argument("--from-journals", action="store_true")

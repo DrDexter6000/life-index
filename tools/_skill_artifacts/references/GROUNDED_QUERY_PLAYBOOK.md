@@ -92,7 +92,7 @@ For ordinary discovery, map the user's intent to deterministic parameters:
 | Entries containing a term | `--query "TERM"` |
 | Entries with a mood | `--mood MOOD` |
 | Entries for a project | `--project PROJECT` |
-| Strict keyword match | `--query "TERM" --no-semantic` |
+| Literal / exact wording claim | `--query "TERM"` to locate candidates, then verify the exact text with `life-index journal get` / `journal batch-get` (`search` expands via the Entity Graph; `--no-semantic` is a deprecated no-op and does not disable expansion) |
 
 `search` and `smart-search` execute retrieval; they do not decide the user's
 conclusion. `smart-search --include-evidence` returns a deterministic scaffold
