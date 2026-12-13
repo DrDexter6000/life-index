@@ -36,12 +36,14 @@ class CheckResult:
     issues: List[str] = field(default_factory=list)
 
 
-# A Markdown image link, plus a body reference that is not an image link: a
-# bare ``attachments/...`` path and the entry-relative ``(../)*attachments/...``
-# form the archive stores. The negative lookbehind keeps a URL (or a longer
-# relative path) from being read as a reference.
+# A Markdown image link, a Markdown attachment link (allowing spaces, `#`, and
+# one level of balanced parentheses such as ``img (1).png``), or a bare body
+# reference ``(../)*attachments/...``. The negative lookbehind keeps a URL (or
+# a longer relative path) from being read as a reference.
 ATTACHMENT_REF_PATTERN = re.compile(
-    r"!\[[^\]]*\]\((?P<path>[^)]+)\)" r"|(?<![/:])(?P<plain>(?:\.\./)*attachments/[\w\-./]+)",
+    r"!\[[^\]]*\]\((?P<path>(?:[^()\r\n]|\([^()\r\n]*\))+)\)"
+    r"|\[[^\]]*\]\((?P<link>(?:\.\./)*attachments/(?:[^()\r\n]|\([^()\r\n]*\))+)\)"
+    r"|(?<![/:])(?P<plain>(?:\.\./)*attachments/[\w\-./]+)",
     re.IGNORECASE,
 )
 TOPIC_LINK_PATTERN = re.compile(r"\((?P<path>Journals/[^)]+\.md)\)")
@@ -422,7 +424,7 @@ def run_verify() -> Dict[str, Any]:
             metadata = parse_journal_file(journal_file)
             body = str(metadata.get("_body", ""))
             for match in ATTACHMENT_REF_PATTERN.finditer(body):
-                raw_path = match.group("path") or match.group("plain") or ""
+                raw_path = match.group("path") or match.group("link") or match.group("plain") or ""
                 if raw_path:
                     _record_attachment_ref(attachment_check, raw_path, journal_file)
             for attachment in normalize_attachment_entries(

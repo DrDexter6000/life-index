@@ -635,6 +635,57 @@ class TestAttachmentRefs:
         assert attachment_check["count"] == 2
         assert attachment_check["issues"] == []
 
+    def test_markdown_links_with_hash_spaces_and_parentheses_are_not_truncated(
+        self, verify_paths: dict[str, Path]
+    ) -> None:
+        att_dir = verify_paths["attachments_dir"] / "2026" / "03"
+        att_dir.mkdir(parents=True)
+        (att_dir / "2026-03-01_#2_deck.pptx").write_bytes(b"pptx")
+        (att_dir / "diagram v2 (1).png").write_bytes(b"png")
+        (att_dir / "photo (2).png").write_bytes(b"png")
+        _write_journal(
+            verify_paths["journals_dir"],
+            year="2026",
+            month="03",
+            filename="life-index_2026-03-01_001.md",
+            frontmatter='title: "A"\ndate: 2026-03-01',
+            body=(
+                "See [deck](../../../attachments/2026/03/2026-03-01_#2_deck.pptx), "
+                "[diagram](../../../attachments/2026/03/diagram v2 (1).png), and "
+                "![photo](../../../attachments/2026/03/photo (2).png).\n"
+                "Non-attachment [journal](../02/life-index_2026-02-01_001.md) and "
+                "[url](https://example.com/attachments/ignored.png) are skipped."
+            ),
+        )
+
+        result = run_verify()
+        attachment_check = _check(result, "attachment_refs")
+
+        assert attachment_check["status"] == "ok"
+        assert attachment_check["count"] == 3
+        assert attachment_check["issues"] == []
+
+    def test_missing_markdown_link_with_special_chars_reports_full_filename(
+        self, verify_paths: dict[str, Path]
+    ) -> None:
+        _write_journal(
+            verify_paths["journals_dir"],
+            year="2026",
+            month="03",
+            filename="life-index_2026-03-01_001.md",
+            frontmatter='title: "A"\ndate: 2026-03-01',
+            body="Missing [doc](../../../attachments/2026/03/missing #1 (1).png).",
+        )
+
+        result = run_verify()
+        attachment_check = _check(result, "attachment_refs")
+
+        assert attachment_check["status"] == "warning"
+        assert attachment_check["count"] == 1
+        assert attachment_check["issues"] == [
+            "life-index_2026-03-01_001.md: missing attachment missing #1 (1).png"
+        ]
+
 
 class TestVerifySuggestion:
     """The suggestion names what actually repairs each failing check."""
