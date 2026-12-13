@@ -33,7 +33,7 @@ class TestHealthCheck:
         (cache_dir / "model.onnx").write_text("model", encoding="utf-8")
 
         monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(data_dir))
-        monkeypatch.setattr("tools.__main__.get_model_cache_dir", lambda: cache_dir)
+        monkeypatch.setattr("tools.health.get_model_cache_dir", lambda: cache_dir)
         monkeypatch.setitem(sys.modules, "yaml", types.SimpleNamespace(__version__="test"))
         monkeypatch.setitem(
             sys.modules,
@@ -160,9 +160,8 @@ class TestHealthCheck:
             }
 
         monkeypatch.setattr(
-            "tools.__main__._detect_upgrade_freshness_state",
+            "tools.health._detect_upgrade_freshness_state",
             fake_detect_upgrade_freshness_state,
-            raising=False,
         )
 
         health_check()
@@ -188,27 +187,29 @@ class TestHealthCheck:
 
     def test_local_git_freshness_reports_dirty_worktree(self, tmp_path):
         """Dirty editable checkouts should be visible to host agents before upgrade."""
-        from tools import __main__ as main_cli
+        from tools import health as health_mod
 
         repo = tmp_path / "checkout"
         repo.mkdir()
-        subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True, text=True, encoding="utf-8")
+        subprocess.run(
+            ["git", "init"], cwd=repo, check=True, capture_output=True, text=True, encoding="utf-8"
+        )
         (repo / "friction.md").write_text("agent note in the wrong place\n", encoding="utf-8")
 
-        dirty = main_cli._detect_local_git_freshness(repo)
+        dirty = health_mod._detect_local_git_freshness(repo)
 
         assert dirty["git_worktree_dirty"] is True
         assert dirty["git_worktree_dirty_count"] == 1
         assert dirty["git_worktree_dirty_error"] is None
 
         (repo / "friction.md").unlink()
-        clean = main_cli._detect_local_git_freshness(repo)
+        clean = health_mod._detect_local_git_freshness(repo)
 
         assert clean["git_worktree_dirty"] is False
         assert clean["git_worktree_dirty_count"] == 0
 
     def test_local_git_status_disables_optional_locks(self, tmp_path, monkeypatch):
-        from tools import __main__ as main_cli
+        from tools import health as health_mod
 
         commands: list[list[str]] = []
 
@@ -216,9 +217,9 @@ class TestHealthCheck:
             commands.append(args)
             return subprocess.CompletedProcess(args, 0, "", "")
 
-        monkeypatch.setattr(main_cli, "_run_git_local", fake_run_git)
+        monkeypatch.setattr(health_mod, "_run_git_local", fake_run_git)
 
-        main_cli._detect_local_git_worktree(tmp_path)
+        health_mod._detect_local_git_worktree(tmp_path)
 
         assert commands == [["--no-optional-locks", "status", "--porcelain"]]
 
@@ -227,7 +228,7 @@ class TestHealthCheck:
         tmp_path,
         monkeypatch,
     ):
-        from tools import __main__ as main_cli
+        from tools import health as health_mod
 
         repo = tmp_path / "checkout"
         (repo / ".git").mkdir(parents=True)
@@ -247,31 +248,68 @@ class TestHealthCheck:
                 return subprocess.CompletedProcess([], 0, "0 0\n", "")
             raise AssertionError(f"Unexpected git command: {args}")
 
-        monkeypatch.setattr(main_cli, "_run_git_local", fake_run_git)
+        monkeypatch.setattr(health_mod, "_run_git_local", fake_run_git)
 
-        freshness = main_cli._detect_local_git_freshness(repo)
+        freshness = health_mod._detect_local_git_freshness(repo)
 
         assert all(command[0] not in {"fetch", "pull", "reset"} for command in commands)
         assert freshness["git_freshness"] == "unknown"
         assert freshness["git_behind_count"] is None
         assert "life-index upgrade --plan --json" in freshness["git_error"]
 
+    def test_no_net_disables_ls_remote_but_reports_dirty_worktree(
+        self,
+        tmp_path,
+        monkeypatch,
+    ):
+        """LIFE_INDEX_NO_NET=1 skips the remote probe; local dirty state survives."""
+        from tools import health as health_mod
+
+        repo = tmp_path / "checkout"
+        (repo / ".git").mkdir(parents=True)
+        commands: list[list[str]] = []
+
+        def fake_run_git(path: Path, args: list[str]):
+            commands.append(args)
+            if args == ["--no-optional-locks", "status", "--porcelain"]:
+                return subprocess.CompletedProcess([], 0, " M friction.md\n", "")
+            raise AssertionError(f"git ran past the NO_NET gate: {args}")
+
+        monkeypatch.setattr(health_mod, "_run_git_local", fake_run_git)
+        monkeypatch.setenv("LIFE_INDEX_NO_NET", "1")
+
+        freshness = health_mod._detect_local_git_freshness(repo)
+
+        assert all(command[0] != "ls-remote" for command in commands)
+        assert freshness["git_freshness"] == "unknown"
+        assert freshness["git_upstream"] is None
+        assert freshness["git_behind_count"] is None
+        assert freshness["git_ahead_count"] is None
+        assert freshness["git_error"] == "disabled by LIFE_INDEX_NO_NET"
+        assert freshness["git_worktree_dirty"] is True
+        assert freshness["git_worktree_dirty_count"] == 1
+        assert freshness["git_worktree_dirty_error"] is None
+
     def test_health_freshness_does_not_claim_current_when_remote_truth_is_unknown(
         self,
         tmp_path,
         monkeypatch,
     ):
-        from tools import __main__ as main_cli
+        from tools import health as health_mod
 
         checkout = tmp_path / "checkout"
         (checkout / ".git").mkdir(parents=True)
         monkeypatch.setattr(
-            main_cli, "BOOTSTRAP_MANIFEST_PATH", checkout / "bootstrap-manifest.json"
+            health_mod, "BOOTSTRAP_MANIFEST_PATH", checkout / "bootstrap-manifest.json"
         )
-        monkeypatch.setattr(main_cli, "read_bootstrap_manifest", lambda: {"repo_version": "1.5.1"})
-        monkeypatch.setattr(main_cli, "_raw_installed_package_version", lambda: "1.5.1")
         monkeypatch.setattr(
-            main_cli,
+            health_mod,
+            "read_bootstrap_manifest",
+            lambda manifest_path=None: {"repo_version": "1.5.1"},
+        )
+        monkeypatch.setattr(health_mod, "_raw_installed_package_version", lambda: "1.5.1")
+        monkeypatch.setattr(
+            health_mod,
             "_detect_local_git_freshness",
             lambda path: {
                 "git_freshness": "unknown",
@@ -288,7 +326,7 @@ class TestHealthCheck:
             },
         )
 
-        state = main_cli._detect_upgrade_freshness_state()
+        state = health_mod._detect_upgrade_freshness_state()
 
         assert state["freshness"] == "unknown"
         assert state["update_available"] is None
@@ -299,7 +337,7 @@ class TestHealthCheck:
         monkeypatch,
     ):
         """Dirty clones should warn with recovery guidance without blocking health."""
-        from tools import __main__ as main_cli
+        from tools import health as health_mod
 
         def fake_detect_upgrade_freshness_state():
             return {
@@ -322,12 +360,12 @@ class TestHealthCheck:
             }
 
         monkeypatch.setattr(
-            main_cli,
+            health_mod,
             "_detect_upgrade_freshness_state",
             fake_detect_upgrade_freshness_state,
         )
 
-        check, issue = main_cli._check_upgrade_freshness()
+        check, issue = health_mod._check_upgrade_freshness()
 
         assert issue == ""
         assert check["status"] == "warning"
@@ -345,7 +383,7 @@ class TestHealthCheck:
 
     def test_upgrade_freshness_clean_worktree_has_no_dirty_warning(self, monkeypatch):
         """Clean editable checkouts should not surface a dirty-clone hint."""
-        from tools import __main__ as main_cli
+        from tools import health as health_mod
 
         def fake_detect_upgrade_freshness_state():
             return {
@@ -368,12 +406,12 @@ class TestHealthCheck:
             }
 
         monkeypatch.setattr(
-            main_cli,
+            health_mod,
             "_detect_upgrade_freshness_state",
             fake_detect_upgrade_freshness_state,
         )
 
-        check, issue = main_cli._check_upgrade_freshness()
+        check, issue = health_mod._check_upgrade_freshness()
 
         assert issue == ""
         assert check["status"] == "ok"
@@ -415,7 +453,7 @@ class TestHealthCheckIndexTree:
         (cache_dir / "model.onnx").write_text("model", encoding="utf-8")
 
         monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(data_dir))
-        monkeypatch.setattr("tools.__main__.get_model_cache_dir", lambda: cache_dir)
+        monkeypatch.setattr("tools.health.get_model_cache_dir", lambda: cache_dir)
         monkeypatch.setitem(sys.modules, "yaml", types.SimpleNamespace(__version__="test"))
         monkeypatch.setitem(
             sys.modules,
@@ -455,7 +493,7 @@ class TestHealthCheckIndexTree:
         (cache_dir / "model.onnx").write_text("model", encoding="utf-8")
 
         monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(data_dir))
-        monkeypatch.setattr("tools.__main__.get_model_cache_dir", lambda: cache_dir)
+        monkeypatch.setattr("tools.health.get_model_cache_dir", lambda: cache_dir)
         monkeypatch.setitem(sys.modules, "yaml", types.SimpleNamespace(__version__="test"))
         monkeypatch.setitem(
             sys.modules,
@@ -477,7 +515,7 @@ class TestHealthCheckIndexTree:
     def test_index_tree_issue_suggests_runnable_generate_all_months_command(
         self, tmp_path, monkeypatch
     ):
-        from tools import __main__ as main_cli
+        from tools import health as health_mod
 
         data_dir = tmp_path / "life-index-data"
         journal_dir = data_dir / "Journals" / "2026" / "03"
@@ -488,7 +526,7 @@ class TestHealthCheckIndexTree:
         )
         monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(data_dir))
 
-        check = main_cli._check_index_tree()
+        check = health_mod._check_index_tree()
 
         assert check["status"] == "warning"
         assert check["suggested_command"] == "life-index generate-index --all-months"
@@ -683,3 +721,83 @@ class TestApplyPresentationLayer:
         assert len(result["merged_results"]) == 10
         assert result["has_more"] is False
         assert result["display_summary"] == "Showing 10 of 15 results"
+
+
+class TestHealthOfflineAndGitRefMatching:
+    """Regression tests for offline health guidance and exact git ref matching."""
+
+    def test_offline_health_omits_network_refresh_step_on_clean_synced_checkout(
+        self, tmp_path, monkeypatch
+    ):
+        from tools import health as health_mod
+
+        checkout = tmp_path / "checkout"
+        (checkout / ".git").mkdir(parents=True)
+        monkeypatch.setenv("LIFE_INDEX_NO_NET", "1")
+        monkeypatch.setattr(
+            health_mod, "BOOTSTRAP_MANIFEST_PATH", checkout / "bootstrap-manifest.json"
+        )
+        monkeypatch.setattr(
+            health_mod, "read_bootstrap_manifest", lambda: {"repo_version": "1.5.1"}
+        )
+        monkeypatch.setattr(health_mod, "_raw_installed_package_version", lambda: "1.5.1")
+        monkeypatch.setattr(
+            health_mod,
+            "_run_git_local",
+            lambda _path, _args: subprocess.CompletedProcess([], 0, "", ""),
+        )
+
+        state = health_mod._detect_upgrade_freshness_state()
+        assert state["freshness"] == "unknown"
+        assert state["freshness_error"] == "disabled by LIFE_INDEX_NO_NET"
+        assert state["suggested_refresh_step"] is None
+
+        check, issue = health_mod._check_upgrade_freshness()
+        assert issue == ""
+        assert check["suggested_refresh_step"] is None
+        assert "suggested_refresh_step_side_effect" not in check
+
+        # Even with local install_mismatch, offline mode must not emit a
+        # network-triggering upgrade/bootstrap command in fields or text.
+        monkeypatch.setattr(health_mod, "_raw_installed_package_version", lambda: "1.5.0")
+        mismatch_check, mismatch_issue = health_mod._check_upgrade_freshness()
+        assert mismatch_check["status"] == "warning"
+        assert mismatch_check["update_available"] == "install-mismatch"
+        assert mismatch_check["suggested_refresh_step"] is None
+        assert "upgrade --plan" not in mismatch_issue
+        assert "bootstrap --json" not in mismatch_issue
+        assert "LIFE_INDEX_NO_NET=1" in mismatch_issue
+
+    def test_ls_remote_matches_exact_refs_heads_branch_not_suffix_collision(
+        self, tmp_path, monkeypatch
+    ):
+        from tools.lib import git_freshness
+
+        repo = tmp_path / "checkout"
+        (repo / ".git").mkdir(parents=True)
+        monkeypatch.delenv("LIFE_INDEX_NO_NET", raising=False)
+
+        def fake_run_git(_path: Path, args: list[str]):
+            if args == ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]:
+                return subprocess.CompletedProcess([], 0, "origin/topic\n", "")
+            if args == ["rev-parse", "origin/topic"]:
+                return subprocess.CompletedProcess([], 0, "old-sha\n", "")
+            if args == ["ls-remote", "--heads", "origin", "topic"]:
+                return subprocess.CompletedProcess(
+                    [],
+                    0,
+                    "old-sha\trefs/heads/archive/topic\nnew-sha\trefs/heads/topic\n",
+                    "",
+                )
+            raise AssertionError(f"Unexpected git command: {args}")
+
+        freshness = git_freshness.detect_git_freshness(repo, run_git=fake_run_git)
+        assert freshness["git_freshness"] == "unknown"
+        assert "Remote tip differs" in (freshness["git_error"] or "")
+
+    def test_main_get_version_info_honors_main_package_version_patch(self, monkeypatch):
+        import tools.__main__ as main_cli
+
+        monkeypatch.setattr(main_cli, "get_package_version", lambda: "9.9.9-patched")
+        info = main_cli.get_version_info()
+        assert info["package_version"] == "9.9.9-patched"

@@ -522,15 +522,50 @@ def check_backup_verification(data_dir: str | None = None) -> dict[str, Any]:
             },
         )
 
+    if not isinstance(result, dict):
+        return _check_result(
+            "backup_verification",
+            "fail",
+            {
+                "error": "backup list output must be a JSON object",
+                "backup_dest": backup_dest,
+            },
+        )
+
     if result.get("success"):
-        backups = result.get("backups", [])
+        backups = result.get("backups")
+        if not isinstance(backups, list) or not all(isinstance(item, dict) for item in backups):
+            return _check_result(
+                "backup_verification",
+                "fail",
+                {
+                    "error": "backup list payload 'backups' must be a list of objects",
+                    "backup_dest": backup_dest,
+                },
+            )
+        if len(backups) == 0:
+            return _check_result(
+                "backup_verification",
+                "needs-user-action",
+                {
+                    "backup_dest": backup_dest,
+                    "backup_count": 0,
+                    "message": "Backup destination is accessible, but 0 backups were found.",
+                    "suggested_action": (
+                        "Run 'life-index backup --dest <path>' to create an initial backup."
+                    ),
+                },
+            )
         return _check_result(
             "backup_verification",
             "pass",
             {
                 "backup_dest": backup_dest,
                 "backup_count": len(backups),
-                "message": f"{len(backups)} backup(s) found",
+                "message": (
+                    f"{len(backups)} backup(s) found; "
+                    "backup catalog is accessible (restore/recovery not verified)"
+                ),
             },
         )
     else:

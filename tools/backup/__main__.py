@@ -6,7 +6,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import create_backup, restore_backup, list_backups
+from . import create_backup, inspect_backup_catalog, restore_backup
 from ..lib.config import ensure_dirs
 
 
@@ -73,7 +73,6 @@ Examples:
     args = parser.parse_args()
 
     if args.list:
-        ensure_dirs()
         if not args.dest:
             print(
                 json.dumps(
@@ -84,9 +83,10 @@ Examples:
             )
             sys.exit(1)
 
-        backups = list_backups(Path(args.dest))
-        print(json.dumps({"success": True, "backups": backups}, ensure_ascii=False, indent=2))
-        sys.exit(0)
+        catalog = inspect_backup_catalog(Path(args.dest))
+        payload = {k: v for k, v in catalog.items() if k != "manifest"}
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        sys.exit(0 if catalog["success"] else 1)
 
     elif args.restore:
         result = restore_backup(args.restore, dry_run=args.dry_run)

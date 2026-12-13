@@ -150,7 +150,7 @@ def _dispatch_registered(
 ) -> dict[str, Any]:
     """Call the same canonical application functions used by the direct CLI."""
     if capability.method_id == "health":
-        from tools.__main__ import build_health_payload
+        from tools.health import build_health_payload
 
         return build_health_payload()
     if capability.method_id == "journal.get":

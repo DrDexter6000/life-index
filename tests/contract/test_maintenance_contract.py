@@ -354,5 +354,133 @@ def test_dry_run_flag_controls_report() -> None:
         assert proc.returncode == 0
 
 
+# ── backup_verification: 0-backup and >0-backup behavior ────────────
+
+
+def _mock_backup_list(backups: list[dict[str, Any]]):
+    """Return a _run_subprocess replacement emitting a success backup --list."""
+
+    def fake_run_subprocess(*_args: Any, **_kwargs: Any) -> tuple[int, str, str, None]:
+        stdout = json.dumps({"success": True, "backups": backups})
+        return 0, stdout, "", None
+
+    return fake_run_subprocess
+
+
+class TestBackupVerificationBackupCounts:
+    """check_backup_verification treats 0 backups as needs-user-action, not pass."""
+
+    def test_zero_backups_is_needs_user_action_with_initial_backup_hint(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from tools.maintenance import checks
+
+        monkeypatch.setenv("LIFE_INDEX_BACKUP_DEST", "D:/Backups/Life-Index")
+        monkeypatch.setattr(checks, "_run_subprocess", _mock_backup_list([]))
+
+        result = checks.check_backup_verification()
+
+        assert result["category"] == "backup_verification"
+        assert result["status"] == "needs-user-action"
+        assert result["details"]["backup_dest"] == "D:/Backups/Life-Index"
+        assert result["details"]["backup_count"] == 0
+        assert "0 backups were found" in result["details"]["message"]
+        assert "life-index backup --dest" in result["details"]["suggested_action"]
+
+    def test_nonzero_backups_pass_confirms_catalog_not_restore(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from tools.maintenance import checks
+
+        monkeypatch.setenv("LIFE_INDEX_BACKUP_DEST", "D:/Backups/Life-Index")
+        backups = [{"file": "a.zip"}, {"file": "b.zip"}]
+        monkeypatch.setattr(checks, "_run_subprocess", _mock_backup_list(backups))
+
+        result = checks.check_backup_verification()
+
+        assert result["category"] == "backup_verification"
+        assert result["status"] == "pass"
+        assert result["details"]["backup_dest"] == "D:/Backups/Life-Index"
+        assert result["details"]["backup_count"] == 2
+        assert "catalog is accessible" in result["details"]["message"]
+        assert "not verified" in result["details"]["message"]
+
+    @pytest.mark.parametrize("bad_backups", ["garbage", None, 42, {"k": "v"}, [None], ["bad"]])
+    def test_non_list_backups_payload_fails_instead_of_counting_or_crashing(
+        self, monkeypatch: pytest.MonkeyPatch, bad_backups: Any
+    ) -> None:
+        from tools.maintenance import checks
+
+        monkeypatch.setenv("LIFE_INDEX_BACKUP_DEST", "D:/Backups/Life-Index")
+
+        def fake_run_subprocess(*_args: Any, **_kwargs: Any) -> tuple[int, str, str, None]:
+            return 0, json.dumps({"success": True, "backups": bad_backups}), "", None
+
+        monkeypatch.setattr(checks, "_run_subprocess", fake_run_subprocess)
+
+        result = checks.check_backup_verification()
+        assert result["category"] == "backup_verification"
+        assert result["status"] == "fail"
+        assert "must be a list" in result["details"]["error"]
+
+    def test_missing_dest_and_corrupt_manifest_fail_end_to_end_without_creating_data_dir(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from tools.backup import BACKUP_CATALOG_NAME, _publish_backup_catalog
+        from tools.maintenance import checks
+
+        missing_data_dir = tmp_path / "never-created-data-dir"
+        missing_dest = tmp_path / "does-not-exist"
+        monkeypatch.setenv("LIFE_INDEX_BACKUP_DEST", str(missing_dest))
+
+        missing_res = checks.check_backup_verification(data_dir=str(missing_data_dir))
+        assert missing_res["status"] == "fail"
+        assert not missing_data_dir.exists()
+
+        corrupt_dest = tmp_path / "corrupt-backups"
+        corrupt_dest.mkdir()
+        (corrupt_dest / BACKUP_CATALOG_NAME).write_text("{not valid json", encoding="utf-8")
+        monkeypatch.setenv("LIFE_INDEX_BACKUP_DEST", str(corrupt_dest))
+
+        corrupt_res = checks.check_backup_verification(data_dir=str(missing_data_dir))
+        assert corrupt_res["status"] == "fail"
+        assert not missing_data_dir.exists()
+        assert (
+            _publish_backup_catalog(
+                corrupt_dest,
+                backup_record={"file": "x.zip"},
+                file_entries={},
+            )
+            is False
+        )
+        assert (corrupt_dest / BACKUP_CATALOG_NAME).read_text(encoding="utf-8") == "{not valid json"
+
+        bad_schema_dest = tmp_path / "bad-schema-backups"
+        bad_schema_dest.mkdir()
+        (bad_schema_dest / BACKUP_CATALOG_NAME).write_text(
+            json.dumps({"backups": "garbage"}), encoding="utf-8"
+        )
+        monkeypatch.setenv("LIFE_INDEX_BACKUP_DEST", str(bad_schema_dest))
+
+        bad_schema_res = checks.check_backup_verification(data_dir=str(missing_data_dir))
+        assert bad_schema_res["status"] == "fail"
+
+        non_utf8_dest = tmp_path / "non-utf8-backups"
+        non_utf8_dest.mkdir()
+        (non_utf8_dest / BACKUP_CATALOG_NAME).write_bytes(b"\xff\xfe\x00\x01")
+        monkeypatch.setenv("LIFE_INDEX_BACKUP_DEST", str(non_utf8_dest))
+        non_utf8_res = checks.check_backup_verification(data_dir=str(missing_data_dir))
+        assert non_utf8_res["status"] == "fail"
+
+        null_elem_dest = tmp_path / "null-elem-backups"
+        null_elem_dest.mkdir()
+        (null_elem_dest / BACKUP_CATALOG_NAME).write_text(
+            json.dumps({"backups": [None]}), encoding="utf-8"
+        )
+        monkeypatch.setenv("LIFE_INDEX_BACKUP_DEST", str(null_elem_dest))
+        null_elem_res = checks.check_backup_verification(data_dir=str(missing_data_dir))
+        assert null_elem_res["status"] == "fail"
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

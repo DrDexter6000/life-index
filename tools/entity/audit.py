@@ -6,8 +6,13 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-import yaml
-
+from tools.entity.duplicates import (
+    confirmed_entities as _confirmed_entities,
+    count_confirmed_duplicate_names as count_confirmed_duplicate_names,
+    entity_names as _entity_names,
+    normalize_entity_name as normalize_entity_name,
+    reviewed_distinct_pairs as _reviewed_distinct_pairs,
+)
 from tools.lib.entity_graph import load_entity_graph
 from tools.lib.entity_schema import get_boost_decay_defaults
 from tools.lib.journal_files import iter_journal_files
@@ -46,6 +51,11 @@ def audit_entity_graph(
             "summary": {"high": int, "medium": int, "low": int},
         }
     """
+    # yaml resolves at call time: this module may be first-imported while a
+    # test harness has a stub in sys.modules["yaml"], and a module-level
+    # binding would cache the stub for every later caller.
+    import yaml
+
     if not graph_path.exists():
         report = _empty_report()
         report["boost_decay"] = _load_boost_decay(None)
@@ -153,25 +163,8 @@ def _detect_self_anchor_info(entities: list[dict[str, Any]]) -> list[dict[str, s
 def _detect_duplicates(entities: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Detect possible duplicate entities."""
     issues: list[dict[str, Any]] = []
-    confirmed_entities = [
-        entity for entity in entities if entity.get("status", "confirmed") == "confirmed"
-    ]
-    reviewed_distinct_pairs = {
-        frozenset([entity["id"], record.get("target", "")])
-        for entity in confirmed_entities
-        for record in entity.get("not_duplicate_of", []) or []
-        if record.get("target")
-    }
-
-    # Build alias → entity_id map
-    name_to_ids: dict[str, list[str]] = {}
-    for entity in confirmed_entities:
-        eid = entity["id"]
-        primary = entity.get("primary_name", "")
-        if primary:
-            name_to_ids.setdefault(primary, []).append(eid)
-        for alias in entity.get("aliases", []):
-            name_to_ids.setdefault(alias, []).append(eid)
+    confirmed_entities = _confirmed_entities(entities)
+    reviewed_distinct_pairs = _reviewed_distinct_pairs(confirmed_entities)
 
     # Check alias/primary_name overlap between different entities
     seen_pairs: set[frozenset[str]] = set()
@@ -186,10 +179,8 @@ def _detect_duplicates(entities: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 seen_pairs.add(pair)
                 continue
 
-            # Exact alias overlap
-            names_a = {entity_a.get("primary_name", "")} | set(entity_a.get("aliases", []))
-            names_b = {entity_b.get("primary_name", "")} | set(entity_b.get("aliases", []))
-            overlap = names_a & names_b - {""}
+            # Alias overlap (case/whitespace-insensitive)
+            overlap = _entity_names(entity_a) & _entity_names(entity_b)
             if overlap:
                 seen_pairs.add(pair)
                 issues.append(
@@ -255,6 +246,8 @@ def _detect_zero_reference_entities(
 
     This is a neutral fact for observability only, not an audit issue.
     """
+    import yaml
+
     # Collect all referenced names from journal frontmatter
     referenced_names: set[str] = set()
 
@@ -361,6 +354,8 @@ def _detect_incomplete_relationships(
 ) -> list[dict[str, Any]]:
     """Detect entities frequently co-occurring without a relationship record."""
     from collections import Counter
+
+    import yaml
 
     confirmed_entities = [
         entity for entity in entities if entity.get("status", "confirmed") == "confirmed"
@@ -492,3 +487,10 @@ def _empty_report() -> dict[str, Any]:
         "info": [],
         "boost_decay": get_boost_decay_defaults(),
     }
+
+
+__all__ = [
+    "audit_entity_graph",
+    "count_confirmed_duplicate_names",
+    "normalize_entity_name",
+]

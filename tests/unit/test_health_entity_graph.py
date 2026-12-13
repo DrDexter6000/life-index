@@ -56,3 +56,26 @@ class TestHealthEntityGraphCheck:
 
         check = _check_entity_graph(graph_path)
         assert check["status"] == "ok"
+
+    def test_missing_pyyaml_still_returns_degraded_diagnostics(
+        self, isolated_data_dir: Path, monkeypatch
+    ) -> None:
+        """Missing PyYAML must degrade cleanly for both missing and existing graphs."""
+        import sys
+
+        from tools.health import _check_entity_graph
+
+        monkeypatch.setitem(sys.modules, "yaml", None)
+        monkeypatch.delitem(sys.modules, "tools.lib.entity_graph", raising=False)
+        monkeypatch.delitem(sys.modules, "tools.entity.audit", raising=False)
+
+        missing_path = isolated_data_dir / "entity_graph.yaml"
+        missing_check = _check_entity_graph(missing_path)
+        assert missing_check["status"] == "warning"
+        assert missing_check["maintenance"]["traffic_light"] == "yellow"
+
+        missing_path.parent.mkdir(parents=True, exist_ok=True)
+        missing_path.write_text("entities: []\n", encoding="utf-8")
+        present_check = _check_entity_graph(missing_path)
+        assert present_check["status"] == "warning"
+        assert present_check["maintenance"]["traffic_light"] == "red"

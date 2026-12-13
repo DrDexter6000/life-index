@@ -43,11 +43,11 @@ def test_health_dispatch_matches_the_direct_canonical_application(
 ) -> None:
     import subprocess
 
-    import tools.__main__ as main_module
-    from tools.__main__ import build_health_payload
+    import tools.health as health_module
+    from tools.health import build_health_payload
     from tools.host_agent_channel.dispatcher import dispatch
 
-    real_run_git = main_module._run_git_local
+    real_run_git = health_module._run_git_local
 
     def offline_run_git(checkout: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
         if args and args[0] == "ls-remote":
@@ -64,7 +64,7 @@ def test_health_dispatch_matches_the_direct_canonical_application(
             )
         return real_run_git(checkout, args)
 
-    monkeypatch.setattr(main_module, "_run_git_local", offline_run_git)
+    monkeypatch.setattr(health_module, "_run_git_local", offline_run_git)
 
     direct = build_health_payload()
     via_dispatcher = dispatch("health", {})

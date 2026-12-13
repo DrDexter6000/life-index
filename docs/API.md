@@ -5367,8 +5367,12 @@ life-index maintenance proposal validate --file proposal.json --json [--data-dir
 | `entity_audit` | Entity graph quality audit (duplicates, pending candidates, incomplete relationships) | `entity --audit` |
 | `orphan_related_entries` | Journal `related_entries` referencing unknown entities | Read-only file inspection |
 | `search_eval_smoke` | Minimal ablation eval smoke test (3 queries) | `entity-graph-eval --queries <fixture>` |
-| `backup_verification` | Backup destination accessibility check | `backup --list --dest <path>` |
+| `backup_verification` | Backup catalog accessibility check (0 backups → `needs-user-action`; >0 backups → `pass`; restore/recovery is not verified) | `backup --list --dest <path>` |
 | `candidate_edges` | Candidate relationship edges report | `entity --candidate-edges` |
+
+`backup_verification` 通过 `backup --list` 确认备份目录可达：找到 0 个备份时返回
+`needs-user-action`（提示先运行 `life-index backup --dest <path>` 创建首个备份）；
+找到至少 1 个备份时返回 `pass`，仅确认备份目录（catalog）可访问，不验证恢复/还原。
 
 ### 状态枚举
 

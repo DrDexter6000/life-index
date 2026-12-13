@@ -20,6 +20,7 @@ from urllib.request import Request, urlopen
 
 from tools.lib.journal_files import count_journal_files
 from tools.lib.bootstrap_manifest import get_manifest_version
+from tools.lib.git_freshness import detect_git_freshness
 from tools.migrate import scan_journals
 
 BOOTSTRAP_SCHEMA_VERSION = "m34.bootstrap.v0"
@@ -162,147 +163,9 @@ def _run_git(checkout: Path, args: list[str]) -> subprocess.CompletedProcess[str
     )
 
 
-def _git_ref_exists(checkout: Path, ref: str) -> bool:
-    result = _run_git(checkout, ["rev-parse", "--verify", "--quiet", ref])
-    return result.returncode == 0
-
-
 def _detect_git_freshness(checkout: Path | None) -> dict[str, Any]:
-    if checkout is None:
-        return {
-            "git_freshness": "not_applicable",
-            "git_upstream": None,
-            "git_behind_count": None,
-            "git_ahead_count": None,
-            "git_error": None,
-        }
-
-    if os.environ.get("LIFE_INDEX_NO_NET") == "1":
-        return {
-            "git_freshness": "unknown",
-            "git_upstream": None,
-            "git_behind_count": None,
-            "git_ahead_count": None,
-            "git_error": "disabled by LIFE_INDEX_NO_NET",
-        }
-
-    try:
-        upstream_result = _run_git(
-            checkout,
-            ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
-        )
-        upstream = upstream_result.stdout.strip() if upstream_result.returncode == 0 else ""
-        if not upstream:
-            upstream = "origin/main" if _git_ref_exists(checkout, "origin/main") else ""
-        if not upstream:
-            return {
-                "git_freshness": "unknown",
-                "git_upstream": None,
-                "git_behind_count": None,
-                "git_ahead_count": None,
-                "git_error": "No upstream branch or origin/main ref found",
-            }
-
-        if "/" not in upstream:
-            return {
-                "git_freshness": "unknown",
-                "git_upstream": upstream,
-                "git_behind_count": None,
-                "git_ahead_count": None,
-                "git_error": (
-                    "Upstream is not a remote-tracking branch; run "
-                    "life-index upgrade --plan --json."
-                ),
-            }
-
-        remote, branch = upstream.split("/", 1)
-        local_upstream_result = _run_git(checkout, ["rev-parse", upstream])
-        if local_upstream_result.returncode != 0:
-            detail = (
-                local_upstream_result.stderr
-                or local_upstream_result.stdout
-                or "local upstream ref was not found"
-            ).strip()
-            return {
-                "git_freshness": "unknown",
-                "git_upstream": upstream,
-                "git_behind_count": None,
-                "git_ahead_count": None,
-                "git_error": f"{detail}; run life-index upgrade --plan --json.",
-            }
-
-        remote_result = _run_git(checkout, ["ls-remote", "--heads", remote, branch])
-        if remote_result.returncode != 0:
-            detail = (remote_result.stderr or remote_result.stdout or "remote probe failed").strip()
-            return {
-                "git_freshness": "unknown",
-                "git_upstream": upstream,
-                "git_behind_count": None,
-                "git_ahead_count": None,
-                "git_error": f"{detail}; run life-index upgrade --plan --json.",
-            }
-
-        remote_head = next(
-            (
-                line.split()[0]
-                for line in remote_result.stdout.splitlines()
-                if len(line.split()) >= 2
-            ),
-            None,
-        )
-        local_upstream_head = local_upstream_result.stdout.strip()
-        if not remote_head:
-            return {
-                "git_freshness": "unknown",
-                "git_upstream": upstream,
-                "git_behind_count": None,
-                "git_ahead_count": None,
-                "git_error": ("Remote branch was not found; run life-index upgrade --plan --json."),
-            }
-        if remote_head != local_upstream_head:
-            return {
-                "git_freshness": "unknown",
-                "git_upstream": upstream,
-                "git_behind_count": None,
-                "git_ahead_count": None,
-                "git_error": (
-                    "Remote tip differs from the local tracking ref; exact ancestry is "
-                    "unknown without updating refs. Run life-index upgrade --plan --json."
-                ),
-            }
-
-        count_result = _run_git(
-            checkout,
-            ["rev-list", "--left-right", "--count", f"HEAD...{upstream}"],
-        )
-        if count_result.returncode != 0:
-            detail = (count_result.stderr or count_result.stdout or "git rev-list failed").strip()
-            return {
-                "git_freshness": "unknown",
-                "git_upstream": upstream,
-                "git_behind_count": None,
-                "git_ahead_count": None,
-                "git_error": detail,
-            }
-
-        parts = count_result.stdout.strip().split()
-        ahead = int(parts[0])
-        behind = int(parts[1])
-        return {
-            "git_freshness": "behind" if behind > 0 else "current",
-            "git_upstream": upstream,
-            "git_behind_count": behind,
-            "git_ahead_count": ahead,
-            "git_error": None,
-        }
-    except Exception as exc:
-        return {
-            "git_freshness": "unknown",
-            "git_upstream": None,
-            "git_behind_count": None,
-            "git_ahead_count": None,
-            "git_error": str(exc),
-        }
+    """Shared read-only freshness probe; bootstrap keeps its own runner seam."""
+    return detect_git_freshness(checkout, run_git=_run_git, include_worktree=False)
 
 
 def _detect_release_freshness(

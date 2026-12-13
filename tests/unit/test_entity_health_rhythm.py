@@ -153,3 +153,72 @@ def test_health_entity_maintenance_red_for_duplicates(
     assert entity["traffic_light"] == "red"
     assert entity["duplicate_count"] >= 1
     assert entity["suggested_next_step"]["command"] == "life-index entity --review"
+
+
+def test_health_counts_case_folded_duplicate_names_once(
+    isolated_data_dir: Path,
+    monkeypatch,
+    capsys,
+) -> None:
+    """Names differing only by case/whitespace fold to one duplicated name."""
+    _save_graph(
+        isolated_data_dir,
+        [
+            {
+                "id": "person-alice-a",
+                "type": "actor",
+                "primary_name": "Alice  Smith",
+                "relationships": [],
+            },
+            {
+                "id": "person-alice-b",
+                "type": "actor",
+                "primary_name": "alice smith",
+                "relationships": [],
+            },
+        ],
+    )
+
+    payload = _run_health(isolated_data_dir, monkeypatch, capsys)
+
+    entity = payload["data"]["entity_maintenance"]
+    assert entity["duplicate_count"] == 1
+    assert entity["traffic_light"] == "red"
+
+
+def test_health_duplicate_count_zero_after_not_duplicate_of_review(
+    isolated_data_dir: Path,
+    monkeypatch,
+    capsys,
+) -> None:
+    """A human-reviewed distinct pair drops the duplicate count to zero."""
+    _save_graph(
+        isolated_data_dir,
+        [
+            {
+                "id": "person-alice-a",
+                "type": "actor",
+                "primary_name": "Alice  Smith",
+                "relationships": [],
+                "not_duplicate_of": [
+                    {
+                        "target": "person-alice-b",
+                        "source": "user",
+                        "created_at": "2026-12-13T00:00:00+00:00",
+                    }
+                ],
+            },
+            {
+                "id": "person-alice-b",
+                "type": "actor",
+                "primary_name": "alice smith",
+                "relationships": [],
+            },
+        ],
+    )
+
+    payload = _run_health(isolated_data_dir, monkeypatch, capsys)
+
+    entity = payload["data"]["entity_maintenance"]
+    assert entity["duplicate_count"] == 0
+    assert entity["traffic_light"] == "green"

@@ -1641,7 +1641,7 @@ abstract: "100字内摘要"
 
 - **R1 — `tools/lib/` 只能向下依赖**：共享库不得 import 任何功能包（`tools.<其他包>`，非 `lib`），也不得 import CLI 组合根 `tools.__main__`。零豁免名单。
 - **R2 — 私有名不跨包**：全仓生产代码禁止 `from <其他包>... import _私有名`（`__dunder__` 名除外）。仅存的 10 条遗留 `tools.lib` 私有引用冻结在测试内的显式 allowlist；名单只能缩短——每条都断言代码中真实存在，清理后必须删除对应条目。
-- **R3 — 生产代码不得 import `tools.__main__`**：CLI 入口是组合根，`import`、`from` 及解析到 `tools.__main__` 的相对导入一律禁止。当前唯一临时豁免是 `tools/host_agent_channel/dispatcher.py`，待 `tools/health/` 独立成包后移除。
+- **R3 — 生产代码不得 import `tools.__main__`**：CLI 入口是组合根，`import`、`from` 及解析到 `tools.__main__` 的相对导入一律禁止。零豁免名单：健康实现已独立为 `tools/health/` 包，`tools/host_agent_channel/dispatcher.py` 等消费方直接导入 `tools.health`。
 
 Import 按文件在 `tools/` 下的位置静态解析（绝对与相对导入统一归一为完整模块路径）：子包内部的 `from .__main__ import ...` 解析为该子包自身模块，不会被误判为 `tools.__main__`。
 

@@ -73,6 +73,111 @@ class TestEntityAuditDuplicates:
         duplicates = [i for i in report["issues"] if i["type"] == "possible_duplicate"]
         assert len(duplicates) >= 1
 
+    def test_detects_case_and_whitespace_folded_names(self, tmp_path: Path):
+        """Names differing only by case/whitespace count as duplicates."""
+        from tools.entity.audit import audit_entity_graph, normalize_entity_name
+
+        assert normalize_entity_name("  Alice\tSmith  ") == "alice smith"
+        assert normalize_entity_name(None) == ""
+        assert normalize_entity_name(42) == ""
+
+        graph_path = tmp_path / "entity_graph.yaml"
+        _create_entity_graph(
+            graph_path,
+            [
+                {
+                    "id": "person_001",
+                    "type": "actor",
+                    "primary_name": "Alice  Smith",
+                    "aliases": [],
+                    "relationships": [],
+                },
+                {
+                    "id": "person_002",
+                    "type": "actor",
+                    "primary_name": "alice smith",
+                    "aliases": [],
+                    "relationships": [],
+                },
+            ],
+        )
+
+        report = audit_entity_graph(graph_path, journals_dir=None)
+        duplicates = [i for i in report["issues"] if i["type"] == "possible_duplicate"]
+        assert len(duplicates) == 1
+        assert duplicates[0]["entity_ids"] == ["person_001", "person_002"]
+        assert duplicates[0]["severity"] == "high"
+
+    def test_not_duplicate_of_suppresses_issue_and_duplicate_counter(self, tmp_path: Path):
+        """A human-reviewed distinct pair suppresses both audit and counter."""
+        from tools.entity.audit import (
+            audit_entity_graph,
+            count_confirmed_duplicate_names,
+        )
+
+        graph_path = tmp_path / "entity_graph.yaml"
+        entities = [
+            {
+                "id": "person_001",
+                "type": "actor",
+                "primary_name": "Alice  Smith",
+                "aliases": [],
+                "relationships": [],
+                "not_duplicate_of": [
+                    {
+                        "target": "person_002",
+                        "source": "user",
+                        "created_at": "2026-12-13T00:00:00+00:00",
+                    }
+                ],
+            },
+            {
+                "id": "person_002",
+                "type": "actor",
+                "primary_name": "alice smith",
+                "aliases": [],
+                "relationships": [],
+            },
+        ]
+        _create_entity_graph(graph_path, entities)
+
+        assert count_confirmed_duplicate_names(entities) == 0
+
+        report = audit_entity_graph(graph_path, journals_dir=None)
+        assert [i for i in report["issues"] if i["type"] == "possible_duplicate"] == []
+
+    def test_duplicate_counter_flags_unreviewed_folded_names(self, tmp_path: Path):
+        """Without review, the folded name counts as one duplicated name."""
+        from tools.entity.audit import count_confirmed_duplicate_names
+
+        entities = [
+            {
+                "id": "person_001",
+                "type": "actor",
+                "primary_name": "Alice  Smith",
+                "aliases": [],
+                "relationships": [],
+            },
+            {
+                "id": "person_002",
+                "type": "actor",
+                "primary_name": "alice smith",
+                "aliases": [],
+                "relationships": [],
+            },
+            {
+                "id": "person_003",
+                "type": "actor",
+                "primary_name": "Bob",
+                "status": "candidate",
+                "aliases": ["alice smith"],
+                "relationships": [],
+            },
+        ]
+
+        # Only confirmed entities count; the candidate sharing the name is ignored.
+        assert count_confirmed_duplicate_names(entities) == 1
+
 
 class TestEntityAuditOrphans:
     def test_zero_journal_references_are_neutral_facts(self, tmp_path: Path):
@@ -218,3 +323,14 @@ class TestEntityAuditOutputFormat:
         assert report["total_entities"] == 0
         assert report["issues"] == []
         assert report["summary"] == {"high": 0, "medium": 0, "low": 0}
+
+    def test_count_confirmed_duplicate_names_counts_shared_name_once_across_three_entities(self):
+        """Three confirmed entities sharing one normalized name count as 1 duplicated name."""
+        from tools.entity.audit import count_confirmed_duplicate_names
+
+        entities = [
+            {"id": "p1", "primary_name": "Alice Smith", "aliases": [], "status": "confirmed"},
+            {"id": "p2", "primary_name": "alice  smith", "aliases": [], "status": "confirmed"},
+            {"id": "p3", "primary_name": " ALICE SMITH ", "aliases": [], "status": "confirmed"},
+        ]
+        assert count_confirmed_duplicate_names(entities) == 1

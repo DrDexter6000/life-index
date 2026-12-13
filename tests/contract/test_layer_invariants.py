@@ -26,6 +26,7 @@ L2_PRODUCTION_ROOTS = (
     REPO_ROOT / "tools" / "entity",
     REPO_ROOT / "tools" / "evidence",
     REPO_ROOT / "tools" / "generate_index",
+    REPO_ROOT / "tools" / "health",
     REPO_ROOT / "tools" / "lib",
     REPO_ROOT / "tools" / "migrate",
     REPO_ROOT / "tools" / "query_weather",
@@ -55,6 +56,7 @@ REQUIRED_L2_ROOTS = {
     "entity",
     "evidence",
     "generate_index",
+    "health",
     "lib",
     "migrate",
     "query_weather",
@@ -627,21 +629,21 @@ def test_no_new_cross_package_private_imports() -> None:
     assert stale == [], f"allowlist entries no longer present (delete them): {stale}"
 
 
-# Temporary allowlist: the host-agent-channel dispatcher still re-exports the
-# health payload builder from the CLI entry point. This entry comes down when
-# tools/health/ is extracted into its own package.
-TOOLS_MAIN_IMPORT_ALLOWLIST = {"tools/host_agent_channel/dispatcher.py"}
+# Zero allowlist: tools/health/ is extracted, the dispatcher imports
+# tools.health, and no production module may import the CLI entry point.
+TOOLS_MAIN_IMPORT_ALLOWLIST: set[str] = set()
 
 
 def test_production_tools_do_not_import_tools_main() -> None:
     """R3: nothing under tools/ may import the CLI entry point tools.__main__.
 
     tools.__main__ is the composition root — importing it from production code
-    drags every command registration into the importer. The only allowed form
-    is the dispatcher entry above (temporary). Both the ``import``/``from``
-    forms and their relative equivalents (resolving to tools.__main__) are
-    caught; ``from .__main__ import ...`` inside a subpackage correctly
-    resolves to that subpackage's own module and is never flagged.
+    drags every command registration into the importer. There is no allowlist:
+    the health payload lives in tools.health and consumers import it there.
+    Both the ``import``/``from`` forms and their relative equivalents
+    (resolving to tools.__main__) are caught; ``from .__main__ import ...``
+    inside a subpackage correctly resolves to that subpackage's own module and
+    is never flagged.
     """
     offenders: list[str] = []
     seen: set[str] = set()

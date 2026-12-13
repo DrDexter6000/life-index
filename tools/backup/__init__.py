@@ -92,6 +92,100 @@ def load_backup_manifest(backup_dir: Path) -> Dict[str, Any]:
     return {"backups": [], "files": {}}
 
 
+def inspect_backup_catalog(backup_dir: Path) -> Dict[str, Any]:
+    """Read-only inspection of a backup destination's catalog.
+
+    Distinguishes a valid empty destination (existing directory with no catalog
+    yet) from a missing/non-directory destination, an unreadable catalog,
+    malformed JSON, or an invalid schema (e.g. non-object root or non-list
+    ``backups``). Never writes to disk.
+    """
+    if not backup_dir.exists():
+        return {
+            "success": False,
+            "error": f"Backup destination does not exist: {backup_dir}",
+            "error_kind": "missing_dest",
+            "backups": [],
+        }
+    if not backup_dir.is_dir():
+        return {
+            "success": False,
+            "error": f"Backup destination is not a directory: {backup_dir}",
+            "error_kind": "invalid_dest",
+            "backups": [],
+        }
+
+    manifest_path = backup_dir / BACKUP_CATALOG_NAME
+    if not manifest_path.exists():
+        return {
+            "success": True,
+            "backups": [],
+            "manifest_exists": False,
+        }
+
+    try:
+        raw = manifest_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        return {
+            "success": False,
+            "error": f"Cannot read backup catalog: {exc}",
+            "error_kind": "read_error",
+            "backups": [],
+        }
+
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        return {
+            "success": False,
+            "error": f"Backup catalog JSON is malformed: {exc}",
+            "error_kind": "malformed_json",
+            "backups": [],
+        }
+
+    if not isinstance(data, dict):
+        return {
+            "success": False,
+            "error": "Backup catalog root must be a JSON object",
+            "error_kind": "invalid_schema",
+            "backups": [],
+        }
+
+    if "files" in data and not isinstance(data["files"], dict):
+        return {
+            "success": False,
+            "error": "Backup catalog 'files' field must be an object",
+            "error_kind": "invalid_schema",
+            "backups": [],
+        }
+
+    if "backups" not in data:
+        backups: List[Any] = []
+    else:
+        raw_backups = data.get("backups")
+        if not isinstance(raw_backups, list) or not all(
+            isinstance(item, dict) for item in raw_backups
+        ):
+            return {
+                "success": False,
+                "error": "Backup catalog 'backups' field must be a list of objects",
+                "error_kind": "invalid_schema",
+                "backups": [],
+            }
+        backups = raw_backups
+
+    return {
+        "success": True,
+        "backups": backups,
+        "manifest_exists": True,
+        "manifest": {
+            **data,
+            "backups": list(backups),
+            "files": dict(data.get("files") or {}),
+        },
+    }
+
+
 def save_backup_manifest(backup_dir: Path, manifest: Dict[str, Any]) -> bool:
     """保存备份清单文件"""
     manifest_path = backup_dir / BACKUP_CATALOG_NAME
@@ -121,17 +215,15 @@ def _publish_backup_catalog(
     lock_path = backup_dir / BACKUP_CATALOG_LOCK_NAME
     try:
         with FileLock(lock_path, timeout=BACKUP_CATALOG_LOCK_TIMEOUT):
-            latest = load_backup_manifest(backup_dir)
-            latest_files = latest.get("files")
-            if not isinstance(latest_files, dict):
-                latest_files = {}
-            merged_files = dict(latest_files)
+            catalog = inspect_backup_catalog(backup_dir)
+            if not catalog["success"]:
+                logger.error(f"拒绝覆写损坏的备份清单: {catalog['error']}")
+                return False
+            latest: Dict[str, Any] = catalog.get("manifest") or {"backups": [], "files": {}}
+            merged_files = dict(latest.get("files") or {})
             merged_files.update(file_entries)
 
-            latest_backups = latest.get("backups")
-            if not isinstance(latest_backups, list):
-                latest_backups = []
-            merged_backups = list(latest_backups)
+            merged_backups = list(latest.get("backups") or [])
             merged_backups.append(backup_record)
             return save_backup_manifest(
                 backup_dir,
@@ -684,7 +776,14 @@ def create_backup(
         result["backup_path"] = str(backup_subdir)
 
         # 加载之前的备份清单（用于增量备份）
-        manifest: Dict[str, Any] = load_backup_manifest(dest)
+        if dest.exists() and (dest / BACKUP_CATALOG_NAME).exists():
+            catalog = inspect_backup_catalog(dest)
+            if not catalog["success"]:
+                result["errors"].append(f"备份清单无效: {catalog['error']}")
+                return result
+            manifest: Dict[str, Any] = catalog.get("manifest") or {"backups": [], "files": {}}
+        else:
+            manifest = {"backups": [], "files": {}}
         manifest.setdefault("files", {})
         pending_file_entries: Dict[str, Dict[str, Any]] = {}
         recovery_artifacts: List[Dict[str, Any]] = []
