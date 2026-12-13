@@ -74,6 +74,10 @@ historical research.
 - Inspect the Git state before editing. Do not overwrite, revert, stage, or
   format work you do not own.
 - Use explicit path staging. Do not use broad staging commands for mixed work.
+- Keep git-ignored, session/handoff, test/runtime cache (`.pytest_tmp/`,
+  `.pytest_cache/`, `.mypy_cache/`), and personal environment files out of git;
+  verify `git ls-files | git check-ignore --no-index --stdin` produces empty
+  output before pushing.
 - Keep public docs product-generic. Do not publish local paths, private
   workflow evidence, operator-specific notes, credentials, or temporary plans.
 - Never write test data into the real user data directory. Use a temporary or

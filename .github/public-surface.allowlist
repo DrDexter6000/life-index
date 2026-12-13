@@ -46,6 +46,7 @@ assets/**
 # Public docs
 docs/API.md
 docs/ARCHITECTURE.md
+docs/CHARTER_AMENDMENTS.md
 docs/CI_HARD_CHECKS.md
 docs/ENTITY_GRAPH.md
 docs/VERSIONING.md

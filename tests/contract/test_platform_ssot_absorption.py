@@ -11,6 +11,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 AUTHORITY_PATHS = {
     "charter": REPO_ROOT / "CHARTER.md",
+    "charter_amendments": REPO_ROOT / "docs" / "CHARTER_AMENDMENTS.md",
     "agents": REPO_ROOT / "AGENTS.md",
     "architecture": REPO_ROOT / "docs" / "ARCHITECTURE.md",
     "api": REPO_ROOT / "docs" / "API.md",
@@ -30,9 +31,9 @@ RATIFIED_CORE_DOMAINS = (
     ("C8", "User-owned standing documents"),
 )
 EXPECTED_CHARTER_METADATA = {
-    "版本": "v1.16.0",
-    "批准日期": "2026-12-11",
-    "修订次数": "16",
+    "版本": "v1.17.0",
+    "批准日期": "2026-12-13",
+    "修订次数": "17",
 }
 EXPECTED_CHARTER_DATA_SOVEREIGNTY_RULE_BLOCK = "\n".join(
     (
@@ -88,15 +89,6 @@ STRUCTURED_INPUT_AUTHORITY_RULE = "\n".join(
 INTELLIGENCE_OWNER_RULE = (
     "Host Agent + Skill own provider selection and all planning, multi-hop reasoning, "
     "orchestration, interpretation, and synthesis."
-)
-CURRENT_SYNTHESIZE_TRUTH = (
-    "The accepted `--synthesize` flag is retained for at least two major versions. "
-    "It has no provider/client/LLM injection path, emits no `answer`, and preserves "
-    "the ordinary deterministic domain output."
-)
-SYNTHESIZE_FOLLOW_ON_TRUTH = (
-    "#163 remains open for eval/A5 removal and the remaining D1-A work. This "
-    "implemented A3/A4 truth does not claim A5, #163, or the D1 phase complete."
 )
 STABLE_DISTRIBUTION_HOST_OPERATIONS_RULE = "\n".join(
     (
@@ -242,16 +234,12 @@ EXPECTED_CORE_ADMISSION_DOMAINS = "\n".join(
     (
         "#### Active §1.10 closed Core admission domains",
         "",
-        "The former §1.9 P0→P1→P2→deterministic-only direct provider-fallback",
-        "direction is superseded. Host Agent + Skill own provider selection and all",
-        "planning, multi-hop reasoning, orchestration, interpretation, and synthesis;",
-        "Core remains deterministic; GUI remains presentation-only; and an optional",
-        "Core Capability Gateway cannot own intelligence or semantics. The accepted `--synthesize`",
-        "flag is retained for at least two major versions, has no provider/client/LLM",
-        "injection path, emits no `answer`, preserves ordinary deterministic domain output,",
-        "and emits exactly one stderr warning: `DEPRECATED: --synthesize is a compatibility",
-        "no-op; synthesis belongs to the Host Agent + Life Index Skill.` Eval/A5 and the",
-        "remaining #163 work are pending; A3/A4 does not claim A5, #163, or D1 complete.",
+        "Host Agent + Skill own provider selection and all planning, multi-hop",
+        "reasoning, orchestration, interpretation, and synthesis; Core remains",
+        "deterministic; GUI remains presentation-only; and an optional Core Capability",
+        "Gateway cannot own intelligence or semantics. Deprecated CLI compatibility",
+        "contracts (including `--synthesize`) are owned solely by",
+        "[`docs/API.md`](./docs/API.md).",
         "",
         "| ID | Active closed Core admission domain |",
         "|---|---|",
@@ -293,91 +281,10 @@ EXPECTED_CORE_ADMISSION_DOMAINS = "\n".join(
         "",
         EXPECTED_STABLE_NON_CORE_CLASSIFICATION_RULES,
         "",
-        "**Substantive-gate ratification record**:",
-        "",
-        "- **Rationale**: align stale §1.9 fallback language with APEX and make Core",
-        "  admission reviewable against one closed, long-lived set of domains.",
-        "- **Opposition addressed**: (1) removing a standalone provider fallback may",
-        "  inconvenience direct CLI users, so #163 retains the already accepted",
-        "  no-op/no-answer `--synthesize` flag for at least two major versions and adds",
-        "  an explicit deprecation warning; (2) a",
-        "  closed list may delay a valuable primitive, so each addition remains possible",
-        "  through new Human Owner substantive approval without weakening the other",
-        "  admission criteria.",
-        "- **Impact**: this ratification affects §1.9 / §1.10 interpretation and the public",
-        "  architecture, API, CI, and Skill pointers only. It does not implement #163,",
-        "  #162, #165, or #164 and does not change runtime or data contracts.",
-        "- **Rollback**: any reversal or weakening requires a new §5.2 substantive",
-        "  amendment; no lower-level document can waive this ratification.",
-        "- **Gold Set regression**: PASS — observational evidence against the 2026-05-04",
-        "  baseline; D0 is docs-only and did not cause the result.",
-        "- **Human Owner ack**: COMPLETE — on 2026-07-10 the Human Owner substantively",
-        "  approved exactly C1–C7 and no additional domain.",
-        "",
-        "This ratification lands D0 Charter authority only. It does not implement #163,",
-        "#162, #165, or #164 and does not change current runtime or data contracts.",
-        "",
-        "**Substantive-gate ratification record (C8 and journal kinds)**:",
-        "",
-        "- **Current rule**: the closed admission list held exactly C1–C7; module state",
-        "  was either L1/L2 data state or module-local process state; journals had one",
-        "  kind.",
-        '- **Target rule**: C8 "User-owned standing documents" is added; user-owned',
-        "  standing documents are L1/L2 user data written only through Core; C1 journals",
-        "  have two kinds, fragment and digest, and a digest is Host-Agent-authored,",
-        "  attributed, stored verbatim by Core, and never the user's own words.",
-        "- **Triggering real scenario and evidence**: a user speaks short remarks to a",
-        "  host agent and each must be saved without the full-journal ceremony that",
-        "  `SKILL.md` requires for every record; an archive steward's persona and the",
-        "  user's standing instructions to it must survive a change of harness or model.",
-        "  Before this amendment §1.10 forbade module state in the user data directory",
-        "  and the closed list had no domain for a user-owned standing document.",
-        "- **Executed deterministic verification**: `tests/contract` in full and",
-        "  `tests/sanity/test_round17_baselines.py` passed on the amended documents; the",
-        "  amended expectations in `tests/contract/test_platform_ssot_absorption.py` and",
-        "  `tests/contract/test_core_command_classification.py` were first confirmed to",
-        "  fail against the unamended documents.",
-        "- **Rationale**: record the unit users actually produce, give the narrative",
-        "  layer an owner, and keep user-owned module settings with the user's data",
-        "  across runtime changes without letting modules write into the data directory.",
-        "- **Opposition addressed**: (1) a closed list that grows may lose meaning, so",
-        "  the addition keeps every non-waivable admission constraint and C8 documents",
-        "  are enumerated one by one; (2) storing agent-written narrative could read as",
-        "  Core storing interpretation, so a digest is a distinct attributed kind that",
-        "  Core only stores, validates, and versions.",
-        "- **Impact**: §1.2, §1.5, §1.10, a clarifying note in §4.2, and the",
-        "  architecture/CI pointers. No runtime, data-contract, or public-route change;",
-        "  the 31-route mapping is unchanged.",
-        "- **Rollback**: reversal or weakening requires a new §5.2 substantive amendment.",
-        "- **Human Owner ack**: COMPLETE — 2026-11-12; the Human Owner approved",
-        "  amendments A, B, and C, the names, and the §4.2 clarifying note in writing",
-        "  during the drafting session, and instructed the drafting agent to enter this",
-        "  ack on the Owner's behalf. The decision is the Owner's own; only the",
-        "  transcription was done by the agent.",
-        "",
-        "**Substantive-gate ratification record (single-source pointers)**:",
-        "",
-        "- **Rationale**: The number of public routes is a fact owned by the mapping in",
-        "  `docs/ARCHITECTURE.md`. Restating it here and in other documents meant that",
-        "  adding one command required a Charter edit, and copies went stale: after",
-        "  amendment 13 several documents still named the old admission-domain range.",
-        "  Each fact is now stated once, in its owning document; other documents point",
-        "  to it.",
-        '- **Opposition addressed**: (1) "A pinned count protects against silent command',
-        '  creep." The protection is the exhaustive mapping and its contract test, which',
-        "  compares the dispatcher with the mapping route by route; a bare number adds",
-        '  no check that comparison lacks. (2) "Removing the number weakens the',
-        '  Charter." No rule changes: §1.10 still solely owns the admission domains and',
-        "  classification rules, and `docs/ARCHITECTURE.md` still owns only the mapping.",
-        "- **Impact**: one sentence in §1.10; pointer wording in `docs/ARCHITECTURE.md`,",
-        "  `docs/API.md`, `docs/CI_HARD_CHECKS.md`, and `SKILL.md`; the contract tests",
-        "  that pin those sentences. No runtime, data-contract, route, or classification",
-        "  change.",
-        "- **Rollback**: restore the previous sentence and pointer wording.",
-        "- **Human Owner ack**: COMPLETE — 2026-11-12; the Human Owner directed in",
-        "  writing that no fact be stated in more than one document and that a pointer",
-        "  be used wherever a reference is needed. The decision is the Owner's own; only",
-        "  the transcription was done by the agent.",
+        "Historical substantive-gate ratification records for this section (closed Core",
+        "admission domains, journal kinds and standing documents, and single-source",
+        "pointers) are preserved verbatim in",
+        "[`docs/CHARTER_AMENDMENTS.md`](./docs/CHARTER_AMENDMENTS.md).",
     )
 )
 
@@ -647,15 +554,19 @@ def test_charter_header_records_latest_owner_ratification() -> None:
             actual = actual.split("（", 1)[0].strip()
         assert actual == expected
 
+    next_review = _charter_metadata_value(charter, "下次评审")
+    assert "随项目开发节奏触发（见 §5.1）" in next_review
+    assert "2026-07-23" not in charter
+    assert "~20ms" not in charter
+    assert "31-route" not in charter
+
     latest_revision = _charter_metadata_value(charter, "最近修订")
-    assert latest_revision.startswith("2026-12-11")
-    assert "APEX §6" in latest_revision
-    assert "structural validation" in latest_revision
+    assert latest_revision.startswith("2026-12-13")
+    assert "docs/CHARTER_AMENDMENTS.md" in latest_revision
     assert "owner" in latest_revision.casefold()
-    previous_revisions = _charter_metadata_value(charter, "此前修订")
-    assert previous_revisions.startswith(
-        "2026-12-10 — Owner approved the §1.1 data-backup position"
-    )
+
+    history_pointer = _charter_metadata_value(charter, "历史修订")
+    assert "[docs/CHARTER_AMENDMENTS.md](./docs/CHARTER_AMENDMENTS.md)" in history_pointer
 
 
 def test_charter_amendment_16_scope_and_revision_directory_notes() -> None:
@@ -686,6 +597,7 @@ def test_charter_section_1_1_states_the_data_backup_position() -> None:
 
 def test_charter_records_structured_input_authority_and_substantive_gate() -> None:
     charter = AUTHORITY_PATHS["charter"].read_text(encoding="utf-8")
+    amendments = AUTHORITY_PATHS["charter_amendments"].read_text(encoding="utf-8")
     section = _charter_section(
         charter,
         "### §2.3 L2 · CLI Core Layer（确定性原子操作）",
@@ -693,6 +605,11 @@ def test_charter_records_structured_input_authority_and_substantive_gate() -> No
     )
 
     assert section.count(STRUCTURED_INPUT_AUTHORITY_RULE) == 1
+    assert "[`docs/CHARTER_AMENDMENTS.md`](./docs/CHARTER_AMENDMENTS.md)" in section
+
+    structured_record = amendments.split("### 修订 12 · Structured Input Authority", 1)[1].split(
+        "### 修订 13 ·", 1
+    )[0]
     for gate_record in (
         "**Current rule**:",
         "**Target rule**:",
@@ -704,23 +621,32 @@ def test_charter_records_structured_input_authority_and_substantive_gate() -> No
         "**Rollback**:",
         "**Human Owner ack**: COMPLETE — 2026-07-21",
     ):
-        assert gate_record in section
-    assert "*修订 12：2026-07-21" in charter
-    assert "*修订 13：2026-11-12" in charter
-    assert "*修订 14：2026-11-12" in charter
-    assert "*修订 15：2026-12-10" in charter
-    assert "*修订 16：2026-12-11" in charter
+        assert gate_record in structured_record
+    for rev in (
+        "*修订 12：2026-07-21",
+        "*修订 13：2026-11-12",
+        "*修订 14：2026-11-12",
+        "*修订 15：2026-12-10",
+        "*修订 16：2026-12-11",
+        "*修订 17：2026-12-13",
+    ):
+        assert rev in amendments
 
 
 def test_admission_block_records_c8_and_journal_kinds_gate_record() -> None:
     charter = AUTHORITY_PATHS["charter"].read_text(encoding="utf-8")
+    amendments = AUTHORITY_PATHS["charter_amendments"].read_text(encoding="utf-8")
     start_marker = "<!-- PLATFORM-SSOT:CORE-ADMISSION-DOMAINS:START -->"
     end_marker = "<!-- PLATFORM-SSOT:CORE-ADMISSION-DOMAINS:END -->"
     assert charter.count(start_marker) == charter.count(end_marker) == 1
     block = charter[charter.index(start_marker) + len(start_marker) : charter.index(end_marker)]
+    assert "[`docs/CHARTER_AMENDMENTS.md`](./docs/CHARTER_AMENDMENTS.md)" in block
+
     record_heading = "**Substantive-gate ratification record (C8 and journal kinds)**:"
-    assert block.count(record_heading) == 1
-    record = block[block.index(record_heading) + len(record_heading) :]
+    assert amendments.count(record_heading) == 1
+    record = amendments[amendments.index(record_heading) + len(record_heading) :].split(
+        "### 修订 14 ·", 1
+    )[0]
     for gate_record in (
         "**Current rule**:",
         "**Target rule**:",
@@ -736,14 +662,12 @@ def test_admission_block_records_c8_and_journal_kinds_gate_record() -> None:
 
 
 def test_admission_block_records_single_source_pointers_gate_record() -> None:
-    charter = AUTHORITY_PATHS["charter"].read_text(encoding="utf-8")
-    start_marker = "<!-- PLATFORM-SSOT:CORE-ADMISSION-DOMAINS:START -->"
-    end_marker = "<!-- PLATFORM-SSOT:CORE-ADMISSION-DOMAINS:END -->"
-    assert charter.count(start_marker) == charter.count(end_marker) == 1
-    block = charter[charter.index(start_marker) + len(start_marker) : charter.index(end_marker)]
+    amendments = AUTHORITY_PATHS["charter_amendments"].read_text(encoding="utf-8")
     record_heading = "**Substantive-gate ratification record (single-source pointers)**:"
-    assert block.count(record_heading) == 1
-    record = block[block.index(record_heading) + len(record_heading) :]
+    assert amendments.count(record_heading) == 1
+    record = amendments[amendments.index(record_heading) + len(record_heading) :].split(
+        "### 修订 17 ·", 1
+    )[0]
     for gate_record in (
         "**Rationale**:",
         "**Opposition addressed**:",
@@ -752,6 +676,121 @@ def test_admission_block_records_single_source_pointers_gate_record() -> None:
         "**Human Owner ack**: COMPLETE — 2026-11-12",
     ):
         assert gate_record in record
+
+    # Revision 17 itself carries a complete §5.2 ratification record in the register.
+    rev17_heading = (
+        "**Substantive-gate ratification record "
+        "(Charter slimming and amendment register split)**:"
+    )
+    assert amendments.count(rev17_heading) == 1
+    rev17_record = amendments[amendments.index(rev17_heading) + len(rev17_heading) :]
+    for gate_record in (
+        "**Current rule**:",
+        "**Target rule**:",
+        "**Triggering real scenario and evidence**:",
+        "**Executed deterministic verification**:",
+        "**Rationale**:",
+        "**Opposition addressed**:",
+        "**Impact**:",
+        "**Rollback**:",
+        "**Human Owner ack**: COMPLETE — 2026-12-13",
+    ):
+        assert gate_record in rev17_record
+
+
+def test_charter_protected_clauses_and_amendment_register_are_verbatim_and_ordered() -> None:
+    """Pin §5.3-protected clauses in CHARTER.md and append-only register history."""
+    charter = AUTHORITY_PATHS["charter"].read_text(encoding="utf-8")
+    amendments = AUTHORITY_PATHS["charter_amendments"].read_text(encoding="utf-8")
+
+    # §1.6 Backward Compatibility (§5.3 protected)
+    sec_1_6 = _charter_section(
+        charter,
+        "### §1.6 向下兼容（Backward Compatibility）",
+        "### §1.7 三条设计底线（Three Bottom Lines）",
+    )
+    for clause in (
+        "20 年后的 Life Index 必须仍能读取",
+        "（`Journals/YYYY/MM/`、`by-topic/`、`attachments/`、`INDEX.md`）永不变动",
+        "（`title`、`date`、`content`）永远支持读取",
+        "不得删除旧子命令（可标记 deprecated，至少保留两个主版本）",
+    ):
+        assert clause in sec_1_6
+
+    # §1.11 Recall-First Retrieval Truthfulness Model (§5.3 protected)
+    sec_1_11 = _charter_section(
+        charter,
+        "### §1.11 召回优先检索真实模型（Recall-First Retrieval Truthfulness Model）",
+        "### §1.12 运行时/平台可移植性（Runtime & Platform Portability）",
+    )
+    for clause in (
+        '不得在 retrieval 层做"相关度阈值截断"',
+        "L2 search core 返回**完整** ranked result set + `total_matches` count",
+        "L2 retrieval 路径不调用向量检索，不构建向量索引，也不要求 embedding 模型。",
+        "本条 §1.11 加入 §5.3 不可弱化清单 —— 只允许变得更严，不允许变得更松。",
+    ):
+        assert clause in sec_1_11
+
+    # §5.3 Non-Weakening Protection (§5.3 protects itself)
+    sec_5_3 = _charter_section(charter, "### §5.3 不可修订的章节", "## 附录 A：术语定义")
+    assert (
+        "**本条（§5.3）本身、§1.1（数据主权）、§1.2（纯文本永久性）、§1.6（向下兼容）、"
+        "§1.11（召回优先检索真实模型）** 不得被修订为更弱的约束。"
+        "**只允许变得更严、不允许变得更松**。"
+    ) in sec_5_3
+
+    # Append-only amendment register preserves revisions 1..17 verbatim and in order.
+    ordered_markers = (
+        "*本宪章首次批准于 Round 17 · Task 1*",
+        "*修订 1：Round 17 Phase 6-B — §4.5 搜索性能 SLO（2026-05-01）*",
+        "*修订 2：Round 19 Phase 1-C — §1.8 长期主义原则（2026-05-02）*",
+        "*修订 3：Round 20 — §1.9 Agent-Native 模块原则（2026-05-14，作者授权跳过 §5.2 24h cooldown）*",
+        "*修订 4：Round 20 — §1.10 模块-基础层契约边界"
+        "（2026-05-14，记录的三方评审覆盖 §5.2 24h cooldown，详见 RFC）*",
+        "*修订 5：2026-05-20 — §5 修订流程改为 substantive gate"
+        "（废除 24h cooldown 与三方评审覆盖机制；过程记录已归档到本地私有治理层）*",
+        "*修订 6：2026-05-23 — §1.11 召回优先检索真实模型"
+        "（RFC-2026-05-23-l2-recall-first-truthfulness-model；§1.11 加入 §5.3 不可弱化清单）*",
+        "*修订 7：2026-06-14 — §1.12 运行时/平台可移植性"
+        "（RFC-2026-06-14-runtime-platform-portability；§4.1 追加 3 条镜像反模式）*",
+        "*修订 8：2026-06-18 — 新增「北极星（Agent-Native 最高不变量 · APEX）」"
+        "最高实质原则（RFC-2026-06-18-agent-native-north-star-apex；owner 亲签）*",
+        "*修订 9：2026-06-19 — 新增 APEX 第 6 点"
+        "「评估即咨询，非闸门（Evaluation is Advisory, not a Gate）」"
+        "（RFC-2026-06-19-evaluation-advisory-not-gate；owner 亲签）*",
+        "*修订 10：2026-07-10 — Owner 批准 C1–C7 闭合 Core 准入域，"
+        "取代 §1.9 Core provider fallback，并完成 §5.2 D0 ratification record*",
+        "*修订 11：2026-07-11 — Owner 批准未来 advanced Addon 双通道边界；"
+        "本修订仅落宪法级架构指导，不授权 Addon 实现*",
+        "*修订 12：2026-07-21 — Owner 批准 Structured Input Authority；"
+        "结构化地点/天气为权威，正文 marker 行保持普通原文*",
+        "*修订 13：2026-11-12 — Owner 批准日志分碎片与整理稿两个种类、"
+        "用户拥有的常设文档属于用户数据、Core 准入域新增 C8；本修订仅落条文，不授权任何实现*",
+        "*修订 14：2026-11-12 — 路由数量与准入域范围只在其归属文档中陈述，"
+        "其余文档改用指针；不改变任何规则、路由或分类*",
+        "*修订 15：2026-12-10 — §1.1 把云盘镜像从「明确允许」改为用户自行决定"
+        "（数据归用户，镜像未被禁止；原表述读作背书），新增产品立场与提醒义务，"
+        "安装与备份文档须写明；方向更严：新增产品义务，未移除禁止*",
+        "*修订 16：2026-12-11 — APEX 第 6 点新增「范围」说明："
+        "向权威数据写入时的结构校验（标明出自某条碎片的用户原话必须逐字存在于该碎片的原文中、"
+        "所引的编号必须存在、文件必须合乎其种类的格式）不属于评估，校验不通过的写入可以被拒绝；"
+        "除此之外的任何把关仍适用第 6 点；§4.2 明确保存 C8 常设文档旧版的 `.revisions/` "
+        "目录属于增补；本修订仅落条文，不授权任何实现*",
+        "*修订 17：2026-12-13 —",
+        "**触发场景与起源**：v1.2.0 cycle2 absorption 跑出 eval baseline 后",
+        "### 修订 10 · C1–C7 闭合 Core 准入域（2026-07-10）",
+        "- **Human Owner ack**: COMPLETE — on 2026-07-10 the Human Owner substantively",
+        "### 修订 12 · Structured Input Authority（2026-07-21）",
+        "### 修订 13 · C8 常设文档与日志种类（2026-11-12）",
+        "### 修订 14 · 单一事实源指针原则（2026-11-12）",
+        "### 修订 17 · 宪章瘦身与历史修订登记册分离（2026-12-13）",
+    )
+    cursor = -1
+    for marker in ordered_markers:
+        pos = amendments.find(marker)
+        assert pos != -1, f"missing verbatim historical entry in CHARTER_AMENDMENTS.md: {marker}"
+        assert pos > cursor, f"out-of-order historical entry in CHARTER_AMENDMENTS.md: {marker}"
+        cursor = pos
 
 
 def test_section_1_9_supersedes_direct_provider_fallback_without_overclaiming_runtime() -> None:
@@ -765,8 +804,11 @@ def test_section_1_9_supersedes_direct_provider_fallback_without_overclaiming_ru
     assert "P0→P1→P2→deterministic-only" not in section
     assert "provider opt-in fallback" not in section
     assert INTELLIGENCE_OWNER_RULE in section
-    assert CURRENT_SYNTHESIZE_TRUTH in section
-    assert SYNTHESIZE_FOLLOW_ON_TRUTH in section
+    assert "[`docs/API.md`](./docs/API.md)" in section
+    assert "[`docs/CHARTER_AMENDMENTS.md`](./docs/CHARTER_AMENDMENTS.md)" in section
+    assert "DEPRECATED: --synthesize is a compatibility no-op" not in charter
+    assert "A3/A4" not in charter
+    assert "#163" not in charter
 
 
 def test_authority_surfaces_distinguish_current_behavior_from_ratified_target() -> None:
@@ -775,7 +817,7 @@ def test_authority_surfaces_distinguish_current_behavior_from_ratified_target() 
     architecture = AUTHORITY_PATHS["architecture"].read_text(encoding="utf-8")
     smart_search_cli = AUTHORITY_PATHS["smart_search_cli"].read_text(encoding="utf-8")
 
-    assert "CHARTER.md（本文件，最高权威）" in charter
+    assert "本宪章是 Life Index 项目的**最高治理文件**" in charter
     assert "1. `CHARTER.md` owns constitutional invariants." in agents
     current_target_block = _assert_named_block_snapshot(
         architecture,
@@ -1058,6 +1100,7 @@ def test_eval_language_judge_fails_before_provider_ownership() -> None:
     "path",
     (
         REPO_ROOT / "CHARTER.md",
+        REPO_ROOT / "docs" / "CHARTER_AMENDMENTS.md",
         REPO_ROOT / "docs" / "API.md",
         REPO_ROOT / "docs" / "ARCHITECTURE.md",
         REPO_ROOT / "docs" / "CI_HARD_CHECKS.md",
@@ -1415,7 +1458,8 @@ def test_ci_hard_check_inventory_cannot_call_all_skipped_private_assertions_gree
         )
 
 
-GUARDED_PUBLIC_DOC_EXCLUSIONS = frozenset({"CHANGELOG.md"})
+# Historical, append-only public registers are exempt from active-doc restatement scans.
+GUARDED_PUBLIC_DOC_EXCLUSIONS = frozenset({"CHANGELOG.md", "docs/CHARTER_AMENDMENTS.md"})
 # Historical, non-authoritative subdirectories under docs/: any active
 # docs/ subdirectory stays guarded, these never do.
 GUARDED_PUBLIC_DOC_DIR_EXCLUSIONS = ("docs/archive/",)

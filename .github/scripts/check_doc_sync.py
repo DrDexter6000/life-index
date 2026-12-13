@@ -98,10 +98,12 @@ def check_documentation_sync() -> int:
 
     # 要检查的核心文档
     core_docs = [
+        "CHARTER.md",
         "SKILL.md",
         "README.md",
         "docs/API.md",
         "docs/ARCHITECTURE.md",
+        "docs/CHARTER_AMENDMENTS.md",
         "tools/lib/AGENTS.md",
     ]
 

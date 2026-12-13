@@ -1,12 +1,12 @@
 # Life Index Charter | 生命索引宪章
 
-> **版本**：v1.16.0
-> **批准日期**：2026-12-11
+> **版本**：v1.17.0
+> **批准日期**：2026-12-13
 > **批准人**：Life Index Developer
-> **下次评审**：2026-07-23（每季度一次）
-> **修订次数**：16
-> **最近修订**：2026-12-11 — Owner approved the APEX §6 scope note that structural validation on writes to authoritative data is not evaluation and may refuse a write, and the §4.2 note that the `.revisions/` directory keeping a C8 document's old versions is an addition
-> **此前修订**：2026-12-10 — Owner approved the §1.1 data-backup position: cloud mirroring is no longer listed as endorsed, the product states its position, and the install and backup documents must say so；2026-11-12 — Owner directed single-source pointers: the public-route count and the admission-domain range are stated only in their owning documents；2026-11-12 — Owner substantively approved journal kinds (fragment / digest), user-owned standing documents, and Core admission domain C8；2026-07-21 — Owner substantively approved the Structured Input Authority invariant；2026-07-11 — Owner substantively approved the future advanced Addon dual-channel boundary（D0 amendment）；2026-06-19 — 新增 APEX 第 6 点「评估即咨询，非闸门（Evaluation is Advisory, not a Gate）」，收紧 APEX §1/§5（RFC-2026-06-19-evaluation-advisory-not-gate；owner 亲签）；2026-06-18 — 新增「北极星（Agent-Native 最高不变量 · APEX）」最高实质原则，收编旧 §1.9 中"Life Index 自建 L3 智能模块"措辞（RFC-2026-06-18-agent-native-north-star-apex；owner 亲签）；2026-06-14 — 新增 §1.12 运行时/平台可移植性（Runtime & Platform Portability）+ §4.1 镜像反模式（RFC-2026-06-14-runtime-platform-portability）；2026-05-23 — 新增 §1.11 Recall-First Retrieval Truthfulness Model + §3.2 amendment note（RFC-2026-05-23-l2-recall-first-truthfulness-model；§1.11 加入 §5.3 不可弱化清单；起源于 v1.2.0 cycle2 absorption 暴露的 semantic noise / truncation 两个 loophole）；2026-05-20 — §5 修订流程改为 substantive gate（废除 24h cooldown 与三方评审覆盖机制；过程记录已归档到本地私有治理层）
+> **下次评审**：随项目开发节奏触发（见 §5.1）
+> **修订次数**：17
+> **最近修订**：2026-12-13 — Owner approved slimming CHARTER.md to active invariants: moving historical substantive-gate ratification records and revision logs verbatim to docs/CHARTER_AMENDMENTS.md, moving operational/duplicate material to owning docs, and replacing the fixed quarterly review date with development-cadence triggers under §5.1
+> **历史修订**：完整修订 1–17 流水与历次 §5.2 审批档案见 [docs/CHARTER_AMENDMENTS.md](./docs/CHARTER_AMENDMENTS.md)
 
 ---
 
@@ -54,13 +54,13 @@ Life Index 不是一个 side project。它承载着**一位父亲写给女儿的
    - **判尺补充（承 APEX §5）**：一个评估 / 辅助机制只问——它是在告知（标签 / 可观测性，agent 与用户自决），还是在替 agent 把关（阻断 / 覆盖）？后者即违宪。
    - **范围**：本条所说的评估，是对 agent 产出质量的判断。向权威数据写入时的结构校验不在其列：标明出自某条碎片的用户原话必须逐字存在于该碎片的原文中，所引的编号必须存在，文件必须合乎其种类的格式；校验不通过的写入可以被拒绝。这类校验的判据不随模型能力变化（一句话是否逐字出现在原文里，与写它的模型强弱无关），因此不属于"以当下能力标定的闸门"。除此之外的任何把关，仍适用本条。
 
-**对旧 §1.9 的收编**：旧文所列"Life Index 自建 L3 智能模块（自传引擎 / 心潮地图 / 数字家书）"——这些体验**保留**，但实现为"**宿主 agent 驱动的 Skills + GUI 呈现**"，非 Life Index 自有的 LLM 代码模块。§1.9 全文对应措辞已于 2026-07-10 D0 ratification 按本节精神收束。
+**高级体验实现形态**：自传引擎、心潮地图、数字家书等高级体验均以“**宿主 agent 驱动的 Skills + GUI 呈现**”实现，而非 Life Index 自有的 LLM 代码模块。
 
 ---
 
 ## 第一章：不变量（Invariants）
 
-本章所列各项，为 Life Index 在其 50 年生命周期内**不得更改**的根本原则。每一项都经过 v1 ~ v2 两次版本演进与 16 轮 vibe coding 的血泪验证。
+本章所列各项，为 Life Index 在其 50 年生命周期内**不得更改**的根本原则。
 
 ### §1.1 数据主权（Data Sovereignty）
 
@@ -211,11 +211,7 @@ Life Index 是 **agent ecosystem 的 CLI 基元层**，不是独立的 LLM 应�
 
 Host Agent + Skill own provider selection and all planning, multi-hop reasoning, orchestration, interpretation, and synthesis.
 
-The accepted `--synthesize` flag is retained for at least two major versions. It has no provider/client/LLM injection path, emits no `answer`, and preserves the ordinary deterministic domain output. When present, the product CLI emits exactly one stderr warning: `DEPRECATED: --synthesize is a compatibility no-op; synthesis belongs to the Host Agent + Life Index Skill.`
-
-#163 remains open for eval/A5 removal and the remaining D1-A work. This implemented A3/A4 truth does not claim A5, #163, or the D1 phase complete.
-
-2026-06-03 的旧 sanctioned 解析序列与 Core 直接 provider fallback 许可现已被本条取代；Core 不得为无宿主场景建立 provider/client 路径。A3/A4 已按上述兼容契约实现；这不声称 A5、#163 或 D1 阶段完成。
+Deprecated CLI compatibility contracts (including `--synthesize`) are owned solely by [`docs/API.md`](./docs/API.md). Historical transition records for superseded §1.9 fallback language live in [`docs/CHARTER_AMENDMENTS.md`](./docs/CHARTER_AMENDMENTS.md).
 
 **明确禁止**：
 - ❌ Core 或产品 CLI 路径隐含 bundled LLM、provider client、API key 读取或外部 LLM 请求
@@ -288,16 +284,12 @@ Future advanced Addons are dual-channel consumers: deterministic data, view, and
 <!-- PLATFORM-SSOT:CORE-ADMISSION-DOMAINS:START -->
 #### Active §1.10 closed Core admission domains
 
-The former §1.9 P0→P1→P2→deterministic-only direct provider-fallback
-direction is superseded. Host Agent + Skill own provider selection and all
-planning, multi-hop reasoning, orchestration, interpretation, and synthesis;
-Core remains deterministic; GUI remains presentation-only; and an optional
-Core Capability Gateway cannot own intelligence or semantics. The accepted `--synthesize`
-flag is retained for at least two major versions, has no provider/client/LLM
-injection path, emits no `answer`, preserves ordinary deterministic domain output,
-and emits exactly one stderr warning: `DEPRECATED: --synthesize is a compatibility
-no-op; synthesis belongs to the Host Agent + Life Index Skill.` Eval/A5 and the
-remaining #163 work are pending; A3/A4 does not claim A5, #163, or D1 complete.
+Host Agent + Skill own provider selection and all planning, multi-hop
+reasoning, orchestration, interpretation, and synthesis; Core remains
+deterministic; GUI remains presentation-only; and an optional Core Capability
+Gateway cannot own intelligence or semantics. Deprecated CLI compatibility
+contracts (including `--synthesize`) are owned solely by
+[`docs/API.md`](./docs/API.md).
 
 | ID | Active closed Core admission domain |
 |---|---|
@@ -367,91 +359,10 @@ classification rules and the sole named compatibility exception.
 `docs/ARCHITECTURE.md` owns only the exhaustive current route mapping under
 those rules; it does not own or duplicate them.
 
-**Substantive-gate ratification record**:
-
-- **Rationale**: align stale §1.9 fallback language with APEX and make Core
-  admission reviewable against one closed, long-lived set of domains.
-- **Opposition addressed**: (1) removing a standalone provider fallback may
-  inconvenience direct CLI users, so #163 retains the already accepted
-  no-op/no-answer `--synthesize` flag for at least two major versions and adds
-  an explicit deprecation warning; (2) a
-  closed list may delay a valuable primitive, so each addition remains possible
-  through new Human Owner substantive approval without weakening the other
-  admission criteria.
-- **Impact**: this ratification affects §1.9 / §1.10 interpretation and the public
-  architecture, API, CI, and Skill pointers only. It does not implement #163,
-  #162, #165, or #164 and does not change runtime or data contracts.
-- **Rollback**: any reversal or weakening requires a new §5.2 substantive
-  amendment; no lower-level document can waive this ratification.
-- **Gold Set regression**: PASS — observational evidence against the 2026-05-04
-  baseline; D0 is docs-only and did not cause the result.
-- **Human Owner ack**: COMPLETE — on 2026-07-10 the Human Owner substantively
-  approved exactly C1–C7 and no additional domain.
-
-This ratification lands D0 Charter authority only. It does not implement #163,
-#162, #165, or #164 and does not change current runtime or data contracts.
-
-**Substantive-gate ratification record (C8 and journal kinds)**:
-
-- **Current rule**: the closed admission list held exactly C1–C7; module state
-  was either L1/L2 data state or module-local process state; journals had one
-  kind.
-- **Target rule**: C8 "User-owned standing documents" is added; user-owned
-  standing documents are L1/L2 user data written only through Core; C1 journals
-  have two kinds, fragment and digest, and a digest is Host-Agent-authored,
-  attributed, stored verbatim by Core, and never the user's own words.
-- **Triggering real scenario and evidence**: a user speaks short remarks to a
-  host agent and each must be saved without the full-journal ceremony that
-  `SKILL.md` requires for every record; an archive steward's persona and the
-  user's standing instructions to it must survive a change of harness or model.
-  Before this amendment §1.10 forbade module state in the user data directory
-  and the closed list had no domain for a user-owned standing document.
-- **Executed deterministic verification**: `tests/contract` in full and
-  `tests/sanity/test_round17_baselines.py` passed on the amended documents; the
-  amended expectations in `tests/contract/test_platform_ssot_absorption.py` and
-  `tests/contract/test_core_command_classification.py` were first confirmed to
-  fail against the unamended documents.
-- **Rationale**: record the unit users actually produce, give the narrative
-  layer an owner, and keep user-owned module settings with the user's data
-  across runtime changes without letting modules write into the data directory.
-- **Opposition addressed**: (1) a closed list that grows may lose meaning, so
-  the addition keeps every non-waivable admission constraint and C8 documents
-  are enumerated one by one; (2) storing agent-written narrative could read as
-  Core storing interpretation, so a digest is a distinct attributed kind that
-  Core only stores, validates, and versions.
-- **Impact**: §1.2, §1.5, §1.10, a clarifying note in §4.2, and the
-  architecture/CI pointers. No runtime, data-contract, or public-route change;
-  the 31-route mapping is unchanged.
-- **Rollback**: reversal or weakening requires a new §5.2 substantive amendment.
-- **Human Owner ack**: COMPLETE — 2026-11-12; the Human Owner approved
-  amendments A, B, and C, the names, and the §4.2 clarifying note in writing
-  during the drafting session, and instructed the drafting agent to enter this
-  ack on the Owner's behalf. The decision is the Owner's own; only the
-  transcription was done by the agent.
-
-**Substantive-gate ratification record (single-source pointers)**:
-
-- **Rationale**: The number of public routes is a fact owned by the mapping in
-  `docs/ARCHITECTURE.md`. Restating it here and in other documents meant that
-  adding one command required a Charter edit, and copies went stale: after
-  amendment 13 several documents still named the old admission-domain range.
-  Each fact is now stated once, in its owning document; other documents point
-  to it.
-- **Opposition addressed**: (1) "A pinned count protects against silent command
-  creep." The protection is the exhaustive mapping and its contract test, which
-  compares the dispatcher with the mapping route by route; a bare number adds
-  no check that comparison lacks. (2) "Removing the number weakens the
-  Charter." No rule changes: §1.10 still solely owns the admission domains and
-  classification rules, and `docs/ARCHITECTURE.md` still owns only the mapping.
-- **Impact**: one sentence in §1.10; pointer wording in `docs/ARCHITECTURE.md`,
-  `docs/API.md`, `docs/CI_HARD_CHECKS.md`, and `SKILL.md`; the contract tests
-  that pin those sentences. No runtime, data-contract, route, or classification
-  change.
-- **Rollback**: restore the previous sentence and pointer wording.
-- **Human Owner ack**: COMPLETE — 2026-11-12; the Human Owner directed in
-  writing that no fact be stated in more than one document and that a pointer
-  be used wherever a reference is needed. The decision is the Owner's own; only
-  the transcription was done by the agent.
+Historical substantive-gate ratification records for this section (closed Core
+admission domains, journal kinds and standing documents, and single-source
+pointers) are preserved verbatim in
+[`docs/CHARTER_AMENDMENTS.md`](./docs/CHARTER_AMENDMENTS.md).
 <!-- PLATFORM-SSOT:CORE-ADMISSION-DOMAINS:END -->
 
 ### §1.11 召回优先检索真实模型（Recall-First Retrieval Truthfulness Model）
@@ -499,7 +410,7 @@ Life Index L2 检索层对用户的承诺是 **"不遗漏您每一个人生碎�
 
 **§5.3 保护**：本条 §1.11 加入 §5.3 不可弱化清单 —— 只允许变得更严，不允许变得更松。未来"为让 paraphrase 数字好看而恢复 in-tool vector / hybrid retrieval"的提案，必须先通过 §5.2 修订本条。
 
-**触发场景与起源**：v1.2.0 cycle2 absorption 跑出 eval baseline 后，CTO 与主理人 surface 两个长期 loophole：(1) semantic 阈值 dilemma（高漏低噪）；(2) hard truncation 20 与"不遗漏"承诺冲突。仓库外 operator eval 进一步确认没有可验证的 recall 增益，因此 L2 vector / semantic retrieval 从 opt-in 收紧为 deprecated no-op；该私有语料的查询、计数、指标与失败样本不进入公开权威。本条 §1.11 enshrine 产品承诺为宪法不变量，统一 runtime 方向。详见 RFC-2026-05-23-l2-recall-first-truthfulness-model 与 ADR-028。
+**历史起源**：详见 [docs/CHARTER_AMENDMENTS.md](./docs/CHARTER_AMENDMENTS.md)（修订 6）。
 
 ### §1.12 运行时/平台可移植性（Runtime & Platform Portability）
 
@@ -586,49 +497,15 @@ Core never semantically parses journal body marker lines such as `地点` / `位
 `location` / `天气` / `weather` to override or supply structured fields. Those lines
 remain verbatim ordinary journal body text.
 
-**Substantive-gate ratification record**:
-
-- **Current rule**: before this amendment, prepared writes could treat recognized
-  body marker lines as metadata, compact a multi-component structured location,
-  and strip boundary whitespace from durable journal content.
-- **Target rule**: trimmed non-empty structured arguments are authoritative and
-  preserved; journal body text remains verbatim and semantically inert; configured
-  location defaults and weather lookup run only when their structured field is
-  missing.
-- **Triggering real scenario and evidence**: a GUI or Host Agent write can contain
-  literal marker-like prose while separately supplying location and weather. Focused
-  synthetic RED cases reproduced body values displacing structured/default/query
-  results; the rework RED also observed `Lagos, Ikeja, Nigeria` stored as
-  `Lagos, Nigeria` and boundary whitespace removed from content.
-- **Executed deterministic verification**: two focused prepare tests were added and
-  first failed on the location compaction and content stripping above; after the
-  minimal implementation, the unchanged tests passed (`2 passed`). The focused GUI
-  public-authority assertion likewise failed on the stale blank-field statement and
-  passed after the consumer contract was corrected (`1 passed`); the strengthened
-  Charter ratification-record contract then passed (`1 passed`).
-- **Rationale**: a journal body is durable user prose, while structured fields are
-  the deterministic write contract. Parsing marker-like prose in Core created two
-  competing authorities and could silently replace Host Agent or GUI choices.
-- **Opposition addressed**: (1) inline marker parsing can look convenient for direct
-  callers, but intent translation belongs to the Host Agent or GUI and must arrive as
-  explicit structured arguments; (2) callers may have relied on marker precedence,
-  but preserving those lines verbatim while requiring structured fields gives a
-  deterministic migration path without rewriting user prose; (3) automatic defaults
-  remain useful, so they are retained only for blank or missing structured fields.
-- **Impact**: this amendment governs §1.3 / §1.5 and §2.1 / §2.3 interpretation,
-  direct and prepared journal writes, the public API and Skill, the architecture
-  projection, and the GUI consumer contract. It adds no field, provenance enum,
-  envelope, schema family, runtime, credential path, or new acceptance system.
-- **Rollback**: reversal or weakening requires a new §5.2 substantive amendment;
-  lower-level code or documentation must never silently restore body-marker parsing.
-- **Human Owner ack**: COMPLETE — 2026-07-21; the Human Owner explicitly approved
-  this substantive amendment and its structured-input authority boundary.
+Historical substantive-gate ratification record for Structured Input Authority
+is preserved verbatim in
+[`docs/CHARTER_AMENDMENTS.md`](./docs/CHARTER_AMENDMENTS.md) (Amendment 12).
 
 ### §2.4 L1 · Data Layer（纯文本 + 机器索引）
 
 **职责**
 - 承载用户所有数据的真相源
-- 目录结构规范（见 `docs/ARCHITECTURE.md` §2 实现细节）
+- 目录结构规范（见 `docs/ARCHITECTURE.md` 实现细节）
 - `.index/` 下的机器副产物
 
 **禁止**
@@ -641,7 +518,7 @@ remain verbatim ordinary journal body text.
 
 ## 第三章：搜索子系统专章
 
-搜索是 Life Index 最复杂、历经最多轮迭代的子系统。本章对其施加额外的宪章级约束，以防止再次出现 Round 1-16 所呈现的"层级泄漏 / 参数蔓延 / 编排缺失"三大病。
+搜索是 Life Index 最复杂、历经最多轮迭代的子系统。本章对其施加额外的宪章级约束，以防止出现"层级泄漏 / 参数蔓延 / 编排缺失"三大病。
 
 ### §3.1 三层分离（Retrieval / Ranking / Presentation）
 
@@ -678,7 +555,7 @@ Presentation（呈现层）：按调用方需求截断、格式化
 
 **这条地基是不可替换的**。即使未来 LLM 能力飞跃、即使有更先进的端到端检索方案，本项目保留这条确定性地基，以保证离线可用、可观测、可回归测试。
 
-> **§3.2 amendment（v1.7.0, 2026-06-28, WP-CLI-SEM-RM）**：本条 §3.2 旧版"双管道"表述已被收紧。向量 pipeline 不再作为 L2 原语存在；`--semantic*` 仅是 compatibility no-op。Agentic paraphrase / synthesis 由 L3 calling agent 通过多次确定性 keyword/entity 调用完成。
+向量 pipeline 不再作为 L2 原语存在；`--semantic*` 仅作为向后兼容 no-op 接受。Agentic paraphrase / synthesis 由 L3 宿主 agent 通过多次确定性 keyword/entity 调用完成。
 
 ### §3.3 Agent 编排层的唯一合法位置
 
@@ -747,12 +624,7 @@ Presentation（呈现层）：按调用方需求截断、格式化
 
 搜索是 Life Index 的核心能力。合并阻断权只属于公开、合成、可复现的确定性功能与契约测试；性能观测以及 Gold Set、本地 / 私有、noise、quality 指标评估均为 advisory evidence，不设数值合并门槛。
 
-| 指标 | 目标 | 公开依据 | 备注 |
-|------|------|------|------|
-| `search` 命令 p95 延迟 | advisory 观测目标 ≤ 500ms | ~20ms (FTS+L2, 无语义) | 索引新鲜状态下，不含首次构建；非合并闸门 |
-| `smart-search` 命令 p95 延迟 | advisory 观测目标 ≤ 8s | 待测（deterministic/scaffold 路径） | 降级模式观测目标 ≤ 500ms；非合并闸门 |
-| 公开合成 Core recall 不变量 | 必须执行且通过 | 仓库内合成 fixture | 每次检索变更后的阻断契约 |
-| 本地 / 私有 eval | 仅咨询、非闸门 | 不进入公开制品 | 可观测诊断，不得覆盖 Core truth |
+具体门禁清单、哨兵机制与分层延迟观测基准分别由 [`docs/CI_HARD_CHECKS.md`](./docs/CI_HARD_CHECKS.md) 与 [`docs/API.md`](./docs/API.md) 维护，本宪章不重复列举操作表。
 
 **PR 合规规则**：
 - 公开合成确定性功能 / 契约测试或 Core 哨兵失败、未收集、全跳过 → 不得合并
@@ -793,8 +665,8 @@ Presentation（呈现层）：按调用方需求截断、格式化
    四项齐备 → 立即 land。**起草到 land 无强制最短时间间隔**（替代旧版「24 小时冷静期」与「三方评审覆盖」机制）。
 4. **版本递增**：CHARTER.md 头部版本号递增，`修订次数` +1
 5. **联动更新**：
-   - 更新 `docs/ARCHITECTURE.md` 对应实现章节
-   - 将公开安全的 rationale 留在 `CHARTER.md` / public ADR / public RFC；过程性修订记录归档到本地私有治理层
+   - 更新 `docs/ARCHITECTURE.md` 对应实现章节（如有涉及）
+   - 将本次修订摘要与完整的 §5.2 `Substantive-gate ratification record`（含主理人书面 ack）追加入公开只增不改的 [`docs/CHARTER_AMENDMENTS.md`](./docs/CHARTER_AMENDMENTS.md)；过程性工作草稿归档到本地私有治理层
 
 ### §5.3 不可修订的章节
 
@@ -817,46 +689,7 @@ Presentation（呈现层）：按调用方需求截断、格式化
 | 不变量 | Invariant，本宪章中不随版本演进的原则 |
 | RFC | Request For Comments，宪章修订提案文档 |
 
-## 附录 B：文档层级关系
-
-```
-CHARTER.md（本文件，最高权威）
-    │
-    ├── docs/ARCHITECTURE.md（当前实现如何满足宪章）
-    ├── docs/API.md（CLI 接口契约）
-    │
-    ├── SKILL.md（Agent 技能入口）
-    │       └── AGENT_ONBOARDING.md（Agent 安装流程）
-    │
-```
-
-**冲突仲裁**：上层文档覆盖下层。CHARTER 是最高。
-
-## 附录 D：工程纪律与仓库卫生
-
-### D.1 设计底线
-
-```
-宁可功能简单，不可系统复杂
-宁可人工维护，不可自动化陷阱
-宁可牺牲性能，不可牺牲可靠性
-```
-
-### D.2 仓库卫生规则（强制）
-
-1. **`.gitignore` 不是后悔药**：新增 `.gitignore` 条目后，必须同步检查并清理已被 git 追踪的历史文件。
-   ```bash
-   # Push 前必做检查：输出应为空
-   git ls-files | git check-ignore --stdin
-   ```
-2. **禁止提交过程性/会话性文件**：`.handoff.md`、recovery patch、调试标记、临时日志等不得进入 git。
-3. **禁止提交测试运行时产物**：`.pytest_tmp/`、`.pytest_cache/`、`.mypy_cache/`、锁文件、pickle、模型缓存等。CI 运行产物由 CI 环境自行清理，不得带回仓库。
-4. **禁止提交个人环境配置**：虚拟环境目录、IDE 配置、本地部署脚本中的用户名/路径等。
-5. **Commit 前自查**：`git status` 中出现 `.pytest_tmp`、`.recovery`、`.handoff.md` 等条目时，禁止直接 `git add -A`。
-
----
-
-## 附录 C：签署
+## 附录 B：签署
 
 > Life Index 是一位父亲写给女儿的数字家书。这份宪章是这份家书的**架构承诺**。
 >
@@ -867,21 +700,4 @@ CHARTER.md（本文件，最高权威）
 
 ---
 
-*本宪章首次批准于 Round 17 · Task 1*
-*修订 1：Round 17 Phase 6-B — §4.5 搜索性能 SLO（2026-05-01）*
-*修订 2：Round 19 Phase 1-C — §1.8 长期主义原则（2026-05-02）*
-*修订 3：Round 20 — §1.9 Agent-Native 模块原则（2026-05-14，作者授权跳过 §5.2 24h cooldown）*
-*修订 4：Round 20 — §1.10 模块-基础层契约边界（2026-05-14，记录的三方评审覆盖 §5.2 24h cooldown，详见 RFC）*
-*修订 5：2026-05-20 — §5 修订流程改为 substantive gate（废除 24h cooldown 与三方评审覆盖机制；过程记录已归档到本地私有治理层）*
-*修订 6：2026-05-23 — §1.11 召回优先检索真实模型（RFC-2026-05-23-l2-recall-first-truthfulness-model；§1.11 加入 §5.3 不可弱化清单）*
-*修订 7：2026-06-14 — §1.12 运行时/平台可移植性（RFC-2026-06-14-runtime-platform-portability；§4.1 追加 3 条镜像反模式）*
-*修订 8：2026-06-18 — 新增「北极星（Agent-Native 最高不变量 · APEX）」最高实质原则（RFC-2026-06-18-agent-native-north-star-apex；owner 亲签）*
-*修订 9：2026-06-19 — 新增 APEX 第 6 点「评估即咨询，非闸门（Evaluation is Advisory, not a Gate）」（RFC-2026-06-19-evaluation-advisory-not-gate；owner 亲签）*
-*修订 10：2026-07-10 — Owner 批准 C1–C7 闭合 Core 准入域，取代 §1.9 Core provider fallback，并完成 §5.2 D0 ratification record*
-*修订 11：2026-07-11 — Owner 批准未来 advanced Addon 双通道边界；本修订仅落宪法级架构指导，不授权 Addon 实现*
-*修订 12：2026-07-21 — Owner 批准 Structured Input Authority；结构化地点/天气为权威，正文 marker 行保持普通原文*
-*修订 13：2026-11-12 — Owner 批准日志分碎片与整理稿两个种类、用户拥有的常设文档属于用户数据、Core 准入域新增 C8；本修订仅落条文，不授权任何实现*
-*修订 14：2026-11-12 — 路由数量与准入域范围只在其归属文档中陈述，其余文档改用指针；不改变任何规则、路由或分类*
-*修订 15：2026-12-10 — §1.1 把云盘镜像从「明确允许」改为用户自行决定（数据归用户，镜像未被禁止；原表述读作背书），新增产品立场与提醒义务，安装与备份文档须写明；方向更严：新增产品义务，未移除禁止*
-*修订 16：2026-12-11 — APEX 第 6 点新增「范围」说明：向权威数据写入时的结构校验（标明出自某条碎片的用户原话必须逐字存在于该碎片的原文中、所引的编号必须存在、文件必须合乎其种类的格式）不属于评估，校验不通过的写入可以被拒绝；除此之外的任何把关仍适用第 6 点；§4.2 明确保存 C8 常设文档旧版的 `.revisions/` 目录属于增补；本修订仅落条文，不授权任何实现*
-*下一次强制性评审：2026-07-23*
+*本宪章首次批准于 2026-04-23；完整修订 1–17 流水与历次 §5.2 审批档案见 [docs/CHARTER_AMENDMENTS.md](./docs/CHARTER_AMENDMENTS.md)。*
