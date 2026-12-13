@@ -36,9 +36,9 @@ from tools.lib.entry_id import classify_stored_entry_id, legacy_entry_id
 from tools.lib.errors import ErrorCode, create_error_response
 from tools.lib.file_lock import FileLock, LockTimeoutError, get_journals_lock_path
 from tools.lib.frontmatter import (
-    _same_value,
     frontmatter_rewrite_blocker,
     parse_frontmatter,
+    same_value,
 )
 from tools.lib.journal_files import iter_journal_files
 from tools.lib.journal_rewrite import (
@@ -263,7 +263,7 @@ def _plan_one_file(
         # silently normalise other stored values away.
         rewritten, _rewritten_body = parse_frontmatter(new_bytes.decode("utf-8"))
         rewritten.pop("id", None)
-        if not _same_value(rewritten, metadata):
+        if not same_value(rewritten, metadata):
             changed = [
                 key
                 for key in sorted(set(rewritten) | set(metadata))
@@ -271,7 +271,7 @@ def _plan_one_file(
                 and (
                     key not in rewritten
                     or key not in metadata
-                    or not _same_value(rewritten[key], metadata[key])
+                    or not same_value(rewritten[key], metadata[key])
                 )
             ]
             return _refuse(

@@ -27,11 +27,11 @@ from typing import Any, Mapping
 from ..lib.config import DayBoundaryConfigError
 from ..lib.errors import ErrorCode, LifeIndexError
 from ..lib.frontmatter import (
-    _rewrite_form,
-    _same_value,
     format_frontmatter,
     frontmatter_is_unreadable,
     parse_frontmatter,
+    rewrite_form,
+    same_value,
 )
 from ..lib.journal_files import digest_date_from_filename
 from ..lib.journal_rewrite import (
@@ -377,7 +377,7 @@ def verify_rendered_digest(new_bytes: bytes, metadata: Mapping[str, Any], body: 
     except UnicodeDecodeError:
         return "not_round_trippable"
     parsed_metadata, parsed_body = parse_frontmatter(decoded)
-    if not _same_value(parsed_metadata, _rewrite_form(dict(metadata))):
+    if not same_value(parsed_metadata, rewrite_form(dict(metadata))):
         return "not_round_trippable"
     if parsed_body != normalize_lf(body).strip():
         return "not_round_trippable"

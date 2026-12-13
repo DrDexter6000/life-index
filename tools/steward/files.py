@@ -33,12 +33,12 @@ from typing import Any, Mapping
 
 from ..lib.errors import ErrorCode, LifeIndexError
 from ..lib.frontmatter import (
-    _rewrite_form,
-    _same_value,
     format_frontmatter,
     frontmatter_is_unreadable,
     is_frontmatter_delimiter_line,
     parse_frontmatter,
+    rewrite_form,
+    same_value,
 )
 from ..lib.journal_files import JournalFileKind, iter_journal_files_of_kind
 from ..lib.journal_rewrite import normalize_lf
@@ -634,7 +634,7 @@ def verify_rendered_steward(new_bytes: bytes, metadata: Mapping[str, Any]) -> st
     except UnicodeDecodeError:
         return "not_round_trippable"
     parsed_metadata, _body_text = parse_frontmatter(decoded)
-    if not _same_value(parsed_metadata, _rewrite_form(dict(metadata))):
+    if not same_value(parsed_metadata, rewrite_form(dict(metadata))):
         return "not_round_trippable"
     expected_sha = metadata.get("body_sha256")
     if hashlib.sha256(body_region).hexdigest() != expected_sha:

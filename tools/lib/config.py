@@ -16,8 +16,6 @@ import os
 import re
 from typing import Any, Dict
 
-import yaml
-
 from .paths import (
     USER_DATA_DIR,
     PROJECT_ROOT,
@@ -178,6 +176,9 @@ WEATHER_ARCHIVE_URL = get_weather_config()["archive_url"]
 
 def save_default_location(location: str) -> None:
     """Persist default location into user config.yaml."""
+    # Lazy import: keep PyYAML off this module's cold-start import path.
+    import yaml
+
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     existing = _load_yaml_config(CONFIG_FILE)
     defaults = existing.get("defaults", {})

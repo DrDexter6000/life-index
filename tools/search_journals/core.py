@@ -18,9 +18,10 @@ from typing import Any, Dict, List, Literal, Optional
 from ..lib.entity_graph import load_entity_graph
 from ..lib.entity_runtime import (
     EntityRuntimeView,
-    _expand_related_entities,
     build_runtime_view,
-    _iter_entity_term_spans,
+    expand_related_entities,
+    get_matching_role_labels,
+    iter_entity_term_spans,
     resolve_via_runtime,
 )
 from ..lib.entity_relations import normalize_relation, relation_aliases
@@ -265,7 +266,7 @@ def _relation_token_entities(token: str, view: EntityRuntimeView) -> list[dict[s
         direction = str(pattern.get("direction", "symmetric"))
         role_filter = pattern.get("role_filter")
         for source in view.entities:
-            for target in _expand_related_entities(
+            for target in expand_related_entities(
                 source=source,
                 relation=relation,
                 view=view,
@@ -333,8 +334,6 @@ def expand_query_with_entity_graph(query: str) -> str:
 
     def _expand_phrase_pattern(token: str) -> str | None:
         """Try to match a relationship phrase pattern like X的老婆, X的奶奶."""
-        from tools.lib.entity_runtime import _get_matching_role_labels
-
         for pattern in view.phrase_patterns:
             suffix = pattern["suffix"]
             relation = pattern["relation"]
@@ -346,7 +345,7 @@ def expand_query_with_entity_graph(query: str) -> str:
                 if source is None:
                     continue
                 observer_id = source["id"]
-                for target in _expand_related_entities(
+                for target in expand_related_entities(
                     source=source,
                     relation=relation,
                     view=view,
@@ -357,7 +356,7 @@ def expand_query_with_entity_graph(query: str) -> str:
                     for name in [target["primary_name"], *target.get("aliases", [])]:
                         if name not in deduped_names:
                             deduped_names.append(name)
-                    for label in _get_matching_role_labels(
+                    for label in get_matching_role_labels(
                         target, role_filter, observer_id=observer_id
                     ):
                         if label not in deduped_names:
@@ -399,7 +398,7 @@ def expand_query_with_entity_graph(query: str) -> str:
                 for name in [entity["primary_name"], *entity.get("aliases", [])]:
                     if len(str(name).strip()) < 2:
                         continue
-                    for idx, end in _iter_entity_term_spans(token, str(name)):
+                    for idx, end in iter_entity_term_spans(token, str(name)):
                         spans.append((idx, end, entity))
 
             # Sort by start ascending, then by length descending (longest first)
@@ -538,7 +537,7 @@ def resolve_query_entities(query: str) -> list[dict[str, Any]]:
                 if source is None:
                     continue
 
-                for target in _expand_related_entities(
+                for target in expand_related_entities(
                     source=source,
                     relation=relation,
                     view=view,
@@ -576,7 +575,7 @@ def resolve_query_entities(query: str) -> list[dict[str, Any]]:
                 for name in [entity["primary_name"], *entity.get("aliases", [])]:
                     if len(str(name).strip()) < 2:
                         continue
-                    for idx, end in _iter_entity_term_spans(token, str(name)):
+                    for idx, end in iter_entity_term_spans(token, str(name)):
                         spans.append((idx, end, entity))
 
             spans.sort(key=lambda s: (s[0], -(s[1] - s[0])))

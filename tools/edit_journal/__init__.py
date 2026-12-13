@@ -26,13 +26,13 @@ from ..lib.fragment_notes import (
     split_suffix_region,
 )
 from ..lib.frontmatter import (
-    _same_value,
     empty_indexable_metadata,
     format_frontmatter,
     frontmatter_rewrite_blocker,
     normalize_indexable_metadata,
     parse_frontmatter,
     parse_journal_file,
+    same_value,
     unwritable_frontmatter_key,
 )
 from ..lib.journal_files import (
@@ -681,7 +681,7 @@ def _apply_edit_updates(  # noqa: C901
                 value = filtered_values[:10]
 
             new_frontmatter[key] = value
-            if not _same_value(old_value, value):
+            if not same_value(old_value, value):
                 result["changes"][key] = {"old": old_value, "new": value}
                 logger.debug(f"更新字段：{key} = {value}")
 
@@ -874,7 +874,7 @@ def edit_journal(  # noqa: C901 - flat commit + post-commit ladder
                         render_frontmatter_block(new_frontmatter) + b"\n\n" + new_body_bytes
                     )
 
-                if metadata_only_edit and _same_value(locked_frontmatter, new_frontmatter):
+                if metadata_only_edit and same_value(locked_frontmatter, new_frontmatter):
                     # 没有任何字段值变化（类型敏感比较，与提交前核验同一
                     # 规则）、也没有正文操作：成功返回，不重写文件、不保存
                     # revision（revision_path 保持为 None）。后续派生步骤照常

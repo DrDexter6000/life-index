@@ -11,8 +11,6 @@ import os
 from pathlib import Path
 from typing import Any, Dict
 
-import yaml
-
 from .paths import (
     CONFIG_DIR,
     CONFIG_FILE,
@@ -85,6 +83,9 @@ def get_search_weights() -> tuple[float, float]:
 
 def save_search_weights(fts_weight: float, semantic_weight: float) -> None:
     """Persist search weights into user config.yaml."""
+    # Lazy import: keep PyYAML off this module's cold-start import path.
+    import yaml
+
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     existing = load_yaml_config(CONFIG_FILE)
     search_cfg = existing.get("search", {})
@@ -108,6 +109,9 @@ def save_search_mode(mode: str) -> None:
     valid_modes = ["strict", "balanced", "loose"]
     if mode not in valid_modes:
         mode = "balanced"
+    # Lazy import: keep PyYAML off this module's cold-start import path.
+    import yaml
+
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     existing = load_yaml_config(CONFIG_FILE)
     search_cfg = existing.get("search", {})

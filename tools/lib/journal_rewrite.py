@@ -28,12 +28,12 @@ from .fragment_notes import (
     split_suffix_region,
 )
 from .frontmatter import (
-    _rewrite_form,
-    _same_value,
     format_frontmatter,
     frontmatter_opens_block,
     is_frontmatter_delimiter_line,
     parse_frontmatter,
+    rewrite_form,
+    same_value,
 )
 from .staging import (
     fsync_directory,
@@ -144,7 +144,7 @@ def verify_outgoing_journal(
     1. the new bytes split, and the block the split returns is exactly the
        block rendered from ``intended_metadata``;
     2. the reader's metadata for the new file equals, type-sensitively
-       (``frontmatter._same_value`` against ``frontmatter._rewrite_form``),
+       (``frontmatter.same_value`` against ``frontmatter.rewrite_form``),
        the intended mapping — same keys, same values, nothing extra;
     3. a metadata-only rewrite: the new suffix is byte-identical to the old
        suffix, and the reader's body for the new file equals the reader's
@@ -159,7 +159,7 @@ def verify_outgoing_journal(
             "the rendered frontmatter block did not survive into the outgoing file"
         )
     new_metadata, new_body = parse_frontmatter(new_bytes.decode("utf-8"))
-    if not _same_value(new_metadata, _rewrite_form(dict(intended_metadata))):
+    if not same_value(new_metadata, rewrite_form(dict(intended_metadata))):
         raise OutgoingJournalRefused(
             "the outgoing file does not read back as the intended frontmatter"
         )
@@ -184,19 +184,19 @@ def verify_outgoing_note_append(
 ) -> None:
     """Read the outgoing file back before a note append; refuse anything else.
 
-    The note-append sibling of :func:`verify_outgoing_journal`, with the same
-    refusal (:class:`OutgoingJournalRefused`, nothing written). All must hold:
+     The note-append sibling of :func:`verify_outgoing_journal`, with the same
+     refusal (:class:`OutgoingJournalRefused`, nothing written). All must hold:
 
-    1. both files split, and the old suffix is a byte prefix of the new
-       suffix — the append touches nothing before it;
-    2. the new frontmatter block is the old block with at most the one
-       inserted ``notes_boundary`` line (a first note inserts it; later notes
-       change no block byte);
+     1. both files split, and the old suffix is a byte prefix of the new
+        suffix — the append touches nothing before it;
+     2. the new frontmatter block is the old block with at most the one
+        inserted ``notes_boundary`` line (a first note inserts it; later notes
+        change no block byte);
     3. the reader's metadata for the new file is the old metadata plus
-       ``notes_boundary`` and nothing else (type-sensitive, ``_same_value``);
-    4. the reader's original text for the new file equals the old one;
-    5. the notes read back are the old notes plus exactly ``appended_note``,
-       and the region is well-formed.
+       ``notes_boundary`` and nothing else (type-sensitive, ``same_value``);
+     4. the reader's original text for the new file equals the old one;
+     5. the notes read back are the old notes plus exactly ``appended_note``,
+        and the region is well-formed.
     """
     old_split = split_journal_bytes(old_bytes)
     new_split = split_journal_bytes(new_bytes)
@@ -211,11 +211,11 @@ def verify_outgoing_note_append(
     boundary = boundary_of(new_metadata)
     expected_metadata = dict(old_metadata)
     expected_metadata["notes_boundary"] = boundary
-    # Direct comparison, not through ``_rewrite_form``: the note append
+    # Direct comparison, not through ``rewrite_form``: the note append
     # inserts one line into the stored block, it never re-renders it, so the
     # serializer's own normalizations (an added ``schema_version`` and so on)
     # are not part of this promise.
-    if not _same_value(new_metadata, expected_metadata):
+    if not same_value(new_metadata, expected_metadata):
         raise OutgoingJournalRefused(
             "the outgoing file does not read back as the old frontmatter" " plus notes_boundary"
         )

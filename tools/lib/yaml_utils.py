@@ -10,8 +10,6 @@ import logging
 from pathlib import Path
 from typing import Any, Dict
 
-import yaml
-
 logger = logging.getLogger(__name__)
 
 
@@ -19,14 +17,24 @@ def load_yaml_config(config_path: Path) -> Dict[str, Any]:
     """
     Load configuration from YAML file.
 
+    ``yaml`` is imported lazily so a cold-start path such as ``health --json``
+    can run — and report the missing PyYAML dependency itself — without this
+    module failing at import time.
+
     Args:
         config_path: Path to YAML configuration file
 
     Returns:
-        Dictionary with configuration, or empty dict if file doesn't exist
-        or cannot be parsed.
+        Dictionary with configuration, or empty dict if file doesn't exist,
+        PyYAML is not installed, or the file cannot be parsed.
     """
     if not config_path.exists():
+        return {}
+
+    try:
+        import yaml
+    except ImportError:
+        logger.warning("PyYAML is not installed; skipping YAML config %s", config_path)
         return {}
 
     try:

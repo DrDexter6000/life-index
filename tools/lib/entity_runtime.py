@@ -182,7 +182,7 @@ def _uses_ascii_word_boundaries(term: str) -> bool:
     return term.isascii() and any(ch.isalnum() for ch in term)
 
 
-def _iter_entity_term_spans(text: str, term: str) -> Iterator[tuple[int, int]]:
+def iter_entity_term_spans(text: str, term: str) -> Iterator[tuple[int, int]]:
     """Yield case-insensitive spans for an entity term in text.
 
     ASCII terms use alphanumeric boundaries so aliases like ``LI`` and ``Ali``
@@ -215,9 +215,9 @@ def _iter_entity_term_spans(text: str, term: str) -> Iterator[tuple[int, int]]:
         pos = idx + 1
 
 
-def _contains_entity_term(text: str, term: str) -> bool:
+def contains_entity_term(text: str, term: str) -> bool:
     """Return true if text contains term according to entity matching rules."""
-    return any(_iter_entity_term_spans(text, term))
+    return any(iter_entity_term_spans(text, term))
 
 
 SCHEMA_VERSION = "v1.1.1"
@@ -318,7 +318,7 @@ def _matches_role_filter(
     return not has_relevant_perspective
 
 
-def _get_matching_role_labels(
+def get_matching_role_labels(
     entity: dict[str, Any],
     role_filter: dict[str, list[str]] | None,
     observer_id: str | None = None,
@@ -374,7 +374,7 @@ def _get_matching_role_labels(
     return matched
 
 
-def _expand_related_entities(
+def expand_related_entities(
     *,
     source: dict[str, Any],
     relation: str,
@@ -530,19 +530,24 @@ def resolve_via_runtime(query: str, view: EntityRuntimeView) -> dict[str, Any] |
     return view.by_lookup.get(stripped.lower())
 
 
-# Backward-compat alias for code that imports _expand_related_entities
-# from the old inline location in search_journals/core.py.
+# Backward-compat aliases: the pre-promotion private names, kept only so
+# existing unit tests importing them keep working untouched.
+_contains_entity_term = contains_entity_term
+_expand_related_entities = expand_related_entities
+_get_matching_role_labels = get_matching_role_labels
+_iter_entity_term_spans = iter_entity_term_spans
+
 __all__ = [
     "EntityExpansion",
     "EntityRuntimeView",
     "build_runtime_view",
     "load_runtime_view",
     "resolve_via_runtime",
-    "_expand_related_entities",
-    "_contains_entity_term",
-    "_iter_entity_term_spans",
+    "contains_entity_term",
+    "expand_related_entities",
+    "get_matching_role_labels",
+    "iter_entity_term_spans",
     "_matches_role_filter",
-    "_get_matching_role_labels",
     "RELATION_PHRASE_PATTERNS",
     "ROLE_LABELS",
 ]

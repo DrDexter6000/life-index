@@ -21,7 +21,7 @@ from tools.evidence.types import (
     ScoreBreakdown,
     SemanticCandidate,
 )
-from tools.lib.entity_runtime import _contains_entity_term
+from tools.lib.entity_runtime import contains_entity_term
 
 
 def _normalize_path(path: str) -> str:
@@ -204,7 +204,7 @@ def _build_entity_matches(
         for term in candidate_terms:
             term_found = False
             for source_name, text in source_texts.items():
-                if _contains_entity_term(text, term):
+                if contains_entity_term(text, term):
                     term_found = True
                     if source_name not in sources:
                         sources.append(source_name)

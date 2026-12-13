@@ -576,32 +576,23 @@ def test_lib_modules_do_not_import_feature_packages_or_main() -> None:
     assert offenders == [], f"tools/lib/ imports upward (feature package or __main__): {offenders}"
 
 
-# Frozen legacy allowlist: the ONLY cross-package private imports that may
-# exist anywhere under tools/. Each entry names exactly one existing import;
-# once the underlying import is cleaned up, its entry must be deleted, so the
-# list can only shrink — never grow.
-CROSS_PACKAGE_PRIVATE_IMPORT_ALLOWLIST = {
-    ("tools/digest/files.py", "tools.lib.frontmatter", "_rewrite_form"),
-    ("tools/digest/files.py", "tools.lib.frontmatter", "_same_value"),
-    ("tools/edit_journal/__init__.py", "tools.lib.frontmatter", "_same_value"),
-    ("tools/evidence/builder.py", "tools.lib.entity_runtime", "_contains_entity_term"),
-    ("tools/migrate/__init__.py", "tools.lib.frontmatter", "_same_value"),
-    ("tools/search_journals/core.py", "tools.lib.entity_runtime", "_expand_related_entities"),
-    ("tools/search_journals/core.py", "tools.lib.entity_runtime", "_get_matching_role_labels"),
-    ("tools/search_journals/core.py", "tools.lib.entity_runtime", "_iter_entity_term_spans"),
-    ("tools/steward/files.py", "tools.lib.frontmatter", "_rewrite_form"),
-    ("tools/steward/files.py", "tools.lib.frontmatter", "_same_value"),
-}
+# Zero allowlist: no cross-package private import may exist anywhere under
+# tools/. The ten legacy tools.lib private references were promoted to public
+# shared helpers (frontmatter.rewrite_form/same_value,
+# entity_runtime.contains_entity_term/expand_related_entities/
+# get_matching_role_labels/iter_entity_term_spans); any new cross-package
+# private import must be a promotion, never an allowlist entry.
+CROSS_PACKAGE_PRIVATE_IMPORT_ALLOWLIST: set[tuple[str, str, str]] = set()
 
 
 def test_no_new_cross_package_private_imports() -> None:
-    """R2: private names never cross package borders outside the frozen allowlist.
+    """R2: private names never cross package borders — zero allowlist.
 
     A ``from <other_package> import _name`` reaches into another package's
     internals, so the importer and the owner can no longer change
-    independently. Dunder names (``__all__``-style) are exempt; the ten legacy
-    tools.lib entries above are frozen, and both halves of the contract are
-    asserted: nothing new may appear, and no stale entry may linger.
+    independently. Dunder names (``__all__``-style) are exempt. There is no
+    allowlist: every cross-package private import is an offender, and shared
+    helpers cross packages only under public names.
     """
     offenders: list[str] = []
     seen: set[tuple[str, str, str]] = set()

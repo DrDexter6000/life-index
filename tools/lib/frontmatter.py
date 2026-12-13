@@ -8,7 +8,6 @@ Life Index - Frontmatter Utilities
 
 import json
 import re
-import yaml
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -136,7 +135,7 @@ def frontmatter_rewrite_blocker(content: str) -> Optional[str]:
       longer carries it — a rewrite would silently drop that text.
     - ``"not_round_trippable"``: the block is readable, but serializing the
       parsed mapping and parsing the result does not give back what the
-      serializer is meant to write for it (:func:`_rewrite_form`): a non-string
+      serializer is meant to write for it (:func:`rewrite_form`): a non-string
       key, ``!!set``, ``!!pairs``, a ``_``-prefixed key, ...
 
     A file without a ``---`` block and an empty block are rewritable, as is a
@@ -144,7 +143,7 @@ def frontmatter_rewrite_blocker(content: str) -> Optional[str]:
     comparison is on parsed values, including their types, and uses the same
     parser as every reader.
 
-    The check fails safe: if the serializer and :func:`_rewrite_form` ever
+    The check fails safe: if the serializer and :func:`rewrite_form` ever
     disagree, the answer is a refusal, never a lossy rewrite.
     """
     metadata, body, unreadable = _read_frontmatter(content)
@@ -156,7 +155,7 @@ def frontmatter_rewrite_blocker(content: str) -> Optional[str]:
     try:
         rendered = format_frontmatter(metadata)
         rewritten, _rewritten_body = parse_frontmatter(f"{rendered}\n\n{body}")
-        same = _same_value(rewritten, _rewrite_form(metadata))
+        same = same_value(rewritten, rewrite_form(metadata))
     except Exception:  # noqa: BLE001 - the serializer must never make a rewriter crash
         return "not_round_trippable"
 
@@ -174,6 +173,10 @@ def _physical_content_key(content: str) -> bool:
     ``content`` value is an ordinary key the serializer writes back, so it
     does not block.
     """
+    # Lazy import: keep PyYAML off this module's cold-start import path
+    # (tools.lib.event_detectors imports this module on the health path).
+    import yaml
+
     sections = _split_frontmatter_sections(content)
     if sections is None:
         return False
@@ -187,7 +190,7 @@ def _physical_content_key(content: str) -> bool:
     return False
 
 
-def _rewrite_form(metadata: Dict[Any, Any]) -> Dict[Any, Any]:
+def rewrite_form(metadata: Dict[Any, Any]) -> Dict[Any, Any]:
     """The mapping ``format_frontmatter()`` is meant to write for ``metadata``.
 
     The serializer normalizes three things on purpose, and none of them loses
@@ -207,17 +210,23 @@ def _rewrite_form(metadata: Dict[Any, Any]) -> Dict[Any, Any]:
     return form
 
 
-def _same_value(left: Any, right: Any) -> bool:
+def same_value(left: Any, right: Any) -> bool:
     """Equality that also compares types (``1``, ``1.0`` and ``True`` differ)."""
     if type(left) is not type(right):
         return False
     if isinstance(left, dict):
         return left.keys() == right.keys() and all(
-            _same_value(left[key], right[key]) for key in left
+            same_value(left[key], right[key]) for key in left
         )
     if isinstance(left, (list, tuple)):
-        return len(left) == len(right) and all(_same_value(a, b) for a, b in zip(left, right))
+        return len(left) == len(right) and all(same_value(a, b) for a, b in zip(left, right))
     return bool(left == right)
+
+
+# Backward-compatible aliases: the pre-promotion private names, kept only so
+# existing unit tests importing them keep working untouched.
+_rewrite_form = rewrite_form
+_same_value = same_value
 
 
 def _read_frontmatter(content: str) -> Tuple[Dict[str, Any], str, bool]:
@@ -231,6 +240,10 @@ def _read_frontmatter(content: str) -> Tuple[Dict[str, Any], str, bool]:
 
     fm_content = sections[0].strip()
     body = sections[1].strip()
+
+    # Lazy import before the try: the except clauses reference yaml.YAMLError,
+    # so the import must be bound (or fail loudly) before matching starts.
+    import yaml
 
     try:
         # Only an absent document (``None``) reads as an empty mapping. A
@@ -599,6 +612,8 @@ def _recover_legacy_content_frontmatter(
     if content_block.endswith('"'):
         content_block = content_block[:-1]
 
+    import yaml
+
     try:
         metadata: Any = yaml.safe_load(metadata_prefix)
         if metadata is None:
@@ -822,6 +837,8 @@ def _load_plain_scalar(text: str) -> Any:
         return _NOT_A_PLAIN_SCALAR
     if any(char in _YAML_LINE_BREAKS for char in text):
         return _NOT_A_PLAIN_SCALAR
+    import yaml
+
     try:
         return yaml.safe_load(text)
     except yaml.YAMLError:
