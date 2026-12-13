@@ -172,15 +172,11 @@ EXPECTED_ARCHITECTURE_EVAL_LLM_DEVIATION = "\n".join(
         "constitutional ownership/admission map, not a certification that every current",
         "route or option complies.",
         "",
-        "Current runtime: the product CLI recognizes `life-index eval --judge llm` but",
-        "returns a stable non-success result before evaluation, configuration reading,",
-        "or provider-module import. It does not silently fall back to keyword and does",
-        "not claim a language-assisted evaluation ran.",
-        "",
         "Production `tools/eval` contains only deterministic C7 measurement and",
         "serialization behavior; language-assisted evaluation belongs to Host Agent +",
-        "Life Index Skill. The A5 candidate does not close #163 or complete D1-A before",
-        "review and adjudication.",
+        "Life Index Skill. The exact `life-index eval --judge llm` compatibility and",
+        "error contract is owned solely by [`docs/API.md`](./API.md)",
+        "(`PLATFORM-SSOT:EVAL-LLM-TRANSITION`).",
     )
 )
 EXPECTED_API_EVAL_LLM_TRANSITION = "\n".join(
@@ -210,41 +206,36 @@ EXPECTED_API_EVAL_LLM_TRANSITION = "\n".join(
 )
 
 EXPECTED_CURRENT_TARGET_STATUS = """
-### Platform program: current runtime vs ratified target
+### Platform runtime status
 
-Current runtime: direct CLI/Core contracts are the implemented canonical public
-route. The accepted `--synthesize` flag follows the deterministic no-LLM/no-answer
-contract named below, and the current bridge is non-Core and GUI-owned. The
-design memo is not an authority or SSOT. The exact closed Core admission domains
-in `CHARTER.md §1.10` are active Charter authority, and the former §1.9 direct
-provider-fallback direction is superseded: Host Agent + Skill own provider
-selection and intelligence.
+Direct CLI/Core is the canonical public route. An optional, lazily loaded
+generic MCP projection exposes exactly `health`, `journal.get`, and `search`;
+it is generated from the closed registry, remains removable and
+non-authoritative, and never replaces the direct CLI/Core route. The current
+bridge is non-Core and GUI-owned, and the historical design memo is not an
+authority or SSOT.
 
-The D4 runtime is accepted: it includes direct CLI/Core plus an optional,
-exact-pinned and lazily loaded, generic MCP projection with exactly `health`,
-`journal.get`, and `search`. That projection is generated from the closed
-registry, remains removable and non-authoritative, and does not replace the
-direct CLI/Core route.
-
-The original D5 hand-written newline-JSON-RPC transport is Human-Owner
-**DEFERRED / NOT NECESSARY NOW**. It remains unnecessary unless a named non-MCP
-consumer or a verified incompatibility establishes a need.
-
-D6-A is release-readiness only; no D6-A merge, release, or publication has
-occurred. See [`docs/VERSIONING.md`](./VERSIONING.md) for CLI maturity and release
-semantics.
+The active closed Core admission domains live in `CHARTER.md §1.10`; Host
+Agent + Skill own provider selection and intelligence. Release and maturity
+semantics live in [`docs/VERSIONING.md`](./VERSIONING.md) and
+[`CHANGELOG.md`](../CHANGELOG.md).
 """
 
 EXPECTED_SMART_SEARCH_CURRENT_CONTRACT = "\n".join(
     (
         "### Smart-search current contract",
         "",
-        "- Default/no-flag `life-index smart-search` returns a deterministic scaffold.",
-        "- Current explicit `--synthesize` is accepted for at least two major versions. The product CLI constructs `SmartSearchOrchestrator()` with no injection surface, emits no `answer`, and preserves the ordinary deterministic domain payload.",  # noqa: E501
-        "- The CLI emits exactly one stderr warning: `DEPRECATED: --synthesize is a compatibility no-op; synthesis belongs to the Host Agent + Life Index Skill.`",  # noqa: E501
-        "- Search/smart-search production packages contain no dormant/injectable LLM rewrite, filter, provider, prompt, trust-gate, or synthesis implementation; the Tier 1 no-LLM hard check enforces the documented static structural policy over these production roots.",  # noqa: E501
-        "- A5 extends the deterministic-only boundary and structural scan to product eval; #163 remains open pending review, so D1-A is not complete.",  # noqa: E501
-        "- Host Agent + Skill remain the intelligence owner; #163 does not change that role boundary.",  # noqa: E501
+        "- Default/no-flag `life-index smart-search` returns a deterministic scaffold: "
+        "the product CLI constructs `SmartSearchOrchestrator()` with no LLM/provider "
+        "injection surface, emits no `answer`, and preserves the ordinary deterministic "
+        "domain payload.",  # noqa: E501
+        "- Search/smart-search production packages contain no LLM implementation; the "
+        "Tier 1 no-LLM hard check enforces the documented static structural policy over "
+        "these production roots.",  # noqa: E501
+        "- Host Agent + Skill own the intelligence: planning, multi-hop reasoning, "
+        "orchestration, interpretation, and synthesis.",
+        "- The exact `--synthesize` compatibility and deprecation-warning contract is "
+        "owned solely by [`docs/API.md`](./API.md) (`PLATFORM-SSOT:SYNTHESIZE-TRANSITION`).",  # noqa: E501
     )
 )
 
@@ -498,7 +489,18 @@ EXPECTED_API_SYNTHESIZE_TRANSITION = "\n".join(
     ("### `--synthesize` transition authority", "", SYNTHESIZE_TRANSITION_SEMANTICS)
 )
 EXPECTED_SKILL_SYNTHESIZE_TRANSITION = "\n".join(
-    ("**`--synthesize` transition**", "", SYNTHESIZE_TRANSITION_SEMANTICS)
+    (
+        "**`--synthesize` transition**",
+        "",
+        "`--synthesize` is a deprecated compatibility no-op: it emits no `answer`, "
+        "runs no LLM, and preserves the ordinary deterministic domain payload. "
+        "Planning, multi-hop reasoning, orchestration, interpretation, and synthesis "
+        "belong to the Host Agent + Life Index Skill — do not pass `--synthesize` "
+        "expecting tool-side synthesis.",  # noqa: E501
+        "",
+        "For the exact flag behavior of an installed command, run "
+        "`life-index smart-search --help`.",
+    )
 )
 
 EXPECTED_PUBLIC_BLOCKER_EXECUTION = """
@@ -782,9 +784,17 @@ def test_authority_surfaces_distinguish_current_behavior_from_ratified_target() 
         EXPECTED_CURRENT_TARGET_STATUS,
         "docs/ARCHITECTURE.md",
     )
-    assert "The D4 runtime is accepted" in current_target_block
-    assert "**DEFERRED / NOT NECESSARY NOW**" in current_target_block
-    assert "no D6-A merge, release, or publication has\noccurred." in current_target_block
+    current_target_flat = " ".join(current_target_block.split())
+    assert "Direct CLI/Core is the canonical public route." in current_target_flat
+    assert "exposes exactly `health`, `journal.get`, and `search`" in current_target_flat
+    assert "remains removable and non-authoritative" in current_target_flat
+    assert "never replaces the direct CLI/Core route" in current_target_flat
+    assert "bridge is non-Core and GUI-owned" in current_target_flat
+    assert "not an authority or SSOT" in current_target_flat
+    assert "`CHARTER.md §1.10`" in current_target_flat
+    assert "Host Agent + Skill own provider selection and intelligence" in current_target_flat
+    assert "[`docs/VERSIONING.md`](./VERSIONING.md)" in current_target_flat
+    assert "[`CHANGELOG.md`](../CHANGELOG.md)" in current_target_flat
     for stale_status in (
         "#163 remains open",
         "D1 phase remains IN_PROGRESS",
@@ -793,11 +803,23 @@ def test_authority_surfaces_distinguish_current_behavior_from_ratified_target() 
         "pending independent review",
     ):
         assert stale_status not in current_target_block
-    _assert_named_block_snapshot(
+    smart_search_block = _assert_named_block_snapshot(
         architecture,
         "SMART-SEARCH-CURRENT-CONTRACT",
         EXPECTED_SMART_SEARCH_CURRENT_CONTRACT,
         "docs/ARCHITECTURE.md",
+    )
+    smart_search_flat = " ".join(smart_search_block.split())
+    assert (
+        "constructs `SmartSearchOrchestrator()` with no LLM/provider injection surface"
+        in smart_search_flat
+    )
+    assert "contain no LLM implementation" in smart_search_flat
+    assert "Tier 1 no-LLM hard check" in smart_search_flat
+    assert "Host Agent + Skill own the intelligence" in smart_search_flat
+    assert (
+        "owned solely by [`docs/API.md`](./API.md) (`PLATFORM-SSOT:SYNTHESIZE-TRANSITION`)"
+        in smart_search_flat
     )
     assert "SmartSearchOrchestrator()" in smart_search_cli
 
@@ -809,7 +831,8 @@ def test_authority_surfaces_distinguish_current_behavior_from_ratified_target() 
         1,
     )
     assert (
-        "constructs `SmartSearchOrchestrator()` with no injection surface" in provider_backed_drift
+        "constructs `SmartSearchOrchestrator()` with no LLM/provider injection surface"
+        in provider_backed_drift
     )
     with pytest.raises(AssertionError) as exc_info:
         _assert_named_block_snapshot(
@@ -1009,12 +1032,16 @@ def test_eval_language_judge_fails_before_provider_ownership() -> None:
 
     forbidden_drifts = (
         (
-            "returns a stable non-success result before evaluation, configuration reading,",
-            "loads provider configuration before returning a non-success result,",
+            "`eval` remains Core under C7.",
+            "`eval` is moved out of Core.",
         ),
         (
             "language-assisted evaluation belongs to Host Agent +",
             "language-assisted evaluation belongs to Core +",
+        ),
+        (
+            "owned solely by [`docs/API.md`](./API.md)",
+            "owned by this document",
         ),
     )
     for current, forbidden in forbidden_drifts:
@@ -1211,6 +1238,14 @@ def test_deprecation_text_names_owner_issue_and_runtime_state() -> None:
         EXPECTED_SKILL_SYNTHESIZE_TRANSITION,
         "SKILL.md",
     )
+    for jargon in (
+        "#163",
+        "D1-A",
+        "A3/A4",
+        "SmartSearchOrchestrator",
+        "DEPRECATED: --synthesize is a compatibility no-op",
+    ):
+        assert jargon not in skill, f"SKILL.md must not carry internal jargon: {jargon}"
 
     api_rows = _markdown_rows(api)
     for key, expected_row in EXPECTED_API_CURRENT_ROWS.items():
@@ -1230,6 +1265,29 @@ def test_deprecation_text_names_owner_issue_and_runtime_state() -> None:
             EXPECTED_API_SYNTHESIZE_TRANSITION,
             "docs/API.md",
         )
+
+
+def test_deduplicated_facts_have_single_owner_without_progress_prose() -> None:
+    """Deduplicated blocks point at their single owner and carry no stale prose.
+
+    `docs/API.md` solely owns the `--synthesize` and `eval --judge llm`
+    transition contracts, so `docs/ARCHITECTURE.md` must not restate the
+    verbatim deprecation warning, and neither authority surface may re-import
+    the retired project-progress prose or internal engineering jargon.
+    """
+    architecture = AUTHORITY_PATHS["architecture"].read_text(encoding="utf-8")
+    skill = AUTHORITY_PATHS["skill"].read_text(encoding="utf-8")
+
+    duplicated_warning = "DEPRECATED: --synthesize is a compatibility no-op"
+    assert duplicated_warning not in architecture
+    assert duplicated_warning not in skill
+
+    for stale_prose in ("D6-A", "A5 candidate", "#163", "D1-A", "A3/A4"):
+        assert stale_prose not in architecture, f"stale progress prose: {stale_prose}"
+        assert stale_prose not in skill, f"stale progress prose: {stale_prose}"
+
+    # Installed host agents read SKILL.md standalone: no internal jargon there.
+    assert "SmartSearchOrchestrator" not in skill
 
 
 def test_api_performance_rows_match_current_deterministic_cli_truth() -> None:

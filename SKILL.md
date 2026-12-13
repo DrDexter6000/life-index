@@ -199,13 +199,9 @@ life-index fragment add --data '{"text":"用户刚说的话，一字不改"}'
 <!-- PLATFORM-SSOT:SYNTHESIZE-TRANSITION:START -->
 **`--synthesize` transition**
 
-Current runtime: the product CLI accepts `--synthesize` for at least two major versions and constructs `SmartSearchOrchestrator()` with no injection surface. It emits no `answer` and preserves the ordinary deterministic domain payload.
+`--synthesize` is a deprecated compatibility no-op: it emits no `answer`, runs no LLM, and preserves the ordinary deterministic domain payload. Planning, multi-hop reasoning, orchestration, interpretation, and synthesis belong to the Host Agent + Life Index Skill — do not pass `--synthesize` expecting tool-side synthesis.
 
-Current warning: exactly one stderr line is emitted: `DEPRECATED: --synthesize is a compatibility no-op; synthesis belongs to the Host Agent + Life Index Skill.`
-
-A3/A4 implementation: search/smart-search production packages contain no dormant/injectable LLM rewrite, filter, provider, prompt, trust-gate, or synthesis implementation. The Tier 1 no-LLM hard check enforces the documented static structural policy over these production roots. A5 extends the deterministic-only boundary and structural scan to product eval; #163 remains open pending review, so D1-A is not complete.
-
-Intelligence owner: Host Agent + Skill remain responsible for planning, multi-hop reasoning, orchestration, interpretation, and synthesis.
+For the exact flag behavior of an installed command, run `life-index smart-search --help`.
 <!-- PLATFORM-SSOT:SYNTHESIZE-TRANSITION:END -->
 
 `life-index eval --judge llm` 保持可识别但立即返回 `EVAL_LLM_JUDGE_HOST_AGENT_REQUIRED`（在 evaluation 或 provider/configuration import 之前；从不静默回退 keyword，从不宣称已运行语言辅助评测；语言辅助评测归宿主 agent + Skill）。

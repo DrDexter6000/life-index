@@ -28,29 +28,19 @@
 **本文档聚焦可演化的实现细节** — 索引树结构、分层搜索参数、ADR-003/004/005 等可演化决策、目录快照、基础设施增量记录。这些随实现版本迭代，不属于宪章不变量。
 
 <!-- PLATFORM-SSOT:CURRENT-TARGET-STATUS:START -->
-### Platform program: current runtime vs ratified target
+### Platform runtime status
 
-Current runtime: direct CLI/Core contracts are the implemented canonical public
-route. The accepted `--synthesize` flag follows the deterministic no-LLM/no-answer
-contract named below, and the current bridge is non-Core and GUI-owned. The
-design memo is not an authority or SSOT. The exact closed Core admission domains
-in `CHARTER.md §1.10` are active Charter authority, and the former §1.9 direct
-provider-fallback direction is superseded: Host Agent + Skill own provider
-selection and intelligence.
+Direct CLI/Core is the canonical public route. An optional, lazily loaded
+generic MCP projection exposes exactly `health`, `journal.get`, and `search`;
+it is generated from the closed registry, remains removable and
+non-authoritative, and never replaces the direct CLI/Core route. The current
+bridge is non-Core and GUI-owned, and the historical design memo is not an
+authority or SSOT.
 
-The D4 runtime is accepted: it includes direct CLI/Core plus an optional,
-exact-pinned and lazily loaded, generic MCP projection with exactly `health`,
-`journal.get`, and `search`. That projection is generated from the closed
-registry, remains removable and non-authoritative, and does not replace the
-direct CLI/Core route.
-
-The original D5 hand-written newline-JSON-RPC transport is Human-Owner
-**DEFERRED / NOT NECESSARY NOW**. It remains unnecessary unless a named non-MCP
-consumer or a verified incompatibility establishes a need.
-
-D6-A is release-readiness only; no D6-A merge, release, or publication has
-occurred. See [`docs/VERSIONING.md`](./VERSIONING.md) for CLI maturity and release
-semantics.
+The active closed Core admission domains live in `CHARTER.md §1.10`; Host
+Agent + Skill own provider selection and intelligence. Release and maturity
+semantics live in [`docs/VERSIONING.md`](./VERSIONING.md) and
+[`CHANGELOG.md`](../CHANGELOG.md).
 <!-- PLATFORM-SSOT:CURRENT-TARGET-STATUS:END -->
 
 <!-- PLATFORM-SSOT:PLATFORM-ROLE-BOUNDARY:START -->
@@ -194,15 +184,11 @@ command's matching `commit` field are owned by [`docs/API.md`](API.md)
 constitutional ownership/admission map, not a certification that every current
 route or option complies.
 
-Current runtime: the product CLI recognizes `life-index eval --judge llm` but
-returns a stable non-success result before evaluation, configuration reading,
-or provider-module import. It does not silently fall back to keyword and does
-not claim a language-assisted evaluation ran.
-
 Production `tools/eval` contains only deterministic C7 measurement and
 serialization behavior; language-assisted evaluation belongs to Host Agent +
-Life Index Skill. The A5 candidate does not close #163 or complete D1-A before
-review and adjudication.
+Life Index Skill. The exact `life-index eval --judge llm` compatibility and
+error contract is owned solely by [`docs/API.md`](./API.md)
+(`PLATFORM-SSOT:EVAL-LLM-TRANSITION`).
 <!-- PLATFORM-SSOT:EVAL-LLM-DEVIATION:END -->
 
 ---
@@ -314,26 +300,24 @@ CHARTER §1.10 将「模块-基础层契约边界」提升为不变量。本节�
 
 ## 2. 分层搜索架构
 
-> **2026-06-28 §1.11 收紧后的对齐说明**：CHARTER §1.11 把 L2 检索收紧为 keyword + Entity Graph。`--semantic*` flags 保留为 deprecated compatibility no-op；L2 不再构建向量索引、加载 embedding 模型或执行 semantic fallback。详见 WP-CLI-SEM-RM。
+> **§1.11 收紧后的对齐说明**：CHARTER §1.11 把 L2 检索收紧为 keyword + Entity Graph，Entity Graph 必须参与 retrieval/ranking 与 query expansion。`--semantic*` flags 保留为 deprecated compatibility no-op；L2 不构建向量索引、不加载 embedding 模型、不执行 semantic fallback。
 
-**2026-06-28 搜索架构共识**：早期文档中的“关键词 + 语义双管道”已经废弃。当前搜索系统应理解为四层 stack：
+**搜索架构共识**：早期文档中的“关键词 + 语义双管道”已经废弃。当前搜索系统应理解为四层 stack：
 
 | Stack | 所在层 | 责任 | 当前状态 |
 |:---:|:---:|:---|:---|
 | **S0 记录与索引基座** | L1/L2 | Markdown + YAML、FTS5、metadata cache、`entity_graph.yaml`；全部可由本地数据重建 | 已落地 |
 | **S1 确定性检索与排序** | L2 | `life-index search`；关键词精确匹配、时间/主题过滤、Entity Graph 确定性扩展/加权；`--semantic*` 兼容 no-op | 官方质量门 |
-| **S2 智能搜索编排** | L3 | `life-index smart-search` 默认路径输出 agent-ready 确定性检索 scaffold；意图识别、query expansion、有界多轮 search 调用、结果精筛/摘要由宿主 agent 与 Skills 完成 | v1 contract；当前例外与 #163 目标见下方命名块 |
+| **S2 智能搜索编排** | L3 | `life-index smart-search` 默认路径输出 agent-ready 确定性检索 scaffold；意图识别、query expansion、有界多轮 search 调用、结果精筛/摘要由宿主 agent 与 Skills 完成 | v1 contract；显式 `--synthesize` 兼容例外见下方命名块 |
 | **S3 高级应用模块** | L3/L4 | 心理诊断、人格判断、数字人格、数字家书、家训提炼等领域编排 | 远景模块 |
 
 <!-- PLATFORM-SSOT:SMART-SEARCH-CURRENT-CONTRACT:START -->
 ### Smart-search current contract
 
-- Default/no-flag `life-index smart-search` returns a deterministic scaffold.
-- Current explicit `--synthesize` is accepted for at least two major versions. The product CLI constructs `SmartSearchOrchestrator()` with no injection surface, emits no `answer`, and preserves the ordinary deterministic domain payload.
-- The CLI emits exactly one stderr warning: `DEPRECATED: --synthesize is a compatibility no-op; synthesis belongs to the Host Agent + Life Index Skill.`
-- Search/smart-search production packages contain no dormant/injectable LLM rewrite, filter, provider, prompt, trust-gate, or synthesis implementation; the Tier 1 no-LLM hard check enforces the documented static structural policy over these production roots.
-- A5 extends the deterministic-only boundary and structural scan to product eval; #163 remains open pending review, so D1-A is not complete.
-- Host Agent + Skill remain the intelligence owner; #163 does not change that role boundary.
+- Default/no-flag `life-index smart-search` returns a deterministic scaffold: the product CLI constructs `SmartSearchOrchestrator()` with no LLM/provider injection surface, emits no `answer`, and preserves the ordinary deterministic domain payload.
+- Search/smart-search production packages contain no LLM implementation; the Tier 1 no-LLM hard check enforces the documented static structural policy over these production roots.
+- Host Agent + Skill own the intelligence: planning, multi-hop reasoning, orchestration, interpretation, and synthesis.
+- The exact `--synthesize` compatibility and deprecation-warning contract is owned solely by [`docs/API.md`](./API.md) (`PLATFORM-SSOT:SYNTHESIZE-TRANSITION`).
 <!-- PLATFORM-SSOT:SMART-SEARCH-CURRENT-CONTRACT:END -->
 
 > S3 高级模块示例是终局压力测试，不是当前路线图承诺；其 L1/L2 地基要求见 ADR-026。
@@ -342,7 +326,7 @@ CHARTER §1.10 将「模块-基础层契约边界」提升为不变量。本节�
 - 关键词检索的首要目标是精确、少噪音，是当前 eval gate 的官方口径（keyword/default）。
 - 向量/语义检索已从 L2 原子工具移除。仓库外 operator eval 未证实可验证的 recall 增益；私有查询、计数、指标与失败样本不进入公开权威。继续维护模型下载、索引和 fallback 会增加复杂度但不增加质量。
 - Entity Graph 是 S1 的 active serving layer，必须参与 retrieval/ranking、query expansion 与关系短语解析，不只是可视化数据源。
-- LLM 的合法位置是宿主 agent / Skills：进入检索前做搜索编排，检索后做过滤/摘要/解释；`smart-search` 默认路径输出确定性检索 scaffold、`agent_instructions`、`answer_scaffold` 与 `query_plan`，当前显式例外与 #163 目标见上方 `SMART-SEARCH-CURRENT-CONTRACT` 命名块。LLM 不得绕过 CLI Core 直接读写 L1 数据。
+- LLM 的合法位置是宿主 agent / Skills：进入检索前做搜索编排，检索后做过滤/摘要/解释；`smart-search` 默认路径输出确定性检索 scaffold、`agent_instructions`、`answer_scaffold` 与 `query_plan`，显式 `--synthesize` 兼容契约见上方 `SMART-SEARCH-CURRENT-CONTRACT` 命名块与 `docs/API.md`。LLM 不得绕过 CLI Core 直接读写 L1 数据。
 - 高级模块必须建立在稳定记录格式、结构化检索、Entity Graph 增强与宿主 agent 编排之上。
 
 以下图示仅描述 S1 的 CLI Core 检索基座内部结构。
@@ -1071,7 +1055,7 @@ digest **不记录**"我是不是还新鲜"：没有任何字段、缓存或后�
 
 ## 5. 基础设施增强
 
-### 5.1 Schema 迁移（Round 6）
+### 5.1 Schema 迁移
 
 - `life-index migrate --dry-run` — 扫描 schema 版本分布
 - `life-index migrate --apply` — 确定性迁移（补字段 + bump version）+ needs_agent 输出
@@ -1080,7 +1064,7 @@ digest **不记录**"我是不是还新鲜"：没有任何字段、缓存或后�
   同一个规划器，dry-run 也逐文件算出将要发生的重写（含读回核验与可替换前置检查），
   对每个不会被迁移的文件给出路径与原因，不发布任何字节
 
-### 5.2 搭便车事件通知（Round 6）
+### 5.2 搭便车事件通知
 
 - 在 CLI 响应中增加 `events` 字段（零 cron、零进程、零外部依赖）
 - 5 个内置事件：`no_journal_streak`、`monthly_review_due`、`entity_audit_due`、`schema_migration_available`、`index_stale`
@@ -1090,7 +1074,7 @@ digest **不记录**"我是不是还新鲜"：没有任何字段、缓存或后�
   按调用 context 共享给后续 detector；扫描不进入模块级缓存，调用结束即丢弃。
   `schema_migration_available` 从同一次扫描取最新十个 fragment。
 
-### 5.3 Entity 质量审计（Round 6）
+### 5.3 Entity 质量审计
 
 - `life-index entity audit --json` — check/audit/stats 聚合门面，输出灯号和下一步
 - 检测：重复实体、待裁候选、频繁共现无关系；零日志引用是 neutral fact，不是归档建议
@@ -1098,16 +1082,16 @@ digest **不记录**"我是不是还新鲜"：没有任何字段、缓存或后�
 
 > Entity Graph 的操作规范（别名准入、生产写入铁律、验证清单、回滚策略）见 [`docs/ENTITY_GRAPH.md`](./ENTITY_GRAPH.md)。
 >
-> **当前状态**：Entity Graph 已达 **Production Usable Baseline**（D5-D8 完成）。
+> **当前状态**：Entity Graph 已达 **Production Usable Baseline**。
 
-### 5.4 操作级可观测性（Round 6）
+### 5.4 操作级可观测性
 
 - 所有 CLI 响应中增加 `_trace` 字段（trace_id + command + total_ms + steps）
 - 上下文管理器模式：`with Trace("write") as t: t.step("validate")`
 
-### 5.5 搜索评估与可观测体系（Round 8）
+### 5.5 搜索评估与可观测体系
 
-Round 8 在分层搜索架构之上，建立了完整的搜索质量保障闭环：
+在分层搜索架构之上，建立了完整的搜索质量保障闭环：
 
 - **结构化搜索指标落盘**：每次搜索自动写入 `~/.life-index/metrics/YYYY-MM.jsonl`，记录 query、latency、pipeline signal、result count 等关键字段
 - **搜索诊断入口**：`life-index search --diagnose` 聚合最近搜索行为，输出退化线索（zero-result queries、degraded searches、latency outliers）
@@ -1122,7 +1106,7 @@ Round 8 在分层搜索架构之上，建立了完整的搜索质量保障闭环
 > 更宽泛的"我们不做什么"系统边界已由 CHARTER §1.7 与第四章反模式黑名单承担。
 > ADR-026 中的 checkpoint/resume 指 long-running L3 模块的 addressable intermediate artifacts，不等于在 L2 检索/索引基座中引入 WAL/checkpoint。
 
-### 5.7 自动索引重建与新鲜度检查（Round 8 Phase 1 + Round 12）
+### 5.7 自动索引重建与新鲜度检查
 
 搜索索引（FTS5 + metadata cache）通过 `tools/build_index/` 模块管理，支持自动新鲜度检测和增量重建：
 
@@ -1469,21 +1453,21 @@ CHARTER APEX 定义了"确定性 vs 智能"的边界：CLI Core 层执行确定�
 
 smart-search 架构：
 - **CLI 入口**：`life-index smart-search`（注册于 `tools/__main__.py`，实现于 `tools/smart_search/__main__.py`）
-- **默认工具流程**：无 provider/client 注入面，不读取 LLM key，返回确定性检索 scaffold、`agent_instructions`、`answer_scaffold` 与 `query_plan`；自然语言查询复用 SearchPlan 已抽取关键词作为 bounded 子查询。关键词选择、二次检索、过滤与总结由宿主 agent 完成。显式 `--synthesize` 仅发出一次 stderr 弃用警告，不改变 JSON/domain 输出；当前 A3/A4 与 A5 candidate 状态见上方 `SMART-SEARCH-CURRENT-CONTRACT` 命名块
+- **默认工具流程**：无 provider/client 注入面，不读取 LLM key，返回确定性检索 scaffold、`agent_instructions`、`answer_scaffold` 与 `query_plan`；自然语言查询复用 SearchPlan 已抽取关键词作为 bounded 子查询。关键词选择、二次检索、过滤与总结由宿主 agent 完成。显式 `--synthesize` 仅发出一次 stderr 弃用警告，不改变 JSON/domain 输出；兼容契约细节以 `docs/API.md` 的 `PLATFORM-SSOT:SYNTHESIZE-TRANSITION` 命名块为唯一权威
 - **宿主流程**：宿主 agent 可基于 scaffold 继续调用 search / smart-search / index navigation / read tools，完成 query 拆解、结果判断与总结
 - **Data Minimization**：工具输出 bounded evidence；是否继续读取由宿主 agent 决定并受调用边界约束
 
-### 5.9 常量集中管理（Round 17 Phase 1-A）
+### 5.9 常量集中管理
 
-`search_constants.py` 作为搜索子系统所有阈值的唯一来源（CHARTER §4.3 合规）：
+`tools/lib/search_constants.py` 作为搜索子系统所有阈值的唯一来源（CHARTER §4.3 合规）：
 
-- **50** 个导出常量（`__all__` 已补齐，Round 19 新增 fuzzy typo 4 个 + structured intent 3 个 = +7），涵盖 legacy 兼容、FTS、评分、置信度、标题加权、L3 回退、关键词管道、编排器、fuzzy typo correction、structured metadata retrieval 等全部参数
+- 导出常量以 `tools/lib/search_constants.py` 的 `__all__` 为准，涵盖 legacy 兼容、FTS、评分、置信度、标题加权、L3 回退、关键词管道、编排器、fuzzy typo correction、structured metadata retrieval 等全部参数
 - 每个常量带 ADR 编号和决策 rationale
-- 散落在 `confidence.py`、`title_promotion.py`、`l3_content.py`、`keyword_pipeline.py` 中的 14 个裸字面量已于 Round 17 Phase 1-A 迁移完毕
+- 散落在 `confidence.py`、`title_promotion.py`、`l3_content.py`、`keyword_pipeline.py` 中的裸字面量已集中迁移至 `search_constants.py`
 
-### 5.10 Phase 1-D 搜索增强（Round 19 Phase 1-D）
+### 5.10 搜索增强
 
-Round 19 Phase 1-D 在搜索子系统中新增以下能力：
+搜索子系统包含以下确定性增强能力：
 
 - **Eval Anchor 确定性注入**（F1）：显式时间锚使 operator eval 在任意日期产出可复现测量，解决相对时间漂移；私有 baseline 路径与 corpus facts 不进入公开权威。
 - **Fuzzy Typo Correction**（C1-a）：`FUZZY_TYPO_*` 常量组在 `query_preprocessor.py` 中做确定性 Levenshtein 模糊匹配；公开契约不引用私有 query ID 或语料样本。
@@ -1571,33 +1555,14 @@ additive 一个可恢复照片审阅队列。其权威架构有三条不变量�
 
 **编码**: UTF-8
 
-**JSON 输出格式**:
-```json
-{
-  "success": true,
-  "data": { ... },
-  "error": "错误信息（如有）"
-}
-```
+**JSON 输出格式**: 以 [`docs/API.md`](./API.md) 的「通用规范」为唯一权威——成功响应直接平铺领域字段，无统一 `data` wrapper；失败返回结构化 `error` 对象与 `recovery_strategy`。
 
 ### 6.2 模块结构
 
-```
-tools/                         # Public CLI package; exact Core/non-Core classification is above
-├── write_journal/
-├── search_journals/
-├── edit_journal/
-├── entity/                    # 实体图谱 + 质量审计 + review hub + merge/delete
-├── generate_abstract/
-├── build_index/
-├── query_weather/             # Legacy External Adapter (#166)
-├── backup/
-├── migrate/                   # Schema 链式迁移
-├── dev/                       # 开发/验收辅助工具
-├── smart_search/              # 确定性智能检索 scaffold；宿主 agent 负责合成
-├── eval/                      # 搜索质量评估
-└── lib/                       # 共享库（SSOT）
-```
+`tools/` 的精确 public route 分类（Core / Non-Core / Legacy External Adapter）由 §0 的
+`PLATFORM-SSOT:PUBLIC-COMMAND-CLASSIFICATION` 命名块独占拥有。包结构以
+`tools/__main__.py`（CLI 组合根）与 [`tools/lib/AGENTS.md`](../tools/lib/AGENTS.md)
+（共享基础设施导航）为准，本文档不复制目录树。
 
 ### 6.3 日志文件格式
 
@@ -1633,7 +1598,7 @@ abstract: "100字内摘要"
 
 #### Topic 分类（必填）
 
-> **SSOT**：`tools/lib/topics.py` `VALID_TOPICS`。共 7 个有效值：`work`, `learn`, `health`, `relation`, `think`, `create`, `life`。此处不重复枚举，以代码为准。
+> **SSOT**：`tools/lib/topics.py` `VALID_TOPICS`。此处不重复枚举，以代码为准。
 
 ### 6.4 静态模块边界不变量（static module boundary invariants）
 
@@ -1660,6 +1625,4 @@ Import 按文件在 `tools/` 下的位置静态解析（绝对与相对导入统
 
 ---
 
-> **校对日期**: 2026-07-11
-> **校对人**: Life Index Developer
-> **对应状态**: 闭合 Core 准入域为 `CHARTER.md §1.10` 活跃权威；本文件拥有 route classification SSOT。搜索架构保持 keyword + Entity Graph；`--semantic*` 为兼容 no-op；official eval gate 保持 keyword/default，search_constants.py **50** 常量。
+> **权威指针**: 闭合 Core 准入域以 `CHARTER.md §1.10` 为活跃权威；本文件拥有 public route classification SSOT（`PLATFORM-SSOT:PUBLIC-COMMAND-CLASSIFICATION` 命名块）。搜索架构保持 keyword + Entity Graph；`--semantic*` 为兼容 no-op；official eval gate 保持 keyword/default。
