@@ -1312,6 +1312,9 @@ def test_ci_hard_check_inventory_cannot_call_all_skipped_private_assertions_gree
 
 
 GUARDED_PUBLIC_DOC_EXCLUSIONS = frozenset({"CHANGELOG.md"})
+# Historical, non-authoritative subdirectories under docs/: any active
+# docs/ subdirectory stays guarded, these never do.
+GUARDED_PUBLIC_DOC_DIR_EXCLUSIONS = ("docs/archive/", "docs/superpowers/")
 RESTATED_PUBLIC_FACT_PATTERNS = (
     # Route-count restatements; the count is owned by the mapping table itself.
     re.compile(r"\b\d+[- ]route\b"),
@@ -1328,13 +1331,14 @@ def _public_doc_guard_paths() -> list[Path]:
         REPO_ROOT / "AGENTS.md",
         REPO_ROOT / "AGENT_ONBOARDING.md",
         *REPO_ROOT.glob("README*.md"),
-        *(REPO_ROOT / "docs").glob("*.md"),
+        *(REPO_ROOT / "docs").rglob("*.md"),
         *(REPO_ROOT / "references").rglob("*.md"),
     ]
     guarded = {
         path
         for path in candidates
         if path.is_file()
+        and not path.relative_to(REPO_ROOT).as_posix().startswith(GUARDED_PUBLIC_DOC_DIR_EXCLUSIONS)
         and path.relative_to(REPO_ROOT).as_posix() not in GUARDED_PUBLIC_DOC_EXCLUSIONS
     }
     return sorted(guarded)

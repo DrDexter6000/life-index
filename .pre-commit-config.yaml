@@ -36,9 +36,7 @@ repos:
           - "--statistics"
         exclude: |
           (?x)^(
-            docs/archive/.*\.py
-            | references/.*
-            | tools/lib/vector_index_simple\.py
+            references/.*
           )$
 
   # ── Mypy: type checker ─────────────────────────────────────────
@@ -58,11 +56,9 @@ repos:
           - types-PyYAML
         exclude: |
           (?x)^(
-            docs/archive/.*
-            | references/.*
+            references/.*
             | tests/.*
             | scripts/.*
-            | tools/lib/vector_index_simple\.py
           )$
 
 # ── Global exclude ────────────────────────────────────────────────
@@ -78,12 +74,13 @@ exclude: |
     | node_modules/.*
   )$
 
-# ── Exclude rationale (quantified) ────────────────────────────────
-# As of 2026-04-21:
-#   - docs/archive/ — historical dev docs, read-only reference (~15 files)
-#   - references/   — external reference material, not project code (~5 files)
-#   - tools/lib/vector_index_simple.py — optional module, excluded from coverage
-#   - tests/sanity/_trap_* — trap files for pre-commit validation only
+# ── Exclude rationale ─────────────────────────────────────────────
+# As of 2026-12-13:
+#   - references/ (flake8, mypy) — external reference material, not
+#     project code
+#   - tests/, scripts/ (mypy only) — see the mypy hook comment above;
+#     test type coverage is enforced by CI's separate mypy pass
+#   - The global exclude covers build/virtualenv artifacts only.
 #
-# All new code MUST pass all three hooks. Excludes are for legacy/optional only.
-# History lint debt cleanup is tracked as Round 17 work.
+# All new project code MUST pass black, flake8, and mypy. Excludes are
+# for non-project material only.
