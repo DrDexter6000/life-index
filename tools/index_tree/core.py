@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 import re
 from typing import Any, Callable
 
-from tools.generate_index.builder import NAVIGABLE_SIGNALS, build_index_tree_model
+from .builder import NAVIGABLE_SIGNALS, build_index_tree_model
 from tools.entity.neighbors import MAX_HOPS_LIMIT, build_entity_neighbors_payload
 from tools.lib.entity_graph import load_entity_graph
 from tools.lib.entity_schema import EntityGraphValidationError

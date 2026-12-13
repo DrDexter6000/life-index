@@ -16,7 +16,7 @@ from tools.lib.fragment_notes import original_and_note_texts
 from tools.lib.frontmatter import parse_frontmatter
 from tools.lib.legacy_time import legacy_time_string
 from tools.lib.paths import get_journals_dir, get_user_data_dir
-from tools.generate_index.navigation import (
+from tools.index_tree.navigation import (
     index_node_refs_for_range as _nav_index_node_refs_for_range,
     resolve_month_dir_from_ref as _nav_resolve_month_dir_from_ref,
 )

@@ -6,7 +6,7 @@ No LLM, no filesystem writes, no search calls.
 
 from typing import Any, Dict, List, Optional
 
-from ..generate_index.navigation import (
+from ..index_tree.navigation import (
     index_node_ref_for_date as _nav_index_node_ref_for_date,
     index_node_refs_for_range as _nav_index_node_refs_for_range,
 )

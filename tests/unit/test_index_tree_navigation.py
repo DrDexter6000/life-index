@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for tools.generate_index.navigation - Index Tree enumeration prototype."""
+"""Unit tests for tools.index_tree.navigation - Index Tree enumeration."""
 
 import os
 import time
@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from tools.generate_index.navigation import (
+from tools.index_tree.navigation import (
     IndexNode,
     build_month_node_ref,
     check_index_tree_freshness,
@@ -41,7 +41,7 @@ def _write_index(path: Path, frontmatter_lines: list[str]) -> None:
 
 
 def _patch_nav_roots(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    import tools.generate_index.navigation as nav_mod
+    import tools.index_tree.navigation as nav_mod
 
     monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(tmp_path))
     monkeypatch.setattr(

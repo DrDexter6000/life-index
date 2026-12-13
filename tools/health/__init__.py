@@ -516,7 +516,7 @@ def _check_index_tree() -> Dict[str, Any]:
     }
 
     try:
-        from tools.generate_index.navigation import check_index_tree_freshness
+        from tools.index_tree.navigation import check_index_tree_freshness
 
         result = check_index_tree_freshness(level="month")
         check["freshness_status"] = result.get("status")

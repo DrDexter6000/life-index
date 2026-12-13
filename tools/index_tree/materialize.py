@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-from tools.generate_index.builder import safe_relative_path
+from .builder import safe_relative_path
 from tools.lib.facet_canonicalization import FacetCanonicalizer, load_facet_canonicalizer
 from tools.lib.fragment_notes import split_fragment_notes
 from tools.lib.frontmatter import (
