@@ -405,8 +405,10 @@ class TestExtractTopicHints:
         assert hints == []
 
     def test_learning(self):
+        # "最近学习了什么新技能？" contains the learn-topic keywords
+        # "学习" and "技能", and no keyword of any other topic.
         hints = extract_topic_hints("最近学习了什么新技能？")
-        assert "learn" in hints or "health" in hints or len(hints) >= 0
+        assert hints == ["learn"]
 
 
 # ── classify_query_mode ───────────────────────────────────────────────
@@ -854,3 +856,51 @@ class TestChineseTemporalPatterns:
         assert dr is not None
         assert dr.since == "2026-12-21"
         assert dr.until == "2026-12-31"
+
+
+# ── Round 12 search precision: unique assertions migrated from the ─────
+# ── retired tests/contract/test_r12_search_precision.py ────────────────
+
+
+class TestR12SearchPrecisionMigrations:
+    """Unique query-preprocessor assertions from PRD §5.2 acceptance criteria.
+
+    The remaining R12 search-precision coverage (no_confident_match, topic
+    boost in ranking, L0 date filtering) already lives in
+    ``tests/unit/test_confidence.py``, ``tests/unit/test_search_topic_boost.py``,
+    and ``tests/unit/test_search_date_range_filter.py``.
+    """
+
+    REF_DATE = date(2026, 4, 18)
+
+    def test_nl01_date_range_within_window(self):
+        """NL01: '过去60天晚于10点睡觉' should parse an exact 60-day window."""
+        plan = build_search_plan("过去60天晚于10点睡觉", reference_date=self.REF_DATE)
+        assert plan.date_range is not None
+        assert plan.date_range.since is not None
+        assert plan.date_range.until is not None
+
+        since_date = date.fromisoformat(plan.date_range.since)
+        until_date = date.fromisoformat(plan.date_range.until)
+        delta = (until_date - since_date).days
+        assert delta == 60  # exactly 60 days
+
+    def test_nl03_health_topic_hints(self):
+        """NL03: '健康' should extract health topic hint."""
+        plan = build_search_plan("健康")
+        assert "health" in plan.topic_hints
+
+    def test_nl05_missing_my_daughter_no_my(self):
+        """NL05: 'missing my daughter' should not contain 'my' in keywords."""
+        plan = build_search_plan("missing my daughter")
+        lower_kw = [k.lower() for k in plan.keywords]
+        assert "my" not in lower_kw
+        # Should keep the meaningful words
+        assert "missing" in lower_kw or "daughter" in lower_kw
+
+    def test_combined_date_range_and_topic(self):
+        """Query with both time expression and topic keywords."""
+        plan = build_search_plan("过去30天健康记录", reference_date=self.REF_DATE)
+        assert plan.date_range is not None
+        assert plan.date_range.since is not None
+        assert "health" in plan.topic_hints

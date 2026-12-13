@@ -18,7 +18,6 @@ BLOCKER_CONTRACT_FILES = frozenset(
         "contract/test_r12_crash_recovery.py",
         "contract/test_r12_index_reliability.py",
         "contract/test_r12_pending_lifecycle.py",
-        "contract/test_r12_search_precision.py",
         "contract/test_workflow_signals.py",
     }
 )
