@@ -212,8 +212,7 @@ Direct CLI/Core is the canonical public route. An optional, lazily loaded
 generic MCP projection exposes exactly `health`, `journal.get`, and `search`;
 it is generated from the closed registry, remains removable and
 non-authoritative, and never replaces the direct CLI/Core route. The current
-bridge is non-Core and GUI-owned, and the historical design memo is not an
-authority or SSOT.
+bridge is non-Core and GUI-owned.
 
 The active closed Core admission domains live in `CHARTER.md §1.10`; Host
 Agent + Skill own provider selection and intelligence. Release and maturity
@@ -790,7 +789,6 @@ def test_authority_surfaces_distinguish_current_behavior_from_ratified_target() 
     assert "remains removable and non-authoritative" in current_target_flat
     assert "never replaces the direct CLI/Core route" in current_target_flat
     assert "bridge is non-Core and GUI-owned" in current_target_flat
-    assert "not an authority or SSOT" in current_target_flat
     assert "`CHARTER.md §1.10`" in current_target_flat
     assert "Host Agent + Skill own provider selection and intelligence" in current_target_flat
     assert "[`docs/VERSIONING.md`](./VERSIONING.md)" in current_target_flat
@@ -1267,13 +1265,19 @@ def test_deprecation_text_names_owner_issue_and_runtime_state() -> None:
         )
 
 
+def _extract_markdown_section(text: str, start_heading: str, end_heading: str) -> str:
+    start = text.index(start_heading)
+    end = text.index(end_heading, start)
+    return text[start:end]
+
+
 def test_deduplicated_facts_have_single_owner_without_progress_prose() -> None:
     """Deduplicated blocks point at their single owner and carry no stale prose.
 
     `docs/API.md` solely owns the `--synthesize` and `eval --judge llm`
-    transition contracts, so `docs/ARCHITECTURE.md` must not restate the
-    verbatim deprecation warning, and neither authority surface may re-import
-    the retired project-progress prose or internal engineering jargon.
+    transition contracts as well as JSON response shapes, so
+    `docs/ARCHITECTURE.md` must point to those owners rather than duplicating
+    contracts, directory trees, topic lists, or retired progress prose.
     """
     architecture = AUTHORITY_PATHS["architecture"].read_text(encoding="utf-8")
     skill = AUTHORITY_PATHS["skill"].read_text(encoding="utf-8")
@@ -1282,12 +1286,54 @@ def test_deduplicated_facts_have_single_owner_without_progress_prose() -> None:
     assert duplicated_warning not in architecture
     assert duplicated_warning not in skill
 
-    for stale_prose in ("D6-A", "A5 candidate", "#163", "D1-A", "A3/A4"):
+    for stale_prose in (
+        "D6-A",
+        "A5 candidate",
+        "#163",
+        "D1-A",
+        "A3/A4",
+        "historical design memo",
+    ):
         assert stale_prose not in architecture, f"stale progress prose: {stale_prose}"
         assert stale_prose not in skill, f"stale progress prose: {stale_prose}"
 
     # Installed host agents read SKILL.md standalone: no internal jargon there.
     assert "SmartSearchOrchestrator" not in skill
+
+    # `docs/API.md` solely owns the `eval --judge llm` non-success payload.
+    for eval_contract_detail in (
+        "EVAL_LLM_JUDGE_HOST_AGENT_REQUIRED",
+        "fails before evaluation",
+        "no fallback to keyword",
+    ):
+        assert eval_contract_detail not in architecture, (
+            f"docs/ARCHITECTURE.md must point to docs/API.md instead of restating: "
+            f"{eval_contract_detail}"
+        )
+
+    # §6.1 points to docs/API.md without inventing a universal wrapper or flat shape.
+    sec_6_1 = _extract_markdown_section(architecture, "### 6.1 代码风格指南", "### 6.2 模块结构")
+    assert "[`docs/API.md`](./API.md)" in sec_6_1
+    for forbidden in ('"data":', "平铺领域字段", "无统一 `data` wrapper"):
+        assert forbidden not in sec_6_1, f"§6.1 regressed response-shape text: {forbidden}"
+
+    # §6.2 points to live SSOT surfaces without duplicating a stale tools/ tree.
+    sec_6_2 = _extract_markdown_section(architecture, "### 6.2 模块结构", "### 6.3 日志文件格式")
+    assert "PLATFORM-SSOT:PUBLIC-COMMAND-CLASSIFICATION" in sec_6_2
+    assert "tools/__main__.py" in sec_6_2
+    assert "tools/lib/AGENTS.md" in sec_6_2
+    assert "├── " not in sec_6_2 and "└── " not in sec_6_2
+
+    # §6.3 Topic subsection points to tools/lib/topics.py instead of hardcoding topics.
+    sec_6_3_topic = _extract_markdown_section(
+        architecture, "#### Topic 分类", "### 6.4 静态模块边界不变量"
+    )
+    assert "tools/lib/topics.py" in sec_6_3_topic
+    assert "VALID_TOPICS" in sec_6_3_topic
+    for hardcoded_topic in ("| `work`", "- `work`", "`think`"):
+        assert (
+            hardcoded_topic not in sec_6_3_topic
+        ), f"§6.3 regressed hardcoded topic enum: {hardcoded_topic}"
 
 
 def test_api_performance_rows_match_current_deterministic_cli_truth() -> None:

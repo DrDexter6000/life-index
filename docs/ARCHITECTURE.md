@@ -34,8 +34,7 @@ Direct CLI/Core is the canonical public route. An optional, lazily loaded
 generic MCP projection exposes exactly `health`, `journal.get`, and `search`;
 it is generated from the closed registry, remains removable and
 non-authoritative, and never replaces the direct CLI/Core route. The current
-bridge is non-Core and GUI-owned, and the historical design memo is not an
-authority or SSOT.
+bridge is non-Core and GUI-owned.
 
 The active closed Core admission domains live in `CHARTER.md §1.10`; Host
 Agent + Skill own provider selection and intelligence. Release and maturity
@@ -1555,7 +1554,7 @@ additive 一个可恢复照片审阅队列。其权威架构有三条不变量�
 
 **编码**: UTF-8
 
-**JSON 输出格式**: 以 [`docs/API.md`](./API.md) 的「通用规范」为唯一权威——成功响应直接平铺领域字段，无统一 `data` wrapper；失败返回结构化 `error` 对象与 `recovery_strategy`。
+**JSON 输出格式**: 响应形状、通用返回约定及命令级例外（如 `entity` 的 envelope 变体与特定错误形状）均以 [`docs/API.md`](./API.md) 为唯一权威，本文档不重复定义或概括响应结构。
 
 ### 6.2 模块结构
 
