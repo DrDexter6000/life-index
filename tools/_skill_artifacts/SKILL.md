@@ -38,7 +38,7 @@ triggers:
 
 | 意图 | 触发词 | 工具 |
 |:---:|:---|:---|
-| **每次会话开头** | 无需触发词：本次会话第一次回复之前 | `steward show`——读用户的常设文档 `alfred.md`，把里面的吩咐与未完事项当作已知；文件不存在也正常（[Steward playbook](references/STEWARD_PLAYBOOK.md)） |
+| **每次会话开头** | 无需触发词：本次会话第一次回复之前 | `steward show`——读用户的常设文档 `alfred.md`，把里面的吩咐与未完事项当作已知；若文件不存在（首次见面）或换新宿主尚未约定每日回顾节奏，按 [Steward playbook](references/STEWARD_PLAYBOOK.md) 的 Onboarding 与定时前提检查引导 |
 | **记录（默认）**：用户想留下任何东西 | "记一下"、"记录一下"、"记日志"、"记下来"、"把这句话记下来"、"存下这条消息"、"log this"、"record this"、"save this"、"fragment"，或用户在记录语境下直接说、口述一段话 | `fragment add`——原话一字不改、无标题、无摘要、无确认（工作流1；边界与细节见 [Fragment playbook](references/FRAGMENT_PLAYBOOK.md)） |
 | 要一直记住的事 | 长期吩咐（"以后…都…"、"记住…"）、先挂着的事（"先挂着"、"回头要办"）、挂着的事办完了、"我还有什么事挂着？" | 先 `fragment add` 存下原话，再读 [Steward playbook](references/STEWARD_PLAYBOOK.md) 用 `steward write` 更新 `alfred.md`（吩咐进 `rules`，未完的事进 `open`，办完的从 `open` 撤下）；被问到未完事项时读 `steward show`，再搜一遍碎片，不要只因文档为空就答"没有" |
 | 写标题日志（仅显式要求） | "写一篇日志"、"写日记"、"write journal"、"write a journal entry"、"titled journal entry" | `write`（标题、摘要、topic/mood/tags 加地点/天气确认，见工作流1B） |

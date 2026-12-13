@@ -656,3 +656,39 @@ def test_api_marks_retired_entity_primitives_as_removed_with_replacements() -> N
     assert "`entity --review --action preview`" in api
     assert "`--delete`" in api
     assert "`entity maintain --delete --id ENTITY_ID --preview --json`" in api
+
+
+def test_steward_playbook_covers_first_time_onboarding_schedule_and_entity_split() -> None:
+    """Regression: Steward playbook guides first-time onboarding, new-host schedule
+    readiness, and the soft-profile vs Entity Graph collaboration split without
+    hardcoding host-specific schedulers.
+    """
+    skill = _read("SKILL.md")
+    playbook = _read("references/STEWARD_PLAYBOOK.md")
+
+    assert len(skill.splitlines()) <= 290
+    assert "Onboarding 与定时前提检查" in skill
+
+    for token in (
+        "## 首次见面与新宿主检查（Onboarding & Schedule Readiness）",
+        "exists: false",
+        "场景 A",
+        "场景 B",
+        "先 100% 认真办完当次请求",
+        "day_boundary",
+        "life-index digest pending",
+        "life-index health --json",
+        "life-index entity --set-self",
+        "life-index entity profile",
+        "Entities/<entity_id>.md",
+        "entity_graph.yaml",
+        "ENTITY_MAINTENANCE_PLAYBOOK.md",
+    ):
+        assert token in playbook, f"STEWARD_PLAYBOOK.md missing onboarding token: {token}"
+
+    # Runtime portability (CHARTER §1.12): never hardcode host-specific scheduler commands.
+    lowered = playbook.lower()
+    for host_specific in ("agentapi", "sidecars", "crontab", "hermes", "openclaw"):
+        assert (
+            host_specific not in lowered
+        ), f"STEWARD_PLAYBOOK.md must stay runtime-neutral (found {host_specific!r})"
