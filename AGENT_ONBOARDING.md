@@ -130,7 +130,7 @@ Read the JSON in this order:
 skills, modify `.venv`, or touch user journal content. Those actions happen
 only if their exact commands appear in `safe_next_steps`.
 
-Retrieval is keyword (FTS5) + Entity Graph — there is no semantic/vector indexing to wait for, so keyword readiness is all onboarding needs. The `--semantic*` flags are accepted as deprecated no-ops for backward compatibility (see WP-CLI-SEM-RM).
+Retrieval is keyword (FTS5) + Entity Graph — there is no semantic/vector indexing to wait for, so keyword readiness is all onboarding needs. The `--semantic*` flags are accepted as deprecated no-ops for backward compatibility.
 
 ## 5. Completion Report
 
