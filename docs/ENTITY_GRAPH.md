@@ -36,6 +36,26 @@ Entity Graph 是 Life Index 的**轻量级实体网络**，用于别名解析、
 - Attribute 描述的是"这个实体具有什么特征"
 - Relationship 描述的是"这个实体与那个实体有什么关系"
 
+### 2.1 顶层实体类型与迁移规则
+
+schema 的 `type` 取值由 `ENTITY_TYPES` 固定（见 §5.2 准入约束）；开放语义写在
+`attributes`（如 `attributes.kind`），关系走显式 `relationships` 边：
+
+| 顶层 `type` | 用途 | 典型 `attributes.kind` |
+|-------------|------|------------------------|
+| `actor` | 可行动或与行动相关的主体 | `human`, `organization`, `software_agent` |
+| `place` | 物理或逻辑地点 | `city`, `country`, `home`, `venue` |
+| `project` | 有生命周期与工作上下文的持续事务 | `personal`, `work`, `product`, `research` |
+| `event` | 有时间边界的事件 | `trip`, `meeting`, `birthday`, `milestone` |
+| `artifact` | 创建或使用的对象与媒介 | `ai_model`, `app`, `book`, `document`, `device` |
+| `concept` | 抽象想法、主题与分类 | `topic`, `value`, `method`, `theme` |
+
+- 旧 `type: person` 图谱在普通 loader 中 fail-closed（错误码 `ENTITY_SCHEMA_LEGACY`，
+  并指向 normalize，见 §8.1）；只有 normalize 专用 loader 容忍旧图并生成迁移计划，
+  必须经 `entity maintain --normalize` 完成迁移。
+- 迁移把含义移入 `type` + `attributes.kind`，**保留不透明实体 ID**；ID 不改名、
+  前缀无语义，不得从 ID 前缀推断实体类型（见 §8.1）。
+
 ---
 
 ## 3. Alias 准入规则
@@ -269,6 +289,46 @@ pair 的“不是同一人/物”判决，写入 `source=user` 与 `created_at`�
 删除标记后，下次
 audit 会重新报告仍符合规则的 `possible_duplicate`。
 
+### 6.5 三大主工作流与已移除顶层原语
+
+宿主 agent 与用户的心智模型收敛为三个稳定工作流；底层只读原语与高级操作仍可用。
+完整 CLI flags、payload 字段与 JSON envelope 以 [`docs/API.md`](./API.md) §entity
+为准，本文档不重复参数表。
+
+| 工作流 | 职责 | 当前入口 |
+|--------|------|----------|
+| `build` | 创建或扩展图谱：日志冷启动候选计划、用户确认的批量结构 | `entity build --from-journals --preview --json`（只读零写入）；`entity build --from-batch FILE --preview/--apply --json` |
+| `audit` | 回答图谱是否健康、哪些需要人裁决、下一步跑哪个工作流 | `entity audit --json`（聚合 `--check`/`--audit`/`--stats` 与红/黄/绿信号，`next_step` 指向 review/maintain） |
+| `maintain` | 处理 review 项、normalize 迁移、安全删除与修复图状态 | `entity maintain --normalize/--delete/--add-relationship`（§6.6、§10.1）；review 队列走 `entity --review` |
+
+`build` 永不把宿主 agent 的推断静默写成 confirmed 状态：用户提供的表格、段落或
+图片派生结构由宿主 agent 解析、复述并取得授权后，才调用确定性写入原语（§5.3、§6.1）。
+
+**已移除的顶层原语**：调用返回结构化 `ENTITY_PRIMITIVE_REMOVED` JSON（含替代命令），
+是显式契约断点，不是 argparse 隐藏失败：
+
+| 已移除原语 | 替代命令 |
+|-----------|----------|
+| `--seed` | `entity build --from-journals --preview --json`，确认后经 batch/review 授权落盘 |
+| `--update` | `entity --add-alias ALIAS --id ENTITY_ID` |
+| `--merge` | `entity --review --action preview`，确认后 `entity --review --action merge_as_alias` |
+| `--delete` | `entity maintain --delete --id ENTITY_ID --preview --json`，确认后 `--apply --backup` |
+
+### 6.6 Normalize 与受控重建的安全不变量
+
+- `entity maintain --normalize` **preview-first**：preview 输出完整迁移计划且零写入。
+- apply 原子写盘且**必须带 `--backup`**（缺失时返回 `ENTITY_NORMALIZE_BACKUP_REQUIRED`，
+  不写盘、不留备份）；写入前校验整个图谱，计划非法时返回 `ENTITY_NORMALIZE_PLAN_INVALID`。
+- 无歧义映射自动应用（如人类信号 → `actor` + `attributes.kind=human`，AI 助手信号 →
+  `actor` + `attributes.kind=software_agent`）；歧义映射不静默改写，转为 review question。
+- 迁移**保留实体 ID**，以及 relationships、aliases、evidence 与 source/status/created_at
+  等 provenance、`merged_entities` 墓碑和 `not_duplicate_of` 判决；candidate 实体与
+  candidate 边迁移后仍为 candidate，不进入 confirmed 检索语义。
+- 全图 `--rebuild` 受控重建**尚未实现，是延期的 last-resort 工作流**，不是日常维护路径。
+  实现时默认必须保留 `source=user,status=confirmed` 断言（即使 evidence 为空）以及
+  `not_duplicate_of`、`merged_entities`、aliases 与 provenance；无法保留的用户断言必须
+  逐一报告，并在用户显式授权损失前拒绝 apply。
+
 ## 7. 变更后验证清单
 
 每次对 `entity_graph.yaml` 做任何修改后，必须执行：
@@ -408,7 +468,6 @@ life-index entity maintain --delete --id ENTITY_ID --apply --backup --json
 |------|------|-------------|
 | [`docs/API.md`](./API.md) §entity | CLI 参数、返回值、错误码 | 本文档聚焦**何时调用、调用前检查什么、生产约束** |
 | [`docs/ARCHITECTURE.md`](./ARCHITECTURE.md) | 技术实现 SSOT（架构、模块结构） | 本文档是 Entity Graph 的操作规范，被 ARCHITECTURE 引用 |
-| [`docs/ENTITY_GRAPH_UX_SURFACE_SPEC.md`](./ENTITY_GRAPH_UX_SURFACE_SPEC.md) | 用户心智入口与未来收敛计划 | 本文档定义当前生产规则；UX spec 仅定义未来 build/audit/maintain 收敛方向 |
 | [`CHARTER.md`](../CHARTER.md) | 最高治理文件 | 本文档从属于宪章；数据主权、纯文本永久、CLI SSOT 等不变量由宪章保证 |
 
 ---
