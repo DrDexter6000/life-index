@@ -8,6 +8,13 @@ Versioning follows [`docs/VERSIONING.md`](docs/VERSIONING.md). Earlier explorato
 
 ### What users get
 
+- **Local gate reports no longer grow without bound.** Every gate run now
+  automatically prunes its older report artifacts under the git-ignored
+  gate report directory to a bounded retention (the newest 20 run
+  evidence directories, the newest 20 failed run directories, and bounded
+  per-SHA latest verdict JSONs), always preserving the current run and never
+  touching anything else in that directory, so a long-lived clone's report
+  directory stays small without any manual cleanup.
 - **Pushes get the same guarantees faster: the slow benchmark suite no longer
   runs in the push gate or the online backstop.** Both now run the test suite
   with `--ignore=tests/benchmark`; the performance baselines stay runnable on

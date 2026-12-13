@@ -94,7 +94,17 @@ The verdict prints per-stage results and durations, per-leg interpreter
 versions, counts read from junit XML and tripwire results, and is written
 as JSON per run (one evidence directory per run) with the latest verdict
 for a SHA kept at the git-ignored gate report path. A run is
-`"complete": true` only when every expected leg ran and passed.
+`"complete": true` only when every expected leg ran and passed. The gate
+prunes its older report artifacts under the gate report path automatically
+at the end of every verdict write: it keeps the newest 20 run evidence
+directories, keeps the newest 20 failed run directories (a run without a
+`"outcome": "pass"` verdict counts as failed) even when newer passing runs
+push them out of the newest-20 window, and bounds the per-SHA latest
+verdict JSONs. The current run's evidence directory and latest verdict are
+always preserved, anything under the report path whose name is not a
+gate-owned artifact name (a run evidence directory or a `<sha>.json`
+latest verdict) is never touched, and a pruning error never changes the
+verdict.
 
 The Linux leg needs a one-time WSL environment (Python 3.11 under
 `~/.cache/life-index-gate/venv-py311`, dependencies only — the project

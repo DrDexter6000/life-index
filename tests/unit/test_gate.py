@@ -1310,3 +1310,171 @@ def test_taskkill_is_used_on_windows_timeouts(gate, monkeypatch):
         proc.kill()
         proc.communicate(timeout=30)
     assert seen and "/PID" in seen[0] and "/T" in seen[0] and "/F" in seen[0]
+
+
+# ── Report retention: bounded gate report artifacts ─────────────────────────
+
+
+def sha_hex(n):
+    """A deterministic 40-hex sha for retention fixtures."""
+    return f"{n:040x}"
+
+
+def retention_stamp(index):
+    """A deterministic run stamp; a larger index sorts newer by name."""
+    return f"20260101T0000{index:03d}Z"
+
+
+def make_run_dir(report, index, *, sha=None, outcome="pass", verdict="ok"):
+    """A gate-owned run evidence directory.
+
+    ``verdict="ok"`` writes ``{"outcome": outcome}``; ``"corrupt"`` writes
+    invalid JSON; ``"missing"`` writes no verdict at all.
+    """
+    run_dir = report / f"{sha or sha_hex(index)}-{retention_stamp(index)}-1"
+    run_dir.mkdir(parents=True)
+    if verdict == "ok":
+        (run_dir / "verdict.json").write_text(json.dumps({"outcome": outcome}), encoding="utf-8")
+    elif verdict == "corrupt":
+        (run_dir / "verdict.json").write_text("{not json", encoding="utf-8")
+    return run_dir
+
+
+def make_latest_verdict(report, sha, *, mtime_index=0):
+    """A gate-owned per-SHA latest verdict JSON with a deterministic mtime."""
+    path = report / f"{sha}.json"
+    path.write_text(json.dumps({"outcome": "pass"}), encoding="utf-8")
+    stamp_ns = (1_700_000_000 + mtime_index) * 1_000_000_000
+    os.utime(path, ns=(stamp_ns, stamp_ns))
+    return path
+
+
+def test_prune_retention_keeps_the_newest_run_dirs_and_removes_older_ones(gate, tmp_path):
+    report = tmp_path / "reports"
+    report.mkdir()
+    for index in range(5):
+        make_run_dir(report, index)
+
+    removed = gate.module.prune_gate_reports(report, max_run_dirs=2)
+
+    assert removed == 3
+    assert sorted(p.name for p in report.iterdir()) == [
+        f"{sha_hex(3)}-{retention_stamp(3)}-1",
+        f"{sha_hex(4)}-{retention_stamp(4)}-1",
+    ]
+
+
+def test_prune_retention_keeps_failed_run_dirs_beyond_the_newest_window(gate, tmp_path):
+    """Failed runs earn extra retention even when newer passing runs crowd them out."""
+    report = tmp_path / "reports"
+    report.mkdir()
+    make_run_dir(report, 0, outcome="fail")
+    make_run_dir(report, 1, verdict="missing")
+    make_run_dir(report, 2, verdict="corrupt")
+    make_run_dir(report, 3)  # the newest run passes
+
+    removed = gate.module.prune_gate_reports(report, max_run_dirs=1, max_failed_run_dirs=1)
+
+    # Newest-first: the passing run is kept by rank, the corrupt-verdict run is
+    # the newest failed run and is kept by the failed budget; the missing- and
+    # fail-verdict runs are older failed runs beyond that budget.
+    assert removed == 2
+    assert not (report / f"{sha_hex(0)}-{retention_stamp(0)}-1").exists()
+    assert not (report / f"{sha_hex(1)}-{retention_stamp(1)}-1").exists()
+    assert (report / f"{sha_hex(2)}-{retention_stamp(2)}-1").is_dir()
+    assert (report / f"{sha_hex(3)}-{retention_stamp(3)}-1").is_dir()
+
+
+def test_prune_protects_the_current_run_dir_and_latest_verdict_at_zero_limits(gate, tmp_path):
+    report = tmp_path / "reports"
+    report.mkdir()
+    keep_dir = make_run_dir(report, 1)
+    keep_file = make_latest_verdict(report, sha_hex(1))
+    drop_dir = make_run_dir(report, 2)
+    drop_file = make_latest_verdict(report, sha_hex(2))
+
+    removed = gate.module.prune_gate_reports(
+        report,
+        protect={keep_dir, keep_file},
+        max_run_dirs=0,
+        max_failed_run_dirs=0,
+        max_latest_verdicts=0,
+    )
+
+    assert removed == 2
+    assert keep_dir.is_dir()
+    assert keep_file.is_file()
+    assert not drop_dir.exists()
+    assert not drop_file.exists()
+
+
+def test_prune_never_touches_unrelated_entries_in_the_report_dir(gate, tmp_path):
+    report = tmp_path / "reports"
+    report.mkdir()
+    unrelated_dir = report / "scratch-space"
+    unrelated_dir.mkdir()
+    unrelated_file = report / "operator-notes.txt"
+    unrelated_file.write_text("keep me", encoding="utf-8")
+    verdict_shaped_dir = report / f"{sha_hex(9)}.json"  # a directory, not a verdict file
+    verdict_shaped_dir.mkdir()
+    run_dir = make_run_dir(report, 0)
+    nested = run_dir / "native.log"
+    nested.write_text("evidence", encoding="utf-8")
+
+    removed = gate.module.prune_gate_reports(report, max_run_dirs=5, max_latest_verdicts=5)
+
+    assert removed == 0
+    assert unrelated_dir.is_dir()
+    assert unrelated_file.read_text(encoding="utf-8") == "keep me"
+    assert verdict_shaped_dir.is_dir()
+    assert nested.read_text(encoding="utf-8") == "evidence"
+
+
+def test_prune_bounds_latest_verdict_files_but_keeps_retained_run_dir_shas(gate, tmp_path):
+    report = tmp_path / "reports"
+    report.mkdir()
+    retained_dir = make_run_dir(report, 0)
+    for mtime_index, sha in enumerate([sha_hex(1), sha_hex(2), sha_hex(0), sha_hex(3)]):
+        make_latest_verdict(report, sha, mtime_index=mtime_index)
+
+    removed = gate.module.prune_gate_reports(report, max_run_dirs=1, max_latest_verdicts=1)
+
+    # sha_hex(3).json is the newest and fits the bound; sha_hex(0).json is the
+    # oldest but is pinned by its retained run dir; the other two are pruned.
+    assert removed == 2
+    assert retained_dir.is_dir()
+    assert (report / f"{sha_hex(0)}.json").is_file()
+    assert (report / f"{sha_hex(3)}.json").is_file()
+    assert not (report / f"{sha_hex(1)}.json").exists()
+    assert not (report / f"{sha_hex(2)}.json").exists()
+
+
+def test_gate_run_prunes_the_report_dir_and_keeps_its_own_artifacts(gate):
+    """A real (recorded) gate run prunes REPORT_DIR and never drops its own verdict."""
+    report = gate.tmp / "reports"
+    report.mkdir()
+    for index in range(25):
+        make_run_dir(report, index)
+    for index in range(45):
+        make_latest_verdict(report, sha_hex(1000 + index), mtime_index=index)
+
+    assert _full_native_run(gate) == 0
+
+    module = gate.module
+    run_dirs = [p for p in report.iterdir() if module._RUN_DIR_RE.match(p.name)]
+    latest = [p for p in report.iterdir() if module._LATEST_VERDICT_RE.match(p.name)]
+    # The current run dir is the newest, so it is one of the 20 retained:
+    # 19 stale run dirs survive with it. The bound on the per-SHA latest
+    # JSONs likewise includes HEAD's own file: 39 stale ones survive with it.
+    assert len(run_dirs) == 20
+    assert len(latest) == 40
+    assert (report / f"{HEAD_SHA}.json").is_file()
+    current = [p for p in run_dirs if p.name.startswith(HEAD_SHA)]
+    assert len(current) == 1
+    verdict = json.loads(current[0].joinpath("verdict.json").read_text(encoding="utf-8"))
+    assert verdict["outcome"] == "pass"
+    # The oldest stale artifacts beyond the retention bounds were pruned.
+    assert not (report / f"{sha_hex(5)}-{retention_stamp(5)}-1").exists()
+    assert (report / f"{sha_hex(6)}-{retention_stamp(6)}-1").is_dir()
+    assert not (report / f"{sha_hex(1005)}.json").is_file()
+    assert (report / f"{sha_hex(1006)}.json").is_file()

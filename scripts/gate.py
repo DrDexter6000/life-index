@@ -40,6 +40,7 @@ import importlib.util
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -56,6 +57,18 @@ from typing import Callable, Sequence
 REPO_ROOT = Path(__file__).resolve().parents[1]
 # Built from parts so the literal never appears in a public added line.
 REPORT_DIR = REPO_ROOT / ("." + "agent-reports") / "gate"
+# Bounded retention for the artifacts the gate itself writes under REPORT_DIR:
+# the newest run evidence directories, the newest failed run directories, and
+# a bounded number of per-SHA latest verdict JSONs. The current run is always
+# protected by its caller.
+MAX_RETAINED_RUN_DIRS = 20
+MAX_RETAINED_FAILED_RUN_DIRS = 20
+MAX_RETAINED_LATEST_VERDICTS = 40
+# Gate-owned artifact names only: a run evidence directory is
+# ``<40-hex sha>-<stamp>-<pid>`` and a latest verdict JSON is ``<sha>.json``.
+# Nothing whose name does not match is ever touched.
+_RUN_DIR_RE = re.compile(r"^[0-9a-f]{40}-(\d{8}T\d{6}\d*Z)-\d+$")
+_LATEST_VERDICT_RE = re.compile(r"^([0-9a-f]{40})\.json$")
 
 ZERO_SHA = "0" * 40
 MAIN_BRANCH_REF = "refs/heads/main"
@@ -916,6 +929,104 @@ def latest_backstop_run() -> str:
     return f"latest backstop run on main: {conclusion} ({url})"
 
 
+def _run_dir_is_failed(entry: Path) -> bool:
+    """A run directory is a failed run unless its verdict says outcome == pass.
+
+    A missing, unreadable, or invalid verdict (or a verdict that is not a
+    JSON object) is treated as a failed run: without a pass verdict the run
+    earns the extra failed-run retention.
+    """
+    try:
+        data = json.loads((entry / "verdict.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return True
+    if not isinstance(data, dict):
+        return True
+    return data.get("outcome") != "pass"
+
+
+def prune_gate_reports(
+    report_dir: Path,
+    *,
+    protect: set[Path] | None = None,
+    max_run_dirs: int = MAX_RETAINED_RUN_DIRS,
+    max_failed_run_dirs: int = MAX_RETAINED_FAILED_RUN_DIRS,
+    max_latest_verdicts: int = MAX_RETAINED_LATEST_VERDICTS,
+) -> int:
+    """Best-effort bounded retention of the gate's report artifacts.
+
+    Only gate-owned artifact names are considered: run evidence directories
+    matching ``_RUN_DIR_RE`` and per-SHA latest verdict JSONs matching
+    ``_LATEST_VERDICT_RE``. Symlinks and anything else under ``report_dir``
+    are never touched, and deletion failures are ignored. Returns the number
+    of removed entries (directories plus files).
+    """
+    if not report_dir.is_dir():
+        return 0
+    protected = {p.resolve() for p in (protect or set())}
+    removed = 0
+
+    # Run evidence directories, newest first: the stamp inside the name is
+    # the primary key, mtime breaks ties, the name breaks remaining ties.
+    run_dirs: list[tuple[str, int, str, Path]] = []
+    for entry in report_dir.iterdir():
+        if entry.is_symlink() or not entry.is_dir():
+            continue
+        match = _RUN_DIR_RE.match(entry.name)
+        if match is None:
+            continue
+        try:
+            mtime_ns = entry.stat().st_mtime_ns
+        except OSError:
+            mtime_ns = 0
+        run_dirs.append((match.group(1), mtime_ns, entry.name, entry))
+    run_dirs.sort(reverse=True)
+
+    retained_shas: set[str] = set()
+    failed_seen = 0
+    for rank, (_stamp, _mtime_ns, name, entry) in enumerate(run_dirs):
+        is_failed = _run_dir_is_failed(entry)
+        keep = (
+            entry.resolve() in protected
+            or rank < max_run_dirs
+            or (is_failed and failed_seen < max_failed_run_dirs)
+        )
+        if is_failed:
+            failed_seen += 1
+        if keep:
+            retained_shas.add(name[:40])
+            continue
+        shutil.rmtree(entry, ignore_errors=True)
+        if not entry.exists():
+            removed += 1
+
+    # Per-SHA latest verdict JSONs, newest first by (mtime, name).
+    verdict_files: list[tuple[int, str, Path, str]] = []
+    for entry in report_dir.iterdir():
+        if entry.is_symlink() or not entry.is_file():
+            continue
+        match = _LATEST_VERDICT_RE.match(entry.name)
+        if match is None:
+            continue
+        try:
+            mtime_ns = entry.stat().st_mtime_ns
+        except OSError:
+            mtime_ns = 0
+        verdict_files.append((mtime_ns, entry.name, entry, match.group(1)))
+    verdict_files.sort(reverse=True)
+
+    for rank, (_mtime_ns, _name, entry, sha) in enumerate(verdict_files):
+        if entry.resolve() in protected or sha in retained_shas or rank < max_latest_verdicts:
+            continue
+        try:
+            entry.unlink(missing_ok=True)
+            removed += 1
+        except OSError:
+            pass
+
+    return removed
+
+
 # ── Stage bookkeeping and the run itself ─────────────────────────────────────
 
 
@@ -1298,6 +1409,13 @@ class GateRun:
             latest = REPORT_DIR / f"{self.sha}.json"
             latest.parent.mkdir(parents=True, exist_ok=True)
             latest.write_text(payload, encoding="utf-8")
+            # Retention is best-effort housekeeping: an OS error while
+            # pruning older artifacts must never break the verdict, and the
+            # current run's evidence and latest JSON are always protected.
+            try:
+                prune_gate_reports(REPORT_DIR, protect={self.run_dir, latest})
+            except OSError:
+                pass
             print(f"Verdict JSON: {latest} (run evidence: {self.run_dir})")
         print("=" * 70)
 
