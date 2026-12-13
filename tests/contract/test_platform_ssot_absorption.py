@@ -1372,7 +1372,7 @@ def test_ci_hard_check_inventory_cannot_call_all_skipped_private_assertions_gree
 GUARDED_PUBLIC_DOC_EXCLUSIONS = frozenset({"CHANGELOG.md"})
 # Historical, non-authoritative subdirectories under docs/: any active
 # docs/ subdirectory stays guarded, these never do.
-GUARDED_PUBLIC_DOC_DIR_EXCLUSIONS = ("docs/archive/", "docs/superpowers/")
+GUARDED_PUBLIC_DOC_DIR_EXCLUSIONS = ("docs/archive/",)
 RESTATED_PUBLIC_FACT_PATTERNS = (
     # Route-count restatements; the count is owned by the mapping table itself.
     re.compile(r"\b\d+[- ]route\b"),

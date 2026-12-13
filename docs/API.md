@@ -29,16 +29,13 @@ Life Index CLI 向 L3/L4 模块提供**确定性、稳定、可组合的基础�
 | 公开合成 Core recall assertion | 必须执行且通过 | 仓库内合成 fixture |
 | 本地 / 私有 eval | advisory | 仅存于公开制品之外的 operator evidence |
 
-> 公开阻断只依赖可复现的合成 Core assertion。本地 / 私有 eval 的语料事实与
-> 测量结果不进入公开权威，缺失时显式 skip，存在时也仅作为 advisory evidence。
-
 **模块消费约束**：
 - 模块应通过 CLI JSON-in/JSON-out 或 `tools.*` 公开 API 消费 L2 基元
 - 模块不得假设 CLI core 内部实现细节（如 SQLite 表结构、索引文件格式、jieba 配置）
 - 模块不得绕过 CLI 直接读写 `~/Documents/Life-Index/` 下的用户数据文件
 - 模块-local 过程状态（cursor、checkpoint、中间产物）应存放在模块自己的物理目录，不进入用户数据目录
 
-面向未来高级模块的开发者契约以本文档与 `docs/ARCHITECTURE.md` 的公开契约为准；历史 RFC 文件不属于活跃公开文档面。
+面向未来高级模块的开发者契约以本文档与 `docs/ARCHITECTURE.md` 为准；历史 RFC 文件不属于活跃公开文档面。
 
 ### 调用方式
 
@@ -48,12 +45,15 @@ Life Index CLI 向 L3/L4 模块提供**确定性、稳定、可组合的基础�
 python -m tools.{tool_name} --data '{json_data}'
 ```
 
+CLI flags/默认值的实时权威：`life-index <cmd> --help`；分组命令（`fragment`/`digest`/`steward`/`import`/`entity`）用 `life-index <cmd> <subcommand> --help`。
+本文档拥有 JSON payload 契约、错误码、恢复策略、副作用与兼容性承诺。
+
 ### 验证模式数据目录守卫
 
-自动化验证或 smoke test 可设置 `LIFE_INDEX_VALIDATION_MODE=1`。在该模式下，CLI
-会在命令分发前拒绝使用默认用户数据目录：如果 `LIFE_INDEX_DATA_DIR` 未设置，
-或解析到平台默认的 `~/Documents/Life-Index`，命令会以非零状态退出并提示设置
-隔离沙箱目录。未设置 `LIFE_INDEX_VALIDATION_MODE` 时，真实用户默认路径行为不变。
+自动化验证或 smoke test 可设 `LIFE_INDEX_VALIDATION_MODE=1`：CLI 在命令分发前
+拒绝默认用户数据目录——`LIFE_INDEX_DATA_DIR` 未设置或解析到平台默认
+`~/Documents/Life-Index` 时，以非零状态退出并提示设置隔离沙箱目录；未设该变量时
+真实用户默认路径行为不变。
 
 ```bash
 export LIFE_INDEX_VALIDATION_MODE=1
@@ -164,9 +164,9 @@ optional official SDK.
 ## v1.1.1 Observability Contract
 
 > **适用版本**: v1.1.1+
-> **范围**: Phase A (Sub-PRD-1) — provenance envelope、step diagnostics、cache version governance
+> **范围**: provenance envelope、step diagnostics、cache version governance
 
-Phase A 为 JSON 输出生成命令引入三层可观测性契约，全部 additive，不破坏 v1.1.0 客户端兼容。
+JSON 输出生成命令携带三层可观测性契约，全部 additive，不破坏 v1.1.0 客户端兼容。
 
 ### Provenance Envelope
 
@@ -245,7 +245,7 @@ Phase A 为 JSON 输出生成命令引入三层可观测性契约，全部 addit
 
 ```json
 {
-  "schema_version": "v2.1.0",
+  "schema_version": "v2.2.0",
   "tool_version": "1.1.1",
   "created_at": "2026-05-23T10:00:00+00:00",
   "source_hash": "sha256:...",
@@ -257,7 +257,7 @@ Phase A 为 JSON 输出生成命令引入三层可观测性契约，全部 addit
 
 | 字段 | 说明 |
 |------|------|
-| `schema_version` | 当前为 `v2.1.0`。从更早版本升级后首次搜索/索引会触发一次全量重建 |
+| `schema_version` | 当前为 `v2.2.0`。从更早版本升级后首次搜索/索引会触发一次全量重建 |
 | `tool_version` | 写入该 sidecar 的工具版本；与当前工具版本不一致时触发一次全量重建 |
 | `source_hash` | **仅 `entity_graph.yaml` 的 SHA-256**（graph 变化 → 全量重建）。v2.0.0 之前它是全部日志 + graph 的整体内容哈希；日志内容不再参与 freshness 判断 |
 
@@ -267,6 +267,10 @@ Phase A 为 JSON 输出生成命令引入三层可观测性契约，全部 addit
 原因：两个派生存储共用 `frontmatter.normalize_indexable_metadata()` 的“什么可索引”规则，
 缓存必须拿到保证类型的 `list[str]`。读取端同时接受旧表示，但版本号提升会让存量安装
 重建一次，从而不再保留混合表示。
+
+**v2.2.0 的展示标签列**：cache 行新增 `display_label` 列，写行时按唯一的条目标签规则
+（见 `docs/ARCHITECTURE.md` 的 *条目标签规则* 一节）计算。读取方（含 FTS 结果的按路径
+取标签）不再为标签打开日志文件。版本号提升让存量安装重建一次。
 
 **CLI 入口**：
 
@@ -279,10 +283,10 @@ Phase A 为 JSON 输出生成命令引入三层可观测性契约，全部 addit
 
 **已知边界**：工具外修改若 mtime 与大小均未变化，则要到 `life-index index --rebuild` 才会被发现。cache 为派生产物，重建无损，不做 migration。
 
-### Phase B Intermediate Contracts
+### Intermediate Schema Contracts
 
 > **适用版本**: v1.1.1+
-> **范围**: Sub-PRD-3 (QueryPlan / SearchPlan / IndexManifest / EntityExpansion) + Sub-PRD-4 (Entity Graph alias metadata / boost_decay placeholder)
+> **范围**: QueryPlan / SearchPlan / IndexManifest / EntityExpansion 中间结构 + Entity Graph alias metadata / boost_decay placeholder
 
 四个内部中间结构从 v1.1.1 起携带显式 `schema_version`，使下游消费者可前向兼容地识别字段语义。全部为 additive，不改变现有管道行为。
 
@@ -810,7 +814,7 @@ python -m tools.write_journal --data '<json>'
 `id` 就是生成的 id。规则（生成、有效性、旧条目由 `migrate` 补 id）见
 `docs/ARCHITECTURE.md` 的 *Entry identity* 一节。
 
-### Round 7 新增返回字段
+### 实体候选返回字段
 
 - `entity_candidates`：write-time candidate layer 输出。来自 frontmatter + 正文中的实体候选匹配；只作为候选，不直接写回 `entity_graph.yaml`
 - `entity_candidates[].matched_primary_name`：当 `matched_entity_id` 非空时提供确定性显示名；未匹配时为空字符串，调用方不得从 ID 猜测人名
@@ -2680,7 +2684,7 @@ lookup key 使用 trim、空白折叠和 `casefold()`，但 canonical 输出保�
 `canonicalization.diagnostics` 中报告。图谱缺失或加载失败不会阻断导航；加载失败时
 规范化降级为 no-op 并输出诊断。
 
-自 Phase 2B 起，顶层 `exhaustive` 由枚举事实推导而非硬编码 `true`：范围扫描完整执行
+顶层 `exhaustive` 由枚举事实推导而非硬编码 `true`：范围扫描完整执行
 且未跳过任何候选时为 `true`；否则为 `false`，并在原生 `exhaustive_reasons` 数组中逐项
 列出被跳过候选的 `{path, reason}`。同一响应还携带同语汇的 `retrieval_coverage`
 （`retrieval_coverage.v1`）对象：`complete`/`partial` 与 `exhaustive` 一致，
@@ -2768,7 +2772,7 @@ journal 候选，`entry_pointers` 可为空；调用方可用返回的实体邻�
 本次范围涉及的 `navigation_docs`；刷新失败时可返回 journal fallback source。返回的
 `entry_pointers` 是候选 journal 路径，调用方仍需用 `journal batch-get` 或 `journal get`
 读取 journal 内容后才能引用为事实证据。
-与 `discover` 相同，顶层 `exhaustive` 自 Phase 2B 起由枚举事实推导而非硬编码 `true`：
+与 `discover` 相同，顶层 `exhaustive` 由枚举事实推导而非硬编码 `true`：
 枚举完整执行且无跳过候选才为 `true`，否则为 `false` 并在原生 `exhaustive_reasons`
 数组中逐项列出跳过项的 `{path, reason}`；同响应携带同语汇的 `retrieval_coverage`
 对象（`complete`/`partial` 与 `exhaustive` 一致；`observed_total`=`returned`=进入响应
@@ -3769,13 +3773,13 @@ child 与正确链接 manifest **同时**为 non-retryable `rollback_failed` 且
 | `total_matches` | int | yes | Total results matched (complete candidate set before truncation); always present, includes zero. `total_matches >= total_found` always holds. |
 | `total_available` | int | yes | Total results available (may exceed page); alias for `total_matches` (backward compatibility) |
 | `has_more` | bool | yes | Whether more results exist beyond current page |
-| `retrieval_coverage` | object | yes | `retrieval_coverage.v1` authority for retrieval completeness (Phase 1); see `retrieval_coverage` Authority below |
+| `retrieval_coverage` | object | yes | `retrieval_coverage.v1` authority for retrieval completeness; see `retrieval_coverage` Authority below |
 | `display_summary` | string | yes | Human-readable "Showing X of Y results" summary |
 | `semantic_available` | bool | yes | Legacy compatibility field; current value is `false` because in-tool semantic/vector search is disabled |
 | `performance` | object | yes | Timing breakdown (`total_time_ms`, etc.) |
 | `warnings` | array | yes | Non-fatal warnings |
 | `index_status` | object | yes | Index freshness or pending-writes observability |
-| `search_plan` | object\|null | yes | Structured query understanding (Round 11) |
+| `search_plan` | object\|null | yes | Structured query understanding |
 | `ambiguity` | object | yes | Ambiguity signal report |
 | `hints` | array | yes | Invocation-time hints (≤5) |
 | `semantic_policy` | string | no | Deprecated compatibility echo for accepted `--semantic-policy` input |
@@ -3788,7 +3792,7 @@ child 与正确链接 manifest **同时**为 non-retryable `rollback_failed` 且
 - `success`: retrieval execution success, not "Agent has answered the user". Empty results (`E0303`) are still `success: true`.
 - `merged_results`: primary result list consumers should use; items have `path`, `rel_path`, `title`, `kind`, `display_label`, `date`, `rrf_score`. `title` is exactly what the file says (empty for an untitled fragment); show `display_label` then (rule: `docs/ARCHITECTURE.md`, *条目标签规则*) and read `kind` (e.g. `"fragment"`). A file with a notes region adds `matched_in` (`"original"`/`"note"`/`"both"`); `"note"` means the matching words are an annotation, not the user's own words. No notes region → no field; the snippet text is unchanged. Results are capped by `--limit` (default 20) at the presentation layer. The retrieval core always returns the complete ranked candidate set; use `--limit 0` to bypass truncation.
 - `total_matches`: complete candidate set size before presentation-layer truncation. Invariant: `total_matches >= total_found` always holds. Per CHARTER §1.11, the retrieval/ranking layer must not silently hard-cap results.
-- `retrieval_coverage` (`retrieval_coverage.v1`): single authority for retrieval completeness as of Phase 1. `total_found` / `total_matches` / `total_available` / `has_more` are **projections** of it (`total_matches`/`total_available` = `observed_total`; `total_found` = `returned`; `has_more` = `next_offset is not None`). Full shape, complete/partial rules, the `partial_reasons` / `limits_applied` vocabulary, and the high-cardinality fail-closed behavior are documented in **`retrieval_coverage` Authority** below.
+- `retrieval_coverage` (`retrieval_coverage.v1`): single authority for retrieval completeness. `total_found` / `total_matches` / `total_available` / `has_more` are **projections** of it (`total_matches`/`total_available` = `observed_total`; `total_found` = `returned`; `has_more` = `next_offset is not None`). Full shape, complete/partial rules, the `partial_reasons` / `limits_applied` vocabulary, and the high-cardinality fail-closed behavior are documented in **`retrieval_coverage` Authority** below.
 - `display_summary`: human-readable count such as "Showing 5 of 56 results" or "Showing all 20 results" (when `--limit 0` or no truncation applied).
 - `query_params`: exact echo of all CLI inputs, including defaults filled in.
 - `entity_expansion`: caller-facing attribution for Entity Graph query expansion. `applied` is true when at least one expansion was applied; `expansions[]` entries contain `from`, `to`, `via`, `entity_id`, and `primary_name`. S1 emits `via: "alias"`; relation attribution uses the same shape when relation-aware expansion is enabled. This field is a hint, not a gate, and is block-level attribution rather than per-result attribution.
@@ -3869,7 +3873,7 @@ python -m tools.search_journals [options]
 | --explain | flag | ❌ | false | 输出搜索评分详情与 `diagnostics` 诊断块 |
 | --diagnose | flag | ❌ | false | 输出最近搜索行为诊断摘要并退出 |
 | --diagnose-days | int | ❌ | 7 | 诊断回看天数 |
-| --enable-source-tier | flag | ❌ | false | 启用 source-tier 排名加权（gbrain Phase B）。开启后，搜索结果会按文档 frontmatter 丰富度（topic/people/tags/related_entries）进行额外加权；默认关闭以保持行为不变 |
+| --enable-source-tier | flag | ❌ | false | 启用 source-tier 排名加权。开启后，搜索结果会按文档 frontmatter 丰富度（topic/people/tags/related_entries）进行额外加权；默认关闭以保持行为不变 |
 | year | int | ❌ | - | L0 预过滤：限定年份（如 2026），先缩小候选集再进入搜索管道 |
 | month | int | ❌ | - | L0 预过滤：限定月份（需配合 --year） |
 
@@ -3928,7 +3932,7 @@ python -m tools.search_journals [options]
 
 ### `retrieval_coverage` Authority (`retrieval_coverage.v1`)
 
-`retrieval_coverage` is the single authority for retrieval completeness as of Phase 1; the legacy `total_found` / `total_matches` / `total_available` / `has_more` fields are projections derived from it so they cannot drift (`total_matches`/`total_available` = `observed_total`; `total_found` = `returned`; `has_more` = `next_offset is not None`). As of Phase 2B, `aggregate` (projected at `evidence_pack.retrieval_coverage`) and `index-tree` `discover`/`navigate` responses also carry a `retrieval_coverage.v1` object projected under this same authority vocabulary.
+`retrieval_coverage` is the single authority for retrieval completeness; the legacy `total_found` / `total_matches` / `total_available` / `has_more` fields are projections derived from it so they cannot drift (`total_matches`/`total_available` = `observed_total`; `total_found` = `returned`; `has_more` = `next_offset is not None`). `aggregate` (projected at `evidence_pack.retrieval_coverage`) and `index-tree` `discover`/`navigate` responses also carry a `retrieval_coverage.v1` object projected under this same authority vocabulary.
 
 Shape:
 
@@ -3944,7 +3948,7 @@ Shape:
 }
 ```
 
-- `status` is `"complete"` **iff** this single response carries the whole admitted set with no remainder: `returned == observed_total`, `next_offset` is null, and both `partial_reasons` and `limits_applied` are empty. A `partial` status **always** carries ≥1 entry in `partial_reasons` (there is no "partial without a reason"); each reason explains one honest defect. The `partial_reasons` vocabulary is closed and every entry has a real emission path; reasons without a reachable Phase 1 emission path were removed rather than advertised.
+- `status` is `"complete"` **iff** this single response carries the whole admitted set with no remainder: `returned == observed_total`, `next_offset` is null, and both `partial_reasons` and `limits_applied` are empty. A `partial` status **always** carries ≥1 entry in `partial_reasons` (there is no "partial without a reason"); each reason explains one honest defect. The `partial_reasons` vocabulary is closed and every entry has a real emission path; reasons without a reachable emission path were removed rather than advertised.
 - `unread_page` is recorded whenever this response window does NOT carry the whole admitted set (`returned < observed_total`) — including a nonzero-offset final page where `next_offset` is already null. `next_offset` / `has_more` signal **only** whether the same deterministic query can mechanically continue to a next page; they do not imply completeness, and `next_offset` is emitted only when it strictly advances past the current offset (an empty window never yields `next_offset=0` or a cursor equal to the offset). (The tool holds no snapshot/cursor between pages; if the corpus changes between requests, each page recomputes against the current `observed_total` and stays honest — it never fabricates `complete`.)
 - `index_not_fresh` is recorded when the index is not current at retrieval time: the search preflight's post-repair signature verdict is `false` (`index_status.signature_current: false`, even with `auto_updated: true` — a path whose read fails keeps the index not-current however often the repair retries), or no signature verdict exists and a stale/failed update is reported (`index_stale:` / `index_update_failed:` / `pending_index_update_failed:`).
 - `result_limit:<n>` is recorded in `limits_applied` only when the presentation `limit` truly bound the result window (`offset + limit < observed_total`); a final page whose shortfall comes from the `offset` alone records no `result_limit`, and a `limit` that excluded nothing records nothing. `fts_min_hits:<n>` is recorded when the segmented-query min-hits post-filter dropped ≥1 candidate that no fallback recovered (a fully recovered exclusion records nothing). A candidate whose title or indexed text literally contains the whole query is never dropped by that min-hits floor. `l2_source_cap:<n>` (from the existing `l2_total_available` field, which preserves the upstream source total even when an L0 candidate filter narrows the returned window) is recorded only when the L2 metadata source was actually capped (`l2_truncated=true`).
@@ -3952,7 +3956,7 @@ Shape:
 - Level 1/2 responses build `retrieval_coverage` from the level's own complete result array (`l1_results` / `l2_results`; `merged_results` stays empty). The presentation layer paginates that array — not the empty `merged_results` — and scopes `returned`/`offset`/`next_offset` to the page window, with the legacy totals projected from the coverage authority.
 - **High-cardinality protection**: if the admitted candidate set exceeds the safety bound (`FTS_MAX_RETRIEVAL_BOUND`), the search **fails closed** rather than returning a truncated subset that could be mistaken for complete. It surfaces a machine-readable resource failure via the standard error envelope: `success:false`, `error.code=E0301`, `error.details.reason="retrieval_resource_bound"` (with `observed` and `bound`), no `merged_results`, and no `retrieval_coverage`. The CLI exits nonzero. Ordinary sets (at/below the bound) remain fully complete.
 
-### Round 7 新增返回字段
+### Entity 命中与扩展返回字段
 
 - `entity_hints`：search 对 query 中实体命中结果的结构化解释字段
 - 每个 hint 包含：`matched_term` / `entity_id` / `primary_name` / `entity_type` / `expansion_terms` / `reason`
@@ -3963,7 +3967,7 @@ Shape:
 - `entity_expansion`：search 对 Entity Graph 扩展的块级归因字段，形状为 `{applied, expansions}`；每个 expansion 包含 `from` / `to` / `via` / `entity_id` / `primary_name`
 - `entity_expansion.applied=false` 时 `expansions=[]`；该字段只解释确定性扩展来源，不决定是否展示或过滤任何结果
 
-### Round 11 新增返回字段
+### 查询理解与歧义信号返回字段
 
 #### `search_plan` — 结构化查询理解
 
@@ -4144,7 +4148,7 @@ L3 Invocation-Time Hints，提供与本次调用相关的局部提示。**不变
 | `answer` | object | no | 当前产品 CLI 不输出；语言合成属于 Host Agent + Life Index Skill |
 | `evidence_pack` | object | no | Additive: retrieval evidence (requires `--include-evidence`) |
 | `aggregate_result` | object | no | Additive: deterministic aggregate output when aggregate intent detected |
-| `retrieval_coverage` | object | yes (`deterministic_scaffold` path) | Additive (Phase 2A): `retrieval_coverage.v1` completeness authority scoped to THIS response window; absent on the `deterministic_aggregate` short-circuit |
+| `retrieval_coverage` | object | yes (`deterministic_scaffold` path) | Additive: `retrieval_coverage.v1` completeness authority scoped to THIS response window; absent on the `deterministic_aggregate` short-circuit |
 | `events` | array | no | Piggyback event notifications |
 
 #### Field Semantics
@@ -4165,14 +4169,14 @@ L3 Invocation-Time Hints，提供与本次调用相关的局部提示。**不变
 - `performance`: non-stable; sub-fields may expand. Consumers should tolerate unknown keys.
 - `answer.*`: not emitted by the product CLI; consumers synthesize from returned evidence in the Host Agent.
 - `aggregate_result`: computed by `tools.aggregate.core.run_aggregate`; LLM never computes counts.
-- `retrieval_coverage` (Phase 2A): the additive completeness authority for this
+- `retrieval_coverage`: the additive completeness authority for this
   smart-search response. `filtered_results` is a bounded window of at most 15
   candidates (`ORCHESTRATOR_MAX_CANDIDATES`) — never treat it as the user's
   whole journal record set. `status` is `complete` **iff** this one response
   carries the whole admitted set with no remainder (`returned == observed_total`,
   `next_offset` null, empty `partial_reasons` / `limits_applied`); anything else
   is honestly `partial` with ≥1 reason. Full shape and continuation semantics:
-  see **Honest Coverage & Continuation (Phase 2A)** below.
+  see **Honest Coverage & Continuation** below.
 
 #### Error Behavior / Error Codes
 
@@ -4286,14 +4290,14 @@ python -m tools.smart_search --query "..." [options]
 | `agent_instructions` | object | 给调用 Agent 的消费规则：只基于返回证据回答，不得外部补证 |
 | `answer_scaffold` | object | 给调用 Agent 的答案结构建议与引用政策 |
 | `query_plan` | object | 查询分解、检索策略与 fallback 判定 |
-| `retrieval_coverage` | object | Additive（Phase 2A）：本响应窗口的 `retrieval_coverage.v1` 完整性权威；`deterministic_aggregate` 短路路径不携带 |
+| `retrieval_coverage` | object | Additive：本响应窗口的 `retrieval_coverage.v1` 完整性权威；`deterministic_aggregate` 短路路径不携带 |
 | `performance` | object | 性能指标（详见下方 `performance` 子字段表） |
 
 #### `--explain` 输出变化
 
 当传递 `--explain` 时，`agent_decisions_summary`（string）被替换为兼容性字段 `agent_decisions`（list[dict]）。当前工具内不拥有 LLM 决策阶段，因此该数组为空；确定性执行来源记录位于 evidence/planner 元数据。未传递 `--explain` 时，输出包含当前为 `"0 decisions made"` 的 `agent_decisions_summary`，不含 `agent_decisions`。
 
-#### Honest Coverage & Continuation（Phase 2A）
+#### Honest Coverage & Continuation
 
 `smart-search` 在 `deterministic_scaffold` 路径上始终输出顶层 `retrieval_coverage`（`retrieval_coverage.v1`），它是本响应窗口完整性的**唯一权威**。字段结构与 `search` 的 `retrieval_coverage` Authority 一节完全相同（`schema_version` / `status` / `observed_total` / `returned` / `next_offset` / `partial_reasons` / `limits_applied`）；区别仅在语义范围：
 
@@ -4341,7 +4345,7 @@ python -m tools.smart_search --query "..." [options]
 | `evidence_pack` | 按需 | 按需 | **stable** |
 | `formatted_evidence` | 可展示 | 可展示 | **stable additive** — 仅 `--include-evidence --format-entity-annotated` 时出现 |
 | `aggregate_result` | aggregate/count/bucketed-frequency queries | count/bucket/claim display | **stable additive** - deterministic `aggregate` result; LLM never computes counts |
-| `retrieval_coverage` | 完整性判定与 `--offset` 续页的唯一权威；`partial` 时必须向用户披露 `partial_reasons` / `limits_applied` | 可展示完整性状态 | **stable additive**（Phase 2A）— `deterministic_scaffold` 路径始终存在 |
+| `retrieval_coverage` | 完整性判定与 `--offset` 续页的唯一权威；`partial` 时必须向用户披露 `partial_reasons` / `limits_applied` | 可展示完整性状态 | **stable additive** — `deterministic_scaffold` 路径始终存在 |
 | `evidence_pack.items[].entity_matches` | 按需 | 按需 | **stable**，实体匹配溯源；消费者应容忍缺失字段 |
 | `rewritten_query` | 不需要 | 不需要 | **internal** — 检索查询诊断，消费者应使用 `query` |
 | `agent_unavailable` | 不需要 | 不需要 | **internal** — 诊断信号，UI 应从 `answer`/`summary` 存在性推断 |
@@ -4988,7 +4992,7 @@ baseline 路径。`_find_latest_baseline()` 使用上述策略为未设置
 
 ## entity-graph-eval
 
-> **Graph ablation evaluation (gbrain Phase A).** Runs search across effective
+> **Graph ablation evaluation.** Runs search across effective
 > Entity Graph on/off combinations with legacy semantic/hybrid slots retained as
 > no-op compatibility fields. Default path is fully deterministic —
 > zero LLM calls. Output schema version: `gbrain-ablation.v1`.
@@ -5323,7 +5327,7 @@ read-only.
 
 ## maintenance
 
-> **Maintenance cycle (gbrain Phase D).** Dry-run/report-only maintenance command that
+> **Maintenance cycle.** Dry-run/report-only maintenance command that
 > aggregates six health checks without any production writes. All external CLI calls
 > are delegated via subprocess. Default path is fully deterministic — zero LLM calls.
 > Output schema version: `m16.maintenance.v0`.
@@ -5830,10 +5834,10 @@ aggregate 专用 `evidence_pack` 是 deterministic source map，不是 smart-sea
 | `predicate` | object | 解析后的谓词 |
 | `items` | array | 证据项列表 |
 | `index_scope` | object | 月度 Index Tree 导航锚点范围，见下方 `index_scope` 子节 |
-| `retrieval_coverage` | object | Phase 2B 起 additive：`retrieval_coverage.v1` 完整性权威对象，位于 evidence pack 内；投影规则见下 |
+| `retrieval_coverage` | object | additive：`retrieval_coverage.v1` 完整性权威对象，位于 evidence pack 内；投影规则见下 |
 | `page_info` | object | 最小未来钩子，当前固定 `has_more=false`, `cursor=null`, `cursor_hint=null` |
 
-Phase 2B 起的投影规则：`status="complete"` 当且仅当（本次扫描为全树回退扫描，或导航索引月份目录与范围内实际存在的月份目录一致）**且**无可解析失败候选；否则为 `"partial"`，`partial_reasons` 仅使用闭集码（月份核对不一致 → `index_not_fresh`），可解析失败候选经既有 `limitations` 通道披露计数、不新造闭集码。`observed_total` 为本次观察到的候选路径数（`partial` 时为下界）；`returned` 为本次携带的 evidence 条数；`next_offset` 恒为 `null`。D2 注记：`page_info.has_more` 恒为 `false` 属真实性修复——aggregate 无分页，`has_more` 是 `next_offset` 的投影。
+投影规则：`status="complete"` 当且仅当（本次扫描为全树回退扫描，或导航索引月份目录与范围内实际存在的月份目录一致）**且**无可解析失败候选；否则为 `"partial"`，`partial_reasons` 仅使用闭集码（月份核对不一致 → `index_not_fresh`），可解析失败候选经既有 `limitations` 通道披露计数、不新造闭集码。`observed_total` 为本次观察到的候选路径数（`partial` 时为下界）；`returned` 为本次携带的 evidence 条数；`next_offset` 恒为 `null`。D2 注记：`page_info.has_more` 恒为 `false` 属真实性修复——aggregate 无分页，`has_more` 是 `next_offset` 的投影。
 
 `items[]` 字段：
 
@@ -7424,14 +7428,7 @@ life-index entity audit --json
 {
   "success": true,
   "schema_version": "v1.1.1",
-  "provenance": {
-    "source_hash": "sha256:...",
-    "tool_version": "1.x",
-    "generated_at": "2026-07-05T10:00:00+00:00",
-    "generator": "entity",
-    "params_hash": "sha256:...",
-    "fixture_version": null
-  },
+  "provenance": {"...": "v1.1.1 provenance envelope（字段见「v1.1.1 Observability Contract」）"},
   "data": {
     "workflow": "audit",
     "traffic_light": "yellow",
@@ -7476,14 +7473,7 @@ life-index entity build --from-batch batch.yaml --apply --json
 {
   "success": true,
   "schema_version": "v1.1.1",
-  "provenance": {
-    "source_hash": "sha256:...",
-    "tool_version": "1.x",
-    "generated_at": "2026-07-05T10:00:00+00:00",
-    "generator": "entity",
-    "params_hash": "sha256:...",
-    "fixture_version": null
-  },
+  "provenance": {"...": "v1.1.1 provenance envelope（字段见「v1.1.1 Observability Contract」）"},
   "data": {
     "preview": true,
     "new_entities": 2,
@@ -7516,14 +7506,7 @@ life-index entity build --from-journals --preview --json
 {
   "success": true,
   "schema_version": "v1.1.1",
-  "provenance": {
-    "source_hash": "sha256:...",
-    "tool_version": "1.x",
-    "generated_at": "2026-07-05T10:00:00+00:00",
-    "generator": "entity",
-    "params_hash": "sha256:...",
-    "fixture_version": null
-  },
+  "provenance": {"...": "v1.1.1 provenance envelope（字段见「v1.1.1 Observability Contract」）"},
   "data": {
     "preview": true,
     "source": "journals",
@@ -7562,14 +7545,7 @@ life-index entity maintain --normalize --apply --backup --json
 {
   "success": true,
   "schema_version": "v1.1.1",
-  "provenance": {
-    "source_hash": "sha256:...",
-    "tool_version": "1.x",
-    "generated_at": "2026-07-05T10:00:00+00:00",
-    "generator": "entity",
-    "params_hash": "sha256:...",
-    "fixture_version": null
-  },
+  "provenance": {"...": "v1.1.1 provenance envelope（字段见「v1.1.1 Observability Contract」）"},
   "data": {
     "workflow": "maintain.normalize",
     "preview": true,
@@ -7614,14 +7590,7 @@ life-index entity --audit --json
 {
   "success": true,
   "schema_version": "v1.1.1",
-  "provenance": {
-    "source_hash": "sha256:...",
-    "tool_version": "1.1.1",
-    "generated_at": "2026-05-23T10:00:00+00:00",
-    "generator": "entity",
-    "params_hash": "sha256:...",
-    "fixture_version": null
-  },
+  "provenance": {"...": "v1.1.1 provenance envelope（字段见「v1.1.1 Observability Contract」）"},
   "data": {
     "audit_date": "2026-04-09",
     "total_entities": 42,
@@ -7696,14 +7665,7 @@ life-index entity --stats
 {
   "success": true,
   "schema_version": "v1.1.1",
-  "provenance": {
-    "source_hash": "sha256:...",
-    "tool_version": "1.1.1",
-    "generated_at": "2026-05-23T10:00:00+00:00",
-    "generator": "entity",
-    "params_hash": "sha256:...",
-    "fixture_version": null
-  },
+  "provenance": {"...": "v1.1.1 provenance envelope（字段见「v1.1.1 Observability Contract」）"},
   "data": {
     "total_entities": 42,
     "by_type": {"person": 15, "place": 8, "concept": 19},
@@ -7740,14 +7702,7 @@ life-index entity --check
 {
   "success": true,
   "schema_version": "v1.1.1",
-  "provenance": {
-    "source_hash": "sha256:...",
-    "tool_version": "1.1.1",
-    "generated_at": "2026-05-23T10:00:00+00:00",
-    "generator": "entity",
-    "params_hash": "sha256:...",
-    "fixture_version": null
-  },
+  "provenance": {"...": "v1.1.1 provenance envelope（字段见「v1.1.1 Observability Contract」）"},
   "data": {
     "total_entities": 42,
     "issues": [
@@ -7791,14 +7746,7 @@ life-index entity --review
 {
   "success": true,
   "schema_version": "v1.1.1",
-  "provenance": {
-    "source_hash": "sha256:...",
-    "tool_version": "1.1.1",
-    "generated_at": "2026-05-23T10:00:00+00:00",
-    "generator": "entity",
-    "params_hash": "sha256:...",
-    "fixture_version": null
-  },
+  "provenance": {"...": "v1.1.1 provenance envelope（字段见「v1.1.1 Observability Contract」）"},
   "data": {
     "queue": [
       {
@@ -7901,8 +7849,8 @@ life-index entity --propose '{"kind":"relationship","source_id":"person-alice","
 ```
 
 Candidates are persisted with `source: agent,status: candidate` and appear in
-`entity --review`. Candidate entities and relationships do not participate in
-entity expansion/search until confirmed.
+`entity --review`; the candidate-pool principles are owned by
+[`docs/ENTITY_GRAPH.md`](./ENTITY_GRAPH.md) §9.
 
 The deterministic write lane also promotes repeated unknown
 actor/place/project frontmatter values into `source: seed,status: candidate`
@@ -7960,8 +7908,8 @@ life-index entity --review --action merge_as_alias --id p001 --target-id p002
 }
 ```
 
-合并是可逆的：目标实体会保存被吸收实体的完整墓碑，包括原始
-`primary_name`、`aliases`、`relationships`、合并新增 alias、转移关系和反向引用改写。
+合并是可逆的：目标实体保存完整合并墓碑，`entity --unmerge` 依墓碑复原并移除合并产生的
+alias / 转移关系；墓碑内容与可逆合并规则由 [`docs/ENTITY_GRAPH.md`](./ENTITY_GRAPH.md) §6.4 独占定义。
 
 #### `entity --unmerge`
 
@@ -8020,7 +7968,7 @@ life-index entity maintain --add-relationship --id actor-alice --target-id actor
 - 已存在同一 `(source_id,target_id,relation)` confirmed 边时幂等，不重复写入。
 - 已存在同一 candidate 边时提升为 `source: user,status: confirmed`，保留并去重既有 `evidence`。
 - source/target 必须存在且是 confirmed 实体；candidate 实体 fail-closed 并指向 `entity --review`。
-- `relation` 必须在受控关系词表内。已知别名会归一到 canonical relation；未知关系不落盘。
+- `relation` 必须在受控关系词表内（词表与暂缓关系由 [`docs/ENTITY_GRAPH.md`](./ENTITY_GRAPH.md) §4.1 独占定义）。已知别名会归一到 canonical relation；未知关系不落盘。
 
 #### `entity --review --action add_relationship`
 
@@ -8049,14 +7997,7 @@ life-index entity maintain --delete --id p003 --apply --backup --json
 {
   "success": true,
   "schema_version": "v1.1.1",
-  "provenance": {
-    "source_hash": "sha256:...",
-    "tool_version": "1.x",
-    "generated_at": "2026-07-05T10:00:00+00:00",
-    "generator": "entity",
-    "params_hash": "sha256:...",
-    "fixture_version": null
-  },
+  "provenance": {"...": "v1.1.1 provenance envelope（字段见「v1.1.1 Observability Contract」）"},
   "data": {
     "workflow": "maintain.delete",
     "preview": true,
@@ -8086,14 +8027,7 @@ life-index entity --candidate-edges --output=json
 {
   "success": true,
   "schema_version": "v1.1.1",
-  "provenance": {
-    "source_hash": "sha256:...",
-    "tool_version": "1.1.1",
-    "generated_at": "2026-05-23T10:00:00+00:00",
-    "generator": "entity",
-    "params_hash": "sha256:...",
-    "fixture_version": null
-  },
+  "provenance": {"...": "v1.1.1 provenance envelope（字段见「v1.1.1 Observability Contract」）"},
   "candidates": [
     {
       "type": "people_cooccurrence",
@@ -8127,11 +8061,12 @@ life-index entity --candidate-edges --output=json
 
 ### Agent 使用约束
 
-- **review / merge / delete 是高风险操作**，必须在调用前明确目标实体和确认策略
-- `--audit` 结果中的 `suggested_action` 仅为建议，最终合并/删除决策需用户确认
-- 冷启动主路径必须先 `life-index entity build --from-journals --preview --json`
-- 删除主路径必须先 `life-index entity maintain --delete --id ENTITY_ID --preview --json`，确认后再 `--apply --backup`
 - `--check` 应在 `--audit` 之前运行，作为快速健康检查
+- `--audit` 结果中的 `suggested_action` 仅为建议，最终合并/删除决策需用户确认
+
+生产写入确认铁律、冷启动 preview-first、删除回滚等操作与治理规则由
+[`docs/ENTITY_GRAPH.md`](./ENTITY_GRAPH.md)（§6 生产写入规则、§10 回滚策略）独占定义；
+本文档只拥有 CLI 参数、返回值与错误码。
 
 ---
 
@@ -8607,9 +8542,9 @@ life-index version
 
 ---
 
-## Round 6 新增能力
+## migrate
 
-### `life-index migrate` — Schema 迁移工具
+`life-index migrate` — Schema 迁移工具：扫描存量 journal，确定性迁移 schema 版本与条目 id。
 
 | 参数 | 类型 | 默认 | 说明 |
 |------|------|------|------|
@@ -8706,10 +8641,6 @@ life-index version
 > 字节保持不变，其余文件照常迁移。
 
 > **E08xx 状态**: Reserved / 未实现。`tools/migrate/` 当前不发射结构化 E08xx 错误码；迁移失败以非结构化日志或异常形式报告。E0800–E0803 为预留编码，未来若迁移模块统一接入 `tools/lib/errors.py` 结构化错误体系时可启用。
-
-### `life-index entity` — 实体图谱管理
-
-Entity 管理工具在 Round 6 引入，现已成为独立一级命令。完整参数、操作模式、返回值结构和 Agent 约束见上文 `## entity` 章节。
 
 ---
 
