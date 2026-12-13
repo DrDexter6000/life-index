@@ -6522,6 +6522,11 @@ reconcile 处理，不触发全量重建。`stored_source_hash` 为 `entity_grap
 - `data.checks[name="data_directory"].last_journal_date`: newest canonical
   journal filename date (`YYYY-MM-DD`) or `null` when no canonical journals
   exist.
+- `data.checks[name="entity_graph"].has_self_anchor` / `self_entity_id`:
+  additive lightweight self-anchor visibility (`true` + entity id when an
+  entity has `attributes.self: true`; `false` + `null` when missing/unanchored;
+  `null` + `null` when the graph cannot be read). Allows host agents to avoid
+  listing the full graph solely to check self-anchor readiness.
 - `health --data-audit`: compatibility summary over `maintenance audit`; Data
   Doctor is the SSOT for data-health issue detection, planning, and low-risk
   repairs.

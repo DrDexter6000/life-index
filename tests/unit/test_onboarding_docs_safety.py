@@ -659,23 +659,38 @@ def test_api_marks_retired_entity_primitives_as_removed_with_replacements() -> N
 
 
 def test_steward_playbook_covers_first_time_onboarding_schedule_and_entity_split() -> None:
-    """Regression: Steward playbook guides first-time onboarding, new-host schedule
-    readiness, and the soft-profile vs Entity Graph collaboration split without
-    hardcoding host-specific schedulers.
+    """Regression: Steward playbook guides first-time onboarding, global
+    options-with-recommendation questioning, safe runtime-neutral scheduler
+    setup, new-host schedule readiness, and the soft-profile vs Entity Graph
+    collaboration split without hardcoding host-specific schedulers.
     """
     skill = _read("SKILL.md")
     playbook = _read("references/STEWARD_PLAYBOOK.md")
+    digest_playbook = _read("references/DIGEST_PLAYBOOK.md")
 
     assert len(skill.splitlines()) <= 290
     assert "Onboarding 与定时前提检查" in skill
+    assert "提问必给选项与推荐" in skill
+    assert "推荐默认项" in skill
+    assert "选项卡片" in skill
+    assert "自主回答" in skill
 
     for token in (
         "## 首次见面与新宿主检查（Onboarding & Schedule Readiness）",
+        "### 通用提问风格（适用所有互动，不限于首次见面）",
+        "非开放性问题必给选项与推荐",
+        "不问机器已经知道的事",
+        "has_self_anchor",
         "exists: false",
         "场景 A",
         "场景 B",
         "先 100% 认真办完当次请求",
+        "21:00",
         "day_boundary",
+        "### 2. 每日回顾定时任务配置红线（适用所有支持定时的宿主）",
+        "绝不硬编码带版本号或临时提交哈希的可执行路径",
+        "严格限定每日整理范围",
+        "试跑方式必须与定时落盘配置完全一致",
         "life-index digest pending",
         "life-index health --json",
         "life-index entity --set-self",
@@ -685,6 +700,8 @@ def test_steward_playbook_covers_first_time_onboarding_schedule_and_entity_split
         "ENTITY_MAINTENANCE_PLAYBOOK.md",
     ):
         assert token in playbook, f"STEWARD_PLAYBOOK.md missing onboarding token: {token}"
+
+    assert "最多近 1–2 天" in digest_playbook
 
     # Runtime portability (CHARTER §1.12): never hardcode host-specific scheduler commands.
     lowered = playbook.lower()

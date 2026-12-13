@@ -382,6 +382,8 @@ def _check_entity_graph(graph_path: Path) -> Dict[str, Any]:
         "name": "entity_graph",
         "status": "ok",
         "entity_count": 0,
+        "has_self_anchor": False,
+        "self_entity_id": None,
         "suggested_command": None,
     }
 
@@ -399,6 +401,18 @@ def _check_entity_graph(graph_path: Path) -> Dict[str, Any]:
 
         entities = load_entity_graph(graph_path)
         check["entity_count"] = len(entities)
+        self_entities = [
+            entity
+            for entity in entities
+            if isinstance(entity, dict)
+            and isinstance(entity.get("attributes"), dict)
+            and entity["attributes"].get("self") is True
+        ]
+        check["has_self_anchor"] = bool(self_entities)
+        first_self_id = self_entities[0].get("id") if self_entities else None
+        check["self_entity_id"] = (
+            first_self_id if isinstance(first_self_id, str) and first_self_id else None
+        )
         maintenance = _build_entity_maintenance(graph_path, entities=entities)
         check["maintenance"] = maintenance
 
@@ -422,6 +436,8 @@ def _check_entity_graph(graph_path: Path) -> Dict[str, Any]:
             check["side_effect_note"] = READ_ONLY_ENTITY_REVIEW_NOTE
     except Exception as e:
         check["status"] = "warning"
+        check["has_self_anchor"] = None
+        check["self_entity_id"] = None
         check["issue"] = f"Entity graph error: {e}"
         check["suggested_command"] = "life-index entity --review"
         check["side_effect"] = "read"

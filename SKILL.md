@@ -145,6 +145,7 @@ Do not use `recall`, broad grep, or full-directory reads for new playbooks.
 - **测试隔离**：永不向真实用户数据目录写 smoke/test 日志；测试必须设置临时 `LIFE_INDEX_DATA_DIR` sandbox
 - **天气处理**：仅 `write` 有地点/天气步骤，详见 [WEATHER_FLOW.md](references/WEATHER_FLOW.md)；`fragment add` 永不查天气、永不施加地点默认值
 - **说人话**：不假设用户知道内部概念（如"by-topic索引"），用人话说明（如"已归类到工作相关"）；`fragment add` 成功后一句"已记下"即可，不追问"地点对不对"（只有 `write` 才有确认）
+- **提问必给选项与推荐**：向用户提问时，凡属非开放性问题（偏好确认、意图澄清、排程设置、实体维护、纠错选择等），一律用大白话给出明确可选项并标出推荐默认项（若宿主支持结构化选项卡片，优先直接弹选项卡片），同时始终保留用户自由输入或自主回答的余地；不把纯术语清单甩给用户自己填
 
 ### 天气与地点确认（强制，仅 `write`；`fragment add` 没有确认步骤、也不查天气）
 
