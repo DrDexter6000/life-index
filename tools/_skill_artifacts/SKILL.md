@@ -149,7 +149,7 @@ Do not use `recall`, broad grep, or full-directory reads for new playbooks.
 ### 天气与地点确认（强制，仅 `write`；`fragment add` 没有确认步骤、也不查天气）
 
 1. **最常见错误点：看到 `success: true` 就直接结束**——`write` 成功返回会带 `needs_confirmation: true` 与 `confirmation_message`（如 `地点：London, United Kingdom；天气：晴天 25°C`），必须展示并等待用户回复（单次确认，不一次问多个问题）。
-2. **用户纠正地点时（Correction Flow）**：**必须修改已保存的日志，不能重新调用 `write` 创建第二篇日志**——先 `life-index weather --location "XXX" --date <该日志日期 YYYY-MM-DD>` 获取新天气（失败可由 Agent 手动联网查询），再 `life-index confirm --journal "<journal_path>" --location "XXX" --weather "新天气"`，或 `life-index edit --journal "<journal_path>" --set-location "XXX" --set-weather "新天气"`；指定日志原地更新，不创建第二篇 canonical journal。
+2. **用户纠正地点时（Correction Flow）**：**必须修改已保存的日志，不能重新调用 `write` 创建第二篇日志**——先 `life-index weather --location "XXX" --date <该日志日期 YYYY-MM-DD>` 获取新天气（失败时先核对是否显式离线：`LIFE_INDEX_NO_NET=1` 或 CLI 返回 `error.details.reason == "offline"` 则不得联网兜底，否则可由 Agent 手动联网查询），再 `life-index confirm --journal "<journal_path>" --location "XXX" --weather "新天气"`，或 `life-index edit --journal "<journal_path>" --set-location "XXX" --set-weather "新天气"`；指定日志原地更新，不创建第二篇 canonical journal。
 3. 详细流程与故障 fallback 见 [WEATHER_FLOW.md](references/WEATHER_FLOW.md)。
 
 ---
@@ -228,7 +228,7 @@ Aggregation And Heuristic Evidence。不得把 `search` 的 `total_found` 直接
 1. **定位日志**：根据日期或标题找到目标文件；目标不明确必须先定位并确认，不能猜
 2. **确认修改**：展示当前内容，明确修改范围；不清楚用户要 append、replace 还是 metadata update → 先澄清；听起来更像"新增一段人生记录" → 切回记录 vs 编辑澄清（新建默认录碎片，只有显式要求标题日志才走 `write`）
 3. **执行编辑**：`life-index edit`；edit tool 执行失败不得宣称修改已成功
-4. **如修改地点**：必须同时更新 location 和 weather——先 `life-index weather --location "<新地点>" --date <该日志日期 YYYY-MM-DD>` 获取新天气，失败可由 Agent 手动联网查询后再一起更新；coupled-field prerequisite（如新地点对应天气）尚未解决时，不得把 edit 当作可安全执行；journal mutation 完成但 weather alignment 未完成时，诚实区分"编辑状态"和"字段语义对齐状态"
+4. **如修改地点**：必须同时更新 location 和 weather——先 `life-index weather --location "<新地点>" --date <该日志日期 YYYY-MM-DD>` 获取新天气；若失败，先确认当前未处于显式离线模式（未设置 `LIFE_INDEX_NO_NET=1` 且 CLI 未返回 `error.details.reason == "offline"`），非离线时才可由 Agent 手动联网查询后再一起更新（显式离线时不得联网兜底）；coupled-field prerequisite（如新地点对应天气）尚未解决时，不得把 edit 当作可安全执行；journal mutation 完成但 weather alignment 未完成时，诚实区分"编辑状态"和"字段语义对齐状态"
 5. **`E0202` fail-closed**：`edit` 返回 `E0202` 且 `details.reason` 为 `unreadable` / `not_round_trippable` / `content_key_in_frontmatter` / `no_frontmatter_block` 四种之一时，告诉用户是哪个文件、为什么（该 frontmatter 无法在不丢失内容的前提下重写）；**不要重试，也不要改用其它方式修复该文件**，除非用户明确要求（运行 `life-index edit --help` 查看重写边界规则）
 
 ### 工作流4: 生成摘要

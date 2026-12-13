@@ -74,8 +74,14 @@ friends to the pre-push hook, and a test that runs git in a temporary
 directory must act on its own directory, not on the pushing worktree's
 repository; a forced synthetic
 `LIFE_INDEX_DATA_DIR`, UTF-8, a throwaway `HOME`, and the exported
-candidate on `PYTHONPATH`. The Linux leg's pytest runs inside `env -i`.
-Each test leg fingerprints the real home's default data directory
+candidate on `PYTHONPATH`. The sanitized environment also forces
+`LIFE_INDEX_NO_NET=1` so candidate checks, sentinel, and test legs never
+hit Open-Meteo or GitHub (the pytest session's own conftest sets the same
+default, and the Linux leg's `env -i` line includes it too). The full
+gate's own advisory `gh run list` preflight reads the caller's
+environment and is skipped when the caller explicitly sets
+`LIFE_INDEX_NO_NET=1`. Each test leg fingerprints
+the real home's default data directory
 (`Documents/Life-Index`; file count and a hash of size+mtime — stat only,
 no file is ever opened, no name printed) before and after the run, and
 fails if it changed. A leg passes only on an unambiguous result: exit 0,
@@ -113,7 +119,9 @@ it never blocks a push, and its failures must be triaged.
 What it covers that a local run cannot: a clean hosted Linux machine, a
 clean install of the project, and a clean wheel — it builds the package,
 installs it into a fresh virtual environment, and runs the
-`version` / `bootstrap` / `health` smoke. It runs the gate's own static
+`version` / `bootstrap` / `health` smoke. The job's `env` sets
+`LIFE_INDEX_NO_NET: "1"`, so the full suite and the wheel smoke run
+offline too. It runs the gate's own static
 inventory (`python scripts/gate.py --fast` with the push's outgoing range;
 with no usable base — first push or manual dispatch — the head commit
 against its first parent, and the log says so), then the sentinel, the
@@ -123,7 +131,9 @@ full suite and the package smoke, each even when an earlier step failed
 How a red backstop gets seen: the gate's preflight prints the conclusion
 of the latest backstop run on `main` whenever the `gh` command is
 available, with a loud warning on a failure — so the next push surfaces
-it.
+it. When the caller already set `LIFE_INDEX_NO_NET=1`, the preflight
+skips this `gh run list` call entirely (it reports the skip instead) and
+never reaches GitHub.
 
 When the backstop is red: find the failing step in the run's log, fix the
 cause, and push the fix through the full gate. A red backstop must not be

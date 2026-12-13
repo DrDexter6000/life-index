@@ -9,18 +9,29 @@ import urllib.parse
 from http.client import HTTPMessage
 from datetime import datetime
 from unittest.mock import patch, MagicMock
-from pathlib import Path
 
 from tools.query_weather import (
     geocode_location,
     get_weather_code_description,
     simplify_weather,
     query_weather,
+    reverse_geocode_location,
     main,
     GEOCODING_API,
     WEATHER_API,
     FORECAST_API,
 )
+
+
+@pytest.fixture(autouse=True)
+def _allow_mocked_online(monkeypatch):
+    """These tests mock urllib.request.urlopen to exercise the ONLINE path.
+
+    The project conftest defaults LIFE_INDEX_NO_NET=1 for the whole session;
+    unset it here so the mocked-online tests keep testing online behavior.
+    Dedicated offline tests below set it back explicitly.
+    """
+    monkeypatch.delenv("LIFE_INDEX_NO_NET", raising=False)
 
 
 class TestGeocodeLocation:
@@ -29,9 +40,7 @@ class TestGeocodeLocation:
     @staticmethod
     def _build_geocode_response(results):
         mock_response = MagicMock()
-        mock_response.read.return_value = json.dumps({"results": results}).encode(
-            "utf-8"
-        )
+        mock_response.read.return_value = json.dumps({"results": results}).encode("utf-8")
         mock_response.__enter__ = MagicMock(return_value=mock_response)
         mock_response.__exit__ = MagicMock(return_value=False)
         return mock_response
@@ -147,9 +156,7 @@ class TestGeocodeLocation:
         requested_names = []
 
         def side_effect(url, **kwargs):
-            query_name = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)[
-                "name"
-            ][0]
+            query_name = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)["name"][0]
             requested_names.append(query_name)
 
             if query_name == "Kosofe, Lagos State, Nigeria":
@@ -187,9 +194,7 @@ class TestGeocodeLocation:
         requested_names = []
 
         def side_effect(url, **kwargs):
-            query_name = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)[
-                "name"
-            ][0]
+            query_name = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)["name"][0]
             requested_names.append(query_name)
             return self._build_geocode_response(
                 [
@@ -219,9 +224,7 @@ class TestGeocodeLocation:
         requested_names = []
 
         def side_effect(url, **kwargs):
-            query_name = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)[
-                "name"
-            ][0]
+            query_name = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)["name"][0]
             requested_names.append(query_name)
             return self._build_geocode_response([])
 
@@ -515,17 +518,12 @@ class TestQueryWeather:
         mock_response.__exit__ = MagicMock(return_value=False)
         mock_urlopen.return_value = mock_response
 
-        result = query_weather(
-            39.9042, 116.4074, "2025-01-15", timezone="Asia/Shanghai"
-        )
+        result = query_weather(39.9042, 116.4074, "2025-01-15", timezone="Asia/Shanghai")
 
         assert result["success"] is True
         # Verify timezone was passed (check URL contains timezone parameter)
         call_args = mock_urlopen.call_args[0][0]
-        assert (
-            "timezone=Asia%2FShanghai" in call_args
-            or "timezone=Asia/Shanghai" in call_args
-        )
+        assert "timezone=Asia%2FShanghai" in call_args or "timezone=Asia/Shanghai" in call_args
 
     @patch("tools.query_weather.urllib.request.urlopen")
     def test_precipitation_data(self, mock_urlopen):
@@ -777,9 +775,7 @@ class TestConnectionErrors:
         """Test geocode_location handles connection refused"""
         import urllib.error
 
-        mock_urlopen.side_effect = urllib.error.URLError(
-            "[Errno 111] Connection refused"
-        )
+        mock_urlopen.side_effect = urllib.error.URLError("[Errno 111] Connection refused")
 
         result = geocode_location("Beijing")
 
@@ -791,9 +787,7 @@ class TestConnectionErrors:
         """Test geocode_location handles DNS resolution failure"""
         import urllib.error
 
-        mock_urlopen.side_effect = urllib.error.URLError(
-            "[Errno -2] Name or service not known"
-        )
+        mock_urlopen.side_effect = urllib.error.URLError("[Errno -2] Name or service not known")
 
         result = geocode_location("Beijing")
 
@@ -805,9 +799,7 @@ class TestConnectionErrors:
         """Test query_weather handles connection refused"""
         import urllib.error
 
-        mock_urlopen.side_effect = urllib.error.URLError(
-            "[Errno 111] Connection refused"
-        )
+        mock_urlopen.side_effect = urllib.error.URLError("[Errno 111] Connection refused")
 
         result = query_weather(39.9042, 116.4074, "2025-01-15")
 
@@ -1141,9 +1133,7 @@ class TestIntegration:
                 return mock_response
             else:
                 # Weather API fails
-                raise urllib.error.HTTPError(
-                    url, 500, "Internal Server Error", HTTPMessage(), None
-                )
+                raise urllib.error.HTTPError(url, 500, "Internal Server Error", HTTPMessage(), None)
 
         mock_urlopen.side_effect = mock_urlopen_side_effect
 
@@ -1227,6 +1217,77 @@ class TestAPIEndpoints:
         # Check that the URL contains the forecast API
         call_url = mock_urlopen.call_args[0][0]
         assert "api.open-meteo.com/v1/forecast" in call_url
+
+
+class TestOfflineNoNet:
+    """LIFE_INDEX_NO_NET=1 must short-circuit before urlopen is ever called."""
+
+    def _forbidden_urlopen(*_args, **_kwargs):
+        raise AssertionError("urlopen must not be called offline")
+
+    def test_geocode_location_offline_returns_e0400(self, monkeypatch):
+        monkeypatch.setenv("LIFE_INDEX_NO_NET", "1")
+
+        with patch(
+            "tools.query_weather.urllib.request.urlopen",
+            side_effect=self._forbidden_urlopen,
+        ):
+            result = geocode_location("Beijing")
+
+        assert result is not None
+        assert result["success"] is False
+        assert result["error"]["code"] == "E0400"
+        assert result["error"]["recovery_strategy"] == "skip_optional"
+        assert result["error"]["details"] == {
+            "location": "Beijing",
+            "reason": "offline",
+        }
+        assert "Unset LIFE_INDEX_NO_NET" in result["error"]["suggestion"]
+
+    def test_query_weather_offline_returns_e0400(self, monkeypatch):
+        monkeypatch.setenv("LIFE_INDEX_NO_NET", "1")
+
+        with patch(
+            "tools.query_weather.urllib.request.urlopen",
+            side_effect=self._forbidden_urlopen,
+        ):
+            result = query_weather(39.9042, 116.4074, "2026-03-07")
+
+        assert result["success"] is False
+        assert result["error"]["code"] == "E0400"
+        assert result["error"]["recovery_strategy"] == "skip_optional"
+        assert result["error"]["details"]["reason"] == "offline"
+        assert result["error"]["details"]["date"] == "2026-03-07"
+        assert result["error"]["details"]["location"] == {"lat": 39.9042, "lon": 116.4074}
+
+    def test_reverse_geocode_location_offline_returns_flat_failure(self, monkeypatch):
+        monkeypatch.setenv("LIFE_INDEX_NO_NET", "1")
+
+        with patch(
+            "tools.query_weather.urllib.request.urlopen",
+            side_effect=self._forbidden_urlopen,
+        ):
+            result = reverse_geocode_location(39.9042, 116.4074)
+
+        assert result == {
+            "success": False,
+            "location": None,
+            "error": "Network access disabled by LIFE_INDEX_NO_NET=1",
+            "address": None,
+        }
+
+    def test_geocode_progressive_fallback_stops_immediately_offline(self, monkeypatch):
+        """Offline geocode returns the E0400 error without trying each candidate."""
+        monkeypatch.setenv("LIFE_INDEX_NO_NET", "1")
+
+        with patch(
+            "tools.query_weather.urllib.request.urlopen",
+            side_effect=self._forbidden_urlopen,
+        ) as mock_urlopen:
+            result = geocode_location("Kosofe, Lagos State, Nigeria")
+
+        assert result["error"]["code"] == "E0400"
+        assert mock_urlopen.call_count == 0
 
 
 class TestConstants:

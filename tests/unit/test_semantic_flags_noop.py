@@ -99,11 +99,13 @@ def test_smart_search_does_not_request_semantic_fallback(monkeypatch: pytest.Mon
     assert result["semantic_fallback_query"] is None
 
 
-def test_index_semantic_options_do_not_build_vectors(monkeypatch: pytest.MonkeyPatch):
+def test_index_semantic_options_do_not_build_vectors(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
     import tools.build_index as build_index
 
-    monkeypatch.setenv("LIFE_INDEX_DATA_DIR", "unused")
-    monkeypatch.setattr(build_index, "get_index_lock_path", lambda: Path("unused.lock"))
+    monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(build_index, "get_index_lock_path", lambda: tmp_path / "index.lock")
     lock = MagicMock()
     lock.__enter__ = MagicMock(return_value=lock)
     lock.__exit__ = MagicMock(return_value=False)

@@ -14,6 +14,7 @@ Public API:
 """
 
 import json
+import os
 import urllib.request
 import urllib.parse
 import urllib.error
@@ -34,9 +35,25 @@ FORECAST_API = "https://api.open-meteo.com/v1/forecast"
 REVERSE_GEOCODE_API = "https://nominatim.openstreetmap.org/reverse"
 USER_AGENT = "life-index/1.0"
 
+# 显式离线开关的错误信息（E0400 / skip_optional，与正常 API 失败同码）
+_OFFLINE_MESSAGE = "Network access disabled by LIFE_INDEX_NO_NET=1"
+_OFFLINE_SUGGESTION = "Unset LIFE_INDEX_NO_NET to enable weather lookup"
+
+
+def _is_offline() -> bool:
+    """Whether the explicit offline opt-in (LIFE_INDEX_NO_NET=1) is active."""
+    return os.environ.get("LIFE_INDEX_NO_NET") == "1"
+
 
 def _geocode_single(location: str) -> Optional[Dict[str, Any]]:
     """执行单次地点 geocode 请求。"""
+    if _is_offline():
+        return create_error_response(
+            ErrorCode.WEATHER_API_FAILED,
+            _OFFLINE_MESSAGE,
+            {"location": location, "reason": "offline"},
+            _OFFLINE_SUGGESTION,
+        )
     try:
         params = urllib.parse.urlencode(
             {"name": location, "count": 5, "language": "en", "format": "json"}
@@ -159,6 +176,14 @@ def reverse_geocode_location(latitude: float, longitude: float) -> Dict[str, Any
         >>> result["location"]
         'Lagos, Nigeria'
     """
+    if _is_offline():
+        return {
+            "success": False,
+            "location": None,
+            "error": _OFFLINE_MESSAGE,
+            "address": None,
+        }
+
     params = urllib.parse.urlencode(
         {
             "lat": latitude,
@@ -315,6 +340,14 @@ def query_weather(
             "error": str (optional)
         }
     """
+    if _is_offline():
+        return create_error_response(
+            ErrorCode.WEATHER_API_FAILED,
+            _OFFLINE_MESSAGE,
+            {"date": date, "location": {"lat": latitude, "lon": longitude}, "reason": "offline"},
+            _OFFLINE_SUGGESTION,
+        )
+
     result = {
         "success": False,
         "date": date,

@@ -161,18 +161,22 @@ life-index edit --journal "..." --set-location "London, United Kingdom" --set-we
 
 ## 天气 API 故障处理
 
-当 `life-index weather` 的天气 API 不可用时，遵循以下 **Fallback 链**：
+当 `life-index weather` 失败或 `life-index write` 返回 `weather_auto_filled: false` 时，**先做离线门控判断，再决定是否进入 Fallback 链**：
+
+> **兜底入口前置判定（故意离线 vs 供应商故障）：**
+> 1. 若调用环境中显式设置了 `LIFE_INDEX_NO_NET=1`（显式离线 opt-in，自动化测试与本地门禁测试进程默认开启），**或** `life-index weather` CLI 返回了 `error.code == "E0400"` 且 `error.details.reason == "offline"`，这是**故意的离线模式**——**立即停止，不得执行下面的 Agent 网络搜索 Fallback**（`write` 的响应只返回 `weather_auto_filled: false` 而不会重复嵌入离线原因，因此 Agent 必须先核对调用环境中的 `LIFE_INDEX_NO_NET`）。
+> 2. 只有在确认未显式离线、且属于真实供应商故障（超时、HTTP 错误、解析失败等）时，才走以下 Fallback 链。
 
 ### 第一层：工具内置 API（自动）
 
-`life-index write` 内部调用 `life-index weather`，如果 API 返回错误：
+`life-index write` 内部调用 `life-index weather`（显式设置 `LIFE_INDEX_NO_NET=1` 时直接短路跳过，不拉起子进程）：
 - 工具返回 `weather_auto_filled: false`
 - 日志正常写入，weather 字段为空
 - 返回 `needs_confirmation: true`
 
-### 第二层：Agent 网络搜索 Fallback（**Agent-Native 原则**）
+### 第二层：Agent 网络搜索 Fallback（**仅限非离线模式**）
 
-**当工具返回天气查询失败时**，Agent 应利用自身能力进行 Fallback：
+**仅当确认未设置 `LIFE_INDEX_NO_NET=1` 且 CLI 未返回 `error.details.reason == "offline"`** 时，Agent 才利用自身能力进行 Fallback：
 
 1. **使用网络搜索工具**
    - 搜索查询：`"{location} weather {date}"` 或 `"{location} 天气 {日期}"`
@@ -189,24 +193,34 @@ life-index edit --journal "..." --set-location "London, United Kingdom" --set-we
 ### 流程图（故障处理）
 
 ```
-天气 API 失败
-      │
-      ▼
-┌─────────────────────────┐
-│ Agent 使用网络搜索工具   │
-│ 查询 {location} 天气     │
-└───────────┬─────────────┘
-            │
-      ┌─────┴─────┐
-      │           │
-   成功         失败
-      │           │
-      ▼           ▼
-┌──────────┐  ┌──────────────────┐
-│ 调用      │  │ 告知用户失败      │
-│ life-    │  │ 询问是否手动输入  │
-│ index    │  └──────────────────┘
-└──────────┘
+weather_auto_filled: false 或 weather CLI 失败
+                     │
+                     ▼
+┌─────────────────────────────────────────────┐
+│ LIFE_INDEX_NO_NET=1 或                      │
+│ error.details.reason == "offline"？         │
+└────────────────────┬────────────────────────┘
+                     │
+            ┌────────┴────────┐
+            │                 │
+           是                否
+            │                 │
+            ▼                 ▼
+┌────────────────────┐ ┌─────────────────────────┐
+│ 不联网兜底          │ │ Agent 使用网络搜索工具   │
+│ 按正常确认流询问用户 │ │ 查询 {location} 天气     │
+└────────────────────┘ └───────────┬─────────────┘
+                                   │
+                             ┌─────┴─────┐
+                             │           │
+                          成功         失败
+                             │           │
+                             ▼           ▼
+                       ┌──────────┐  ┌──────────────────┐
+                       │ 调用      │  │ 告知用户失败      │
+                       │ life-    │  │ 询问是否手动输入  │
+                       │ index    │  └──────────────────┘
+                       └──────────┘
 ```
 
 ### Agent 行为示例
@@ -215,8 +229,8 @@ life-index edit --journal "..." --set-location "London, United Kingdom" --set-we
 工具返回：weather_auto_filled: false, needs_confirmation: true
 
 Agent：
-1. 检测到天气查询失败
-2. 使用网络搜索："London United Kingdom weather March 10 2026"
+1. 先检查当前环境未设置 LIFE_INDEX_NO_NET=1（若已设置，或 weather CLI 返回 details.reason == "offline"，则跳过联网搜索，直接向用户展示确认信息）
+2. 确认属于在线环境下的供应商查询失败，使用网络搜索："London United Kingdom weather March 10 2026"
 3. 从搜索结果提取天气信息："Partly cloudy, 15°C"
 4. 调用 `life-index edit --journal "<journal_path>" --set-weather "Partly cloudy, 15°C"`
 5. 告知用户：日志已保存。天气来源于网络搜索：Partly cloudy, 15°C。是否正确？

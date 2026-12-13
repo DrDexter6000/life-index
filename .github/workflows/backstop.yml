@@ -20,6 +20,7 @@ jobs:
     name: Backstop (ubuntu-latest, Python 3.11)
     env:
       LIFE_INDEX_INDEX_FTS_ONLY: "1"
+      LIFE_INDEX_NO_NET: "1"
       PYTHONUTF8: "1"
       PYTHONIOENCODING: "utf-8"
 

@@ -663,6 +663,8 @@ python -m tools.write_journal --data '<json>'
 | related_entries | array | ❌ | [] | 关联日志相对路径（如 `Journals/2026/03/xxx.md`） |
 | attachments | array | ❌ | [] | 附件列表；输入阶段支持本地路径自动检测，也支持显式对象输入；写入后以 frontmatter `attachments` 作为唯一 SSOT |
 
+> 离线模式：设置 `LIFE_INDEX_NO_NET=1`（自动化测试与本地门禁默认设置它）时，`write` 不发起天气自动查询，`weather_auto_filled` 为 `false`，日志正常写入并进入既有的天气确认流程。未设置该变量时行为完全不变。
+
 ### 附件对象格式
 
 #### 输入阶段（调用 `write_journal` 时）
@@ -5941,7 +5943,7 @@ python -m tools.edit_journal --journal "<path>" [options]
 - 只要修改 `location`，就必须同时提交新的 `weather`；**新形态 fragment 例外**（见下文
   *碎片原话与身份字段*）：文件名按碎片规则分类、且锁内读到的 frontmatter 带
   `kind: fragment` 与非空 `id` 的文件，`location` 修改不再要求同步 `weather`
-- 推荐顺序：先调用 `query_weather` 获取天气；如果失败，允许 Agent 手动联网查询天气后再继续编辑
+- 推荐顺序：先调用 `query_weather` 获取天气；如果失败且当前未处于显式离线模式（未设置 `LIFE_INDEX_NO_NET=1` 且 CLI 未返回 `error.details.reason == "offline"`），允许 Agent 手动联网查询天气后再继续编辑；显式离线时不得联网兜底
 - 如果最终拿不到新的天气，本次地点修改不得成功写入
 - 调用前必须先解决 target selection 与 mutation intent；`edit_journal` 不负责替调用方猜测编辑目标或变更类型
 
@@ -6145,10 +6147,14 @@ python -m tools.query_weather --location "<location>" [options]
 | E0401 | API 超时 | skip_optional |
 | E0402 | 地点未找到 | ask_user |
 
+### 离线模式（LIFE_INDEX_NO_NET=1）
+
+设置环境变量 `LIFE_INDEX_NO_NET=1`（显式离线 opt-in；自动化测试与本地门禁测试进程默认设置它）时，本命令不发起任何出站网络请求：无论是 `--location` 还是 `--lat/--lon`，均在顶层直接返回 `E0400`（`error.details.reason: "offline"`，恢复策略仍为 `skip_optional`，带恢复建议 `suggestion`）并退出码 `1`；reverse geocode 返回扁平失败结构（`success: false`）。未设置该变量时行为完全不变。
+
 ### 天气失败后的兜底
 
 - `query_weather` 是首选天气来源
-- 如果 `query_weather` 失败，Agent 可手动联网查询天气并将结果提供给 `edit_journal`
+- 如果 `query_weather` 失败，先检查是否显式离线（环境中设置了 `LIFE_INDEX_NO_NET=1` 或 CLI 返回了 `error.details.reason == "offline"`）：显式离线时不得联网兜底；非离线供应商失败时，Agent 可手动联网查询天气并将结果提供给 `edit_journal`
 - 对于地点修改场景，只有 `query_weather` 和 Agent 手动查询都失败时，才允许把本次修改判定为失败
 - `query_weather` 是 capability tool，不是 recovery orchestrator；失败后的流程判断由 Agent / caller 负责
 

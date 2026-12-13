@@ -8,6 +8,20 @@ Versioning follows [`docs/VERSIONING.md`](docs/VERSIONING.md). Earlier explorato
 
 ### What users get
 
+- **Automated tests, gate candidate/test legs, and the online backstop are
+  offline by default (`LIFE_INDEX_NO_NET=1`), and weather lookup honors the
+  same explicit offline opt-in.** Automated test runs and gate child
+  processes no longer reach Open-Meteo or GitHub: the pytest session sets
+  the variable by default (a non-loopback outbound socket guard fails fast
+  if anything tries), the gate's sanitized environment and Linux leg force
+  it, and the backstop workflow sets it for its whole job. The full gate's
+  advisory `gh run list` preflight reads the caller's environment and is
+  skipped when the caller sets `LIFE_INDEX_NO_NET=1`. `weather` returns its
+  existing top-level `E0400` failure with `details.reason: "offline"` for
+  both `--location` and `--lat/--lon` and `write` reports
+  `weather_auto_filled: false` instead of spawning a weather subprocess —
+  and without the variable set, real-world online weather and location
+  lookup are 100% unchanged.
 - **Dormant LLM plumbing is gone from Core.** The retired, zero-production-caller
   `tools/_optional/llm_extract.py` package and the unused core `get_llm_config` /
   `save_llm_config` helpers (and their `LIFE_INDEX_LLM_*` environment variables)

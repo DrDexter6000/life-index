@@ -81,16 +81,24 @@ Examples:
             )
             sys.exit(1)
         if "error" in geo_result:
-            _emit_json(
-                create_error_response(
-                    ErrorCode.WEATHER_API_FAILED,
-                    f"地理编码错误: {geo_result['error']}",
-                    details={
-                        "location": args.location,
-                        "geo_error": geo_result["error"],
-                    },
+            geo_err = geo_result["error"]
+            if (
+                isinstance(geo_err, dict)
+                and isinstance(geo_err.get("details"), dict)
+                and geo_err["details"].get("reason") == "offline"
+            ):
+                _emit_json(geo_result)
+            else:
+                _emit_json(
+                    create_error_response(
+                        ErrorCode.WEATHER_API_FAILED,
+                        f"地理编码错误: {geo_err}",
+                        details={
+                            "location": args.location,
+                            "geo_error": geo_err,
+                        },
+                    )
                 )
-            )
             sys.exit(1)
 
         latitude = geo_result["latitude"]

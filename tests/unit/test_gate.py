@@ -732,6 +732,7 @@ def test_sanitized_env_forces_home_data_and_candidate(gate, monkeypatch):
     assert env["HOME"] == str(gate.tmp / "home")
     assert env["USERPROFILE"] == str(gate.tmp / "home")
     assert env["LIFE_INDEX_DATA_DIR"] == str(gate.tmp / "data")
+    assert env["LIFE_INDEX_NO_NET"] == "1"  # tests never hit Open-Meteo or GitHub
     assert Path(env["PYTHONPATH"]) == Path("C:/export/candidate")
     assert env["PYTHONUTF8"] == "1"
     assert env["PYTHONIOENCODING"] == "utf-8"
@@ -785,6 +786,7 @@ def test_linux_leg_test_process_cannot_reach_the_real_home(gate):
     assert pytest_line.startswith("env -i ")  # nothing inherited from the caller
     assert 'HOME="$TMP/home"' in pytest_line
     assert 'LIFE_INDEX_DATA_DIR="$TMP/data"' in pytest_line
+    assert "LIFE_INDEX_NO_NET=1" in pytest_line
     assert "PYTHONUTF8=1" in pytest_line
     assert "LIFE_INDEX_INDEX_FTS_ONLY=1" in pytest_line
     assert 'PYTHONPATH="$TMP/repo"' in pytest_line  # the clone, not a shared install
@@ -1205,6 +1207,7 @@ def test_uncommitted_changes_are_noted_but_not_fatal(gate, capsys):
 
 
 def test_red_backstop_is_reported_loudly_but_never_fails_the_gate(gate, monkeypatch, capsys):
+    monkeypatch.delenv("LIFE_INDEX_NO_NET", raising=False)  # these tests exercise the gh path
     monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/gh" if name == "gh" else None)
     gate.rec.gh_rc = 0
     gate.rec.gh_output = json.dumps(
@@ -1215,6 +1218,7 @@ def test_red_backstop_is_reported_loudly_but_never_fails_the_gate(gate, monkeypa
 
 
 def test_backstop_conclusion_is_read_from_json_not_the_table(gate, monkeypatch, capsys):
+    monkeypatch.delenv("LIFE_INDEX_NO_NET", raising=False)  # these tests exercise the gh path
     monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/gh" if name == "gh" else None)
     gate.rec.gh_rc = 0
     # The old text form started with "completed"; the gate must not call that
@@ -1227,6 +1231,7 @@ def test_backstop_conclusion_is_read_from_json_not_the_table(gate, monkeypatch, 
 
 
 def test_in_progress_backstop_is_reported_as_such(gate, monkeypatch, capsys):
+    monkeypatch.delenv("LIFE_INDEX_NO_NET", raising=False)  # these tests exercise the gh path
     monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/gh" if name == "gh" else None)
     gate.rec.gh_output = json.dumps(
         [{"status": "in_progress", "conclusion": None, "url": "https://example/run/2"}]
@@ -1236,9 +1241,25 @@ def test_in_progress_backstop_is_reported_as_such(gate, monkeypatch, capsys):
 
 
 def test_missing_gh_is_not_an_error(gate, monkeypatch, capsys):
+    monkeypatch.delenv("LIFE_INDEX_NO_NET", raising=False)  # these tests exercise the gh path
     monkeypatch.setattr("shutil.which", lambda name: None)
     assert _full_native_run(gate) == 0
     assert "backstop status is unknown" in capsys.readouterr().out
+
+
+def test_no_net_skips_the_online_backstop_check(gate, monkeypatch, capsys):
+    """LIFE_INDEX_NO_NET=1 must not reach GitHub even for the advisory check."""
+    monkeypatch.setenv("LIFE_INDEX_NO_NET", "1")
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/gh" if name == "gh" else None)
+    gate.rec.gh_rc = 0
+    gate.rec.gh_output = json.dumps(
+        [{"status": "completed", "conclusion": "failure", "url": "https://example/run/3"}]
+    )
+    assert _full_native_run(gate) == 0
+    out = capsys.readouterr().out
+    assert "skipped online backstop check (LIFE_INDEX_NO_NET=1)" in out
+    assert "WARNING" not in out
+    assert not gate.rec.with_argv("gh run list")  # gh was never invoked
 
 
 def test_missing_gate_dependencies_fail_preflight(gate, monkeypatch, capsys):

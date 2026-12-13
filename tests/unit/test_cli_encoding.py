@@ -236,29 +236,27 @@ class TestEncodingBootstrap:
     def test_transformers_logging_suppressed_when_already_imported(self) -> None:
         """
         When an embedding host has ALREADY imported transformers,
-        ensure_utf8_io() must set its logging to ERROR level to prevent
-        progress bars and info messages from polluting stderr.
+        ensure_utf8_io() must silence its logging via set_verbosity_error()
+        to prevent progress bars and info messages from polluting stderr.
+
+        A fake module stands in for the real install: importing the real
+        transformers costs seconds and is unavailable in CI.
         """
-        try:
-            import transformers
-        except ImportError:
-            pytest.skip("transformers not installed")
+        import types
 
         from tools.search_journals._bootstrap import ensure_utf8_io
 
-        transformers_logging = getattr(transformers, "logging", None)
-        if transformers_logging is None:
-            pytest.skip("transformers installed without logging module")
+        calls: list[str] = []
+        fake_logging = types.SimpleNamespace(
+            set_verbosity_error=lambda: calls.append("set_verbosity_error")
+        )
+        fake_transformers = types.ModuleType("transformers")
+        fake_transformers.logging = fake_logging  # type: ignore[attr-defined]
 
-        original_verbosity = transformers_logging.get_verbosity()
-        try:
-            # Start from a verbosity ABOVE ERROR so the assertion below can
-            # only pass if ensure_utf8_io() actually suppressed it.
-            transformers_logging.set_verbosity(transformers_logging.INFO)
+        with patch.dict(sys.modules, {"transformers": fake_transformers}):
             ensure_utf8_io()
-            assert transformers_logging.get_verbosity() <= transformers_logging.ERROR
-        finally:
-            transformers_logging.set_verbosity(original_verbosity)
+
+        assert calls == ["set_verbosity_error"]
 
     def test_windows_torch_stderr_redirect(self) -> None:
         """

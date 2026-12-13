@@ -601,6 +601,7 @@ def sanitized_env(
     env["HOME"] = str(home_dir)
     env["USERPROFILE"] = str(home_dir)
     env["LIFE_INDEX_DATA_DIR"] = str(data_dir)
+    env["LIFE_INDEX_NO_NET"] = "1"  # child check/test processes never hit Open-Meteo or GitHub
     if coverage_file is not None:
         env["COVERAGE_FILE"] = str(coverage_file)
     env["PYTHONUTF8"] = "1"
@@ -720,7 +721,8 @@ def linux_leg_script(sha: str, git_source_wsl: str) -> str:
         '"$REAL_HOME/Documents/Life-Index" > "$TMP/tripwire-before"\n'
         "set +e\n"
         'env -i PATH="$VENV/bin:/usr/bin:/bin" HOME="$TMP/home" LANG=C.UTF-8 '
-        'LIFE_INDEX_DATA_DIR="$TMP/data" PYTHONUTF8=1 PYTHONIOENCODING=utf-8 '
+        'LIFE_INDEX_DATA_DIR="$TMP/data" LIFE_INDEX_NO_NET=1 PYTHONUTF8=1 '
+        "PYTHONIOENCODING=utf-8 "
         'LIFE_INDEX_INDEX_FTS_ONLY=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$TMP/repo" '
         f"timeout --kill-after=30 {LEG_TIMEOUT}s "
         '"$VENV/bin/python" -m pytest tests '
@@ -865,6 +867,9 @@ def hook_install_hint() -> str:
 
 def latest_backstop_run() -> str:
     """One line about the latest backstop run on main (advisory, never fails)."""
+    # An explicit offline run must not reach GitHub at all (advisory-only check).
+    if os.environ.get("LIFE_INDEX_NO_NET") == "1":
+        return "skipped online backstop check (LIFE_INDEX_NO_NET=1)"
     if shutil.which("gh") is None:
         return "gh is not installed; the online backstop status is unknown"
     proc = run_process(

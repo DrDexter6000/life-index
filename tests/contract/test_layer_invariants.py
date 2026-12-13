@@ -205,6 +205,7 @@ def test_backstop_is_one_non_blocking_ubuntu_py311_job() -> None:
 
     env = job["env"]
     assert env["LIFE_INDEX_INDEX_FTS_ONLY"] == "1"
+    assert env["LIFE_INDEX_NO_NET"] == "1"
     assert env["PYTHONUTF8"] == "1"
     assert env["PYTHONIOENCODING"] == "utf-8"
 

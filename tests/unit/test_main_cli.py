@@ -230,6 +230,8 @@ class TestHealthCheck:
     ):
         from tools import health as health_mod
 
+        monkeypatch.delenv("LIFE_INDEX_NO_NET", raising=False)  # exercise the online probe path
+
         repo = tmp_path / "checkout"
         (repo / ".git").mkdir(parents=True)
         commands: list[list[str]] = []
@@ -296,6 +298,8 @@ class TestHealthCheck:
         monkeypatch,
     ):
         from tools import health as health_mod
+
+        monkeypatch.delenv("LIFE_INDEX_NO_NET", raising=False)  # exercise the online failure path
 
         checkout = tmp_path / "checkout"
         (checkout / ".git").mkdir(parents=True)

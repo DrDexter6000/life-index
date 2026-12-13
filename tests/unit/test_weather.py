@@ -10,6 +10,17 @@ import json
 from tools.write_journal.weather import normalize_location, query_weather_for_location
 
 
+@pytest.fixture(autouse=True)
+def _allow_mocked_online(monkeypatch):
+    """These tests mock subprocess.run to exercise the ONLINE path.
+
+    The project conftest defaults LIFE_INDEX_NO_NET=1 for the whole session;
+    unset it here so the mocked-online tests keep testing online parsing.
+    Dedicated offline tests below set it back explicitly.
+    """
+    monkeypatch.delenv("LIFE_INDEX_NO_NET", raising=False)
+
+
 class TestNormalizeLocation:
     """Tests for normalize_location function"""
 
@@ -294,9 +305,7 @@ class TestQueryWeatherForLocation:
     @patch("tools.write_journal.weather.subprocess.run")
     def test_query_output_not_dict(self, mock_run):
         """Test when output is not a dict (edge case)"""
-        mock_run.return_value = MagicMock(
-            returncode=0, stdout=json.dumps('"just a string"')
-        )
+        mock_run.return_value = MagicMock(returncode=0, stdout=json.dumps('"just a string"'))
 
         result = query_weather_for_location("Edge Case Location")
 
@@ -306,9 +315,7 @@ class TestQueryWeatherForLocation:
     @patch("tools.write_journal.weather.subprocess.run")
     def test_query_non_zero_returncode(self, mock_run):
         """Test when subprocess returns non-zero exit code"""
-        mock_run.return_value = MagicMock(
-            returncode=1, stdout=json.dumps({"error": "failed"})
-        )
+        mock_run.return_value = MagicMock(returncode=1, stdout=json.dumps({"error": "failed"}))
 
         result = query_weather_for_location("Failed Location")
 
@@ -317,9 +324,7 @@ class TestQueryWeatherForLocation:
     @patch("tools.write_journal.weather.subprocess.run")
     def test_query_with_none_weather(self, mock_run):
         """Test weather query when weather field is None"""
-        mock_run.return_value = MagicMock(
-            returncode=0, stdout=json.dumps({"weather": None})
-        )
+        mock_run.return_value = MagicMock(returncode=0, stdout=json.dumps({"weather": None}))
 
         result = query_weather_for_location("None Weather Location")
 
@@ -330,9 +335,7 @@ class TestQueryWeatherForLocation:
         """Test weather query with only max temperature (line 124)"""
         mock_run.return_value = MagicMock(
             returncode=0,
-            stdout=json.dumps(
-                {"weather": {"description": "Sunny", "temperature_max": 30}}
-            ),
+            stdout=json.dumps({"weather": {"description": "Sunny", "temperature_max": 30}}),
         )
 
         result = query_weather_for_location("Guangzhou, China")
@@ -397,9 +400,7 @@ class TestQueryWeatherForLocation:
         assert call_kwargs["text"] is True
         assert call_kwargs["encoding"] == "utf-8"
         assert call_kwargs["errors"] == "replace"
-        assert (
-            call_kwargs["timeout"] == 30
-        )  # Increased from 15s to 30s for CI reliability
+        assert call_kwargs["timeout"] == 30  # Increased from 15s to 30s for CI reliability
 
     @patch("tools.write_journal.weather.subprocess.run")
     def test_subprocess_command_format(self, mock_run):
@@ -421,8 +422,113 @@ class TestQueryWeatherForLocation:
         assert "2026-03-14" in call_args
 
 
-# Import subprocess for timeout test
-import subprocess
+class TestOfflineNoNet:
+    """LIFE_INDEX_NO_NET=1 must short-circuit before any subprocess is spawned."""
+
+    def test_offline_returns_empty_without_spawning_subprocess(self, monkeypatch):
+        """Explicit offline opt-in returns '' and never calls subprocess.run."""
+        monkeypatch.setenv("LIFE_INDEX_NO_NET", "1")
+
+        def forbidden(*_args, **_kwargs):
+            raise AssertionError("subprocess.run must not be called offline")
+
+        with patch("tools.write_journal.weather.subprocess.run", side_effect=forbidden):
+            result = query_weather_for_location("Chongqing, China", "2026-03-14")
+
+        assert result == ""
+
+    def test_offline_without_date_returns_empty(self, monkeypatch):
+        """The offline short-circuit applies with or without a date."""
+        monkeypatch.setenv("LIFE_INDEX_NO_NET", "1")
+
+        def forbidden(*_args, **_kwargs):
+            raise AssertionError("subprocess.run must not be called offline")
+
+        with patch("tools.write_journal.weather.subprocess.run", side_effect=forbidden):
+            assert query_weather_for_location("Beijing, China") == ""
+
+    def test_unsetting_no_net_restores_subprocess_path(self, monkeypatch):
+        """Without LIFE_INDEX_NO_NET the subprocess path is used (mocked here)."""
+        monkeypatch.delenv("LIFE_INDEX_NO_NET", raising=False)
+        with patch(
+            "tools.write_journal.weather.subprocess.run",
+            return_value=MagicMock(
+                returncode=0,
+                stdout=json.dumps({"weather": {"description": "Sunny"}}),
+            ),
+        ) as mock_run:
+            result = query_weather_for_location("Chongqing, China")
+
+        assert result == "Sunny"
+        mock_run.assert_called_once()
+
+
+class TestOfflineSocketGuard:
+    """conftest.py's offline socket guard handles loopback variants and restores cleanly."""
+
+    @staticmethod
+    def _root_conftest(request):
+        from pathlib import Path
+
+        root_conftest_path = (Path(__file__).resolve().parents[2] / "conftest.py").resolve()
+        for plugin in request.config.pluginmanager.get_plugins():
+            plugin_file = getattr(plugin, "__file__", None)
+            if plugin_file and Path(plugin_file).resolve() == root_conftest_path:
+                return plugin
+        raise AssertionError(f"Root conftest plugin not found at {root_conftest_path}")
+
+    def test_loopback_host_detection(self, request):
+        root_conftest = self._root_conftest(request)
+
+        for allowed in (
+            "127.0.0.1",
+            "127.0.1.1",
+            b"127.0.0.1",
+            "::1",
+            "0:0:0:0:0:0:0:1",
+            b"::1",
+            "localhost",
+            "LOCALHOST",
+        ):
+            assert root_conftest._is_loopback_host(allowed) is True, f"should allow {allowed!r}"
+
+        for blocked in (
+            "",
+            "0.0.0.0",
+            "::",
+            "8.8.8.8",
+            b"8.8.8.8",
+            "example.com",
+            "api.open-meteo.com",
+        ):
+            assert root_conftest._is_loopback_host(blocked) is False, f"should block {blocked!r}"
+
+    def test_socket_guard_restores_and_reinstalls_cleanly(self, request):
+        import socket as _socket
+
+        root_conftest = self._root_conftest(request)
+
+        guarded_connect = _socket.socket.connect
+        guarded_connect_ex = _socket.socket.connect_ex
+        assert root_conftest._ORIG_SOCKET_CONNECT is not None
+        assert root_conftest._ORIG_SOCKET_CONNECT_EX is not None
+        orig_connect = root_conftest._ORIG_SOCKET_CONNECT
+        orig_connect_ex = root_conftest._ORIG_SOCKET_CONNECT_EX
+
+        try:
+            root_conftest._restore_offline_socket_guard()
+            assert _socket.socket.connect is orig_connect
+            assert _socket.socket.connect_ex is orig_connect_ex
+            assert root_conftest._ORIG_SOCKET_CONNECT is None
+        finally:
+            root_conftest._install_offline_socket_guard()
+
+        assert _socket.socket.connect is not orig_connect
+        assert _socket.socket.connect_ex is not orig_connect_ex
+        assert root_conftest._ORIG_SOCKET_CONNECT is orig_connect
+        assert root_conftest._ORIG_SOCKET_CONNECT_EX is orig_connect_ex
+        assert callable(guarded_connect) and callable(guarded_connect_ex)
+
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

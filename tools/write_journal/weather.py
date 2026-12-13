@@ -5,6 +5,7 @@ Life Index - Write Journal Tool - Weather
 """
 
 import json
+import os
 import subprocess
 import sys
 from typing import Any, Dict
@@ -77,6 +78,10 @@ def query_weather_for_location(location: str, date_str: str = "") -> str:
     Returns:
         天气描述字符串（包含温度），失败返回空字符串
     """
+    # 显式离线开关：LIFE_INDEX_NO_NET=1 时不启动子进程、不访问网络，
+    # 返回 "" 与正常离线失败同义（下游按 weather_auto_filled=False 处理）。
+    if os.environ.get("LIFE_INDEX_NO_NET") == "1":
+        return ""
     try:
         # 使用 -m 模块调用，无需依赖文件路径
         cmd = [

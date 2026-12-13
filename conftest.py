@@ -14,12 +14,14 @@ pytest conftest.py - 项目级测试配置
     4. pytest guard 确保 unset 时立即崩溃而非静默写入真实目录
 """
 
+import ipaddress
 import os
 import shutil
+import socket
 import sys
 import tempfile
 from pathlib import Path
-from typing import Generator
+from typing import Any, Callable, Generator
 
 import pytest
 
@@ -39,6 +41,11 @@ if str(PROJECT_ROOT) not in sys.path:
 
 # 保存原始值（通常为 None）
 _ORIG_LIFE_INDEX_DATA_DIR = os.environ.get("LIFE_INDEX_DATA_DIR")
+_ORIG_LIFE_INDEX_NO_NET = os.environ.get("LIFE_INDEX_NO_NET")
+
+# 自动化测试/门禁默认离线：不访问 Open-Meteo 或 GitHub。
+# setdefault 尊重调用方已显式设置的值（如 "1" 或 "0"）。
+os.environ.setdefault("LIFE_INDEX_NO_NET", "1")
 
 # 创建会话级临时数据目录
 _SESSION_TMP_DIR = Path(tempfile.mkdtemp(prefix="life-index-test-"))
@@ -51,12 +58,19 @@ os.environ["LIFE_INDEX_DATA_DIR"] = str(_SESSION_TMP_DIR)
 
 
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
-    """测试会话结束后清理临时目录。"""
+    """测试会话结束后清理临时目录并恢复全局状态。"""
+    _restore_offline_socket_guard()
+
     # 恢复环境变量
     if _ORIG_LIFE_INDEX_DATA_DIR is not None:
         os.environ["LIFE_INDEX_DATA_DIR"] = _ORIG_LIFE_INDEX_DATA_DIR
     elif "LIFE_INDEX_DATA_DIR" in os.environ:
         del os.environ["LIFE_INDEX_DATA_DIR"]
+
+    if _ORIG_LIFE_INDEX_NO_NET is not None:
+        os.environ["LIFE_INDEX_NO_NET"] = _ORIG_LIFE_INDEX_NO_NET
+    elif "LIFE_INDEX_NO_NET" in os.environ:
+        del os.environ["LIFE_INDEX_NO_NET"]
 
     # 清理临时目录
     if _SESSION_TMP_DIR.exists():
@@ -64,6 +78,82 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
             shutil.rmtree(_SESSION_TMP_DIR, ignore_errors=True)
         except Exception:
             pass
+
+
+# ============================================================
+# 出网守卫：LIFE_INDEX_NO_NET=1 时禁止非回环 INET 外联
+# ============================================================
+# 守卫只拦 connect/connect_ex，且只针对 AF_INET / AF_INET6 的非回环目标；
+# AF_UNIX、socketpair 与回环地址（localhost / 127.0.0.0/8 / ::1 含展开与 bytes 形式）放行。
+
+_ORIG_SOCKET_CONNECT: Callable[..., Any] | None = None
+_ORIG_SOCKET_CONNECT_EX: Callable[..., Any] | None = None
+
+
+def _is_loopback_host(host: object) -> bool:
+    """Return True only for explicit loopback connect targets."""
+    if isinstance(host, (bytes, bytearray)):
+        try:
+            host = host.decode("ascii")
+        except UnicodeDecodeError:
+            return False
+    if not isinstance(host, str):
+        return False
+    normalized = host.strip()
+    if not normalized:
+        return False
+    if normalized.lower() == "localhost":
+        return True
+    candidate = normalized.split("%", 1)[0]
+    try:
+        return ipaddress.ip_address(candidate).is_loopback
+    except ValueError:
+        return False
+
+
+def _install_offline_socket_guard() -> None:
+    global _ORIG_SOCKET_CONNECT, _ORIG_SOCKET_CONNECT_EX
+    if _ORIG_SOCKET_CONNECT is not None:
+        return
+
+    _ORIG_SOCKET_CONNECT = socket.socket.connect
+    _ORIG_SOCKET_CONNECT_EX = socket.socket.connect_ex
+
+    def _guarded_connect(
+        original_connect: Callable[..., Any],
+    ) -> Callable[..., Any]:
+        def connect(self: socket.socket, address: Any, *args: Any, **kwargs: Any) -> Any:
+            if (
+                os.environ.get("LIFE_INDEX_NO_NET") == "1"
+                and self.family in (socket.AF_INET, socket.AF_INET6)
+                and isinstance(address, tuple)
+                and address
+                and not _is_loopback_host(address[0])
+            ):
+                raise RuntimeError(
+                    f"Unexpected non-loopback network connection in test: {address!r}"
+                )
+            return original_connect(self, address, *args, **kwargs)
+
+        return connect
+
+    socket.socket.connect = _guarded_connect(_ORIG_SOCKET_CONNECT)  # type: ignore[method-assign]
+    socket.socket.connect_ex = _guarded_connect(  # type: ignore[method-assign]
+        _ORIG_SOCKET_CONNECT_EX
+    )
+
+
+def _restore_offline_socket_guard() -> None:
+    global _ORIG_SOCKET_CONNECT, _ORIG_SOCKET_CONNECT_EX
+    if _ORIG_SOCKET_CONNECT is not None:
+        socket.socket.connect = _ORIG_SOCKET_CONNECT  # type: ignore[method-assign]
+        _ORIG_SOCKET_CONNECT = None
+    if _ORIG_SOCKET_CONNECT_EX is not None:
+        socket.socket.connect_ex = _ORIG_SOCKET_CONNECT_EX  # type: ignore[method-assign]
+        _ORIG_SOCKET_CONNECT_EX = None
+
+
+_install_offline_socket_guard()
 
 
 # ============================================================
@@ -108,6 +198,7 @@ def isolated_data_dir(tmp_path: Path) -> Generator[Path, None, None]:
     # 重置向量索引全局实例（如果已加载）
     try:
         import tools.lib.vector_index_simple as vec_module
+
         vec_module._index_instance = None
     except ImportError:
         pass
@@ -124,6 +215,7 @@ def isolated_data_dir(tmp_path: Path) -> Generator[Path, None, None]:
         # 重置向量索引全局实例
         try:
             import tools.lib.vector_index_simple as vec_module
+
             vec_module._index_instance = None
         except ImportError:
             pass

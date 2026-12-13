@@ -156,6 +156,8 @@ class TestDetectDataState:
         assert "scan failed" in state["migration_check_error"]
 
     def test_pypi_newer_than_local_reports_update_available(self, tmp_path, monkeypatch):
+        # Mocked-online test: the session defaults LIFE_INDEX_NO_NET=1.
+        monkeypatch.delenv("LIFE_INDEX_NO_NET", raising=False)
         monkeypatch.setattr(_mod, "_get_installed_version", lambda: "1.3.1")
         monkeypatch.setattr(_mod, "_get_manifest_version", lambda: "1.3.1")
         monkeypatch.setattr(_mod, "_detect_install_type", lambda: "package")
@@ -173,6 +175,8 @@ class TestDetectDataState:
         assert state["freshness_error"] is None
 
     def test_pypi_lookup_failure_reports_unknown_without_crashing(self, tmp_path, monkeypatch):
+        # Mocked-online test: the session defaults LIFE_INDEX_NO_NET=1.
+        monkeypatch.delenv("LIFE_INDEX_NO_NET", raising=False)
         monkeypatch.setattr(_mod, "_get_installed_version", lambda: "1.3.1")
         monkeypatch.setattr(_mod, "_get_manifest_version", lambda: "1.3.1")
         monkeypatch.setattr(_mod, "_detect_install_type", lambda: "editable")
@@ -221,6 +225,8 @@ class TestDetectDataState:
         assert checkout == Path(_mod.__file__).resolve().parents[2]
 
     def test_git_behind_same_version_reports_update_available(self, tmp_path, monkeypatch):
+        # Mocked-online test: the session defaults LIFE_INDEX_NO_NET=1.
+        monkeypatch.delenv("LIFE_INDEX_NO_NET", raising=False)
         monkeypatch.setattr(_mod, "_query_latest_release", lambda: "1.3.4")
         origin = tmp_path / "origin"
         checkout = tmp_path / "checkout"
@@ -251,6 +257,8 @@ class TestDetectDataState:
         assert freshness["suggested_refresh_step"] == "life-index upgrade --plan --json"
 
     def test_git_freshness_never_fetches_or_updates_refs(self, tmp_path, monkeypatch):
+        # Mocked-online test: the session defaults LIFE_INDEX_NO_NET=1.
+        monkeypatch.delenv("LIFE_INDEX_NO_NET", raising=False)
         checkout = tmp_path / "checkout"
         checkout.mkdir()
         commands: list[list[str]] = []
@@ -275,6 +283,8 @@ class TestDetectDataState:
         assert "life-index upgrade --plan --json" in freshness["git_error"]
 
     def test_package_install_without_git_keeps_version_only_freshness(self, monkeypatch):
+        # Mocked-online test: the session defaults LIFE_INDEX_NO_NET=1.
+        monkeypatch.delenv("LIFE_INDEX_NO_NET", raising=False)
         monkeypatch.setattr(_mod, "_query_latest_release", lambda: "1.3.4")
 
         freshness = _mod._detect_release_freshness(
