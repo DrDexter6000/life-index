@@ -8,9 +8,6 @@ import os
 import sys
 
 import pytest
-import yaml
-
-from tools.eval.private_data import get_golden_rejection_queries_path
 
 MODULES_TO_RELOAD = [
     "tools.lib.paths",
@@ -88,16 +85,6 @@ TEST_JOURNALS = [
         "topic": "work",
     },
 ]
-
-
-@pytest.fixture(scope="module")
-def rejection_queries() -> list[dict]:
-    path = get_golden_rejection_queries_path()
-    if not path.exists():
-        pytest.skip("local/private rejection query set not present in public checkout")
-    with path.open("r", encoding="utf-8") as file:
-        data = yaml.safe_load(file)
-    return data["queries"]
 
 
 @pytest.fixture(scope="module")
@@ -197,49 +184,4 @@ def test_completely_irrelevant_query_sets_no_confident_match(search_func) -> Non
     assert all(item.get("confidence") in {"low", "medium", "none"} for item in merged), (
         "Completely irrelevant query should not yield high-confidence results: "
         f"{_titles_and_confidence(merged)}"
-    )
-
-
-def test_golden_rejection_queries_keep_phase2_pass_rate(
-    rejection_queries: list[dict], search_func
-) -> None:
-    passed = 0
-    failed: list[dict[str, object]] = []
-
-    for item in rejection_queries:
-        result = search_func(query=item["query"], level=3)
-        merged = result.get("merged_results", [])
-        expected = item["expected"]
-
-        ok = True
-        if "max_results" in expected and len(merged) > expected["max_results"]:
-            ok = False
-        if expected.get("require_no_confident_match") and not result.get(
-            "no_confident_match", False
-        ):
-            ok = False
-
-        if ok:
-            passed += 1
-        else:
-            failed.append(
-                {
-                    "id": item["id"],
-                    "query": item["query"],
-                    "results": len(merged),
-                    "no_confident_match": result.get("no_confident_match"),
-                }
-            )
-
-    total = len(rejection_queries)
-    rate = passed / total if total else 0.0
-
-    assert rate >= 0.90, (
-        f"Rejection pass-rate {rate:.1%} ({passed}/{total}) < 90% threshold.\n"
-        f"Failed queries:\n"
-        + "\n".join(
-            f"  {item['id']}: '{item['query']}' → {item['results']} results, "
-            f"no_confident_match={item['no_confident_match']}"
-            for item in failed
-        )
     )

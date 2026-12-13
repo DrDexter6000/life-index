@@ -950,6 +950,7 @@ def test_one_pytest_invocation_per_leg_coverage_only_on_the_native_leg(gate):
     native = pytest_calls[0]
     assert "--cov=tools" in native.argv
     assert "--timeout=600" in native.argv
+    assert "--ignore=tests/benchmark" in native.argv  # benchmarks stay out of the gate
     assert "tests" in native.argv
 
     if os.name == "nt":
@@ -961,6 +962,7 @@ def test_one_pytest_invocation_per_leg_coverage_only_on_the_native_leg(gate):
         assert len(leg_scripts) == 1
         script = leg_scripts[0].argv[-1]
         assert script.count("-m pytest tests") == 1  # one invocation in the Linux leg
+        assert "--ignore=tests/benchmark" in script
         assert "--cov" not in script  # and it collects no coverage
 
 

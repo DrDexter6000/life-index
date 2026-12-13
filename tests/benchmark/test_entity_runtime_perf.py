@@ -3,7 +3,8 @@
 Entity Runtime View performance baseline tests — Round 7 Phase 1 Task 5.
 
 Validates that runtime view construction and repeated lookup remain fast
-relative to the existing entity graph performance thresholds.
+relative to the existing entity graph performance thresholds. Correctness of
+the runtime view lives in tests/unit/test_entity_runtime_view.py.
 """
 
 from __future__ import annotations
@@ -84,13 +85,3 @@ class TestEntityRuntimePerformance:
         per_lookup_ms = elapsed_ms / 1000
         print(f"\n[500 entities] Per-lookup: {per_lookup_ms:.4f}ms")
         assert per_lookup_ms < 1, f"Per-lookup {per_lookup_ms}ms exceeds 1ms"
-
-    def test_runtime_view_reverse_lookup_correctness(self, tmp_path: Path) -> None:
-        """Verify reverse relationships are correct under load."""
-        entities = _generate_entities(100)
-        view = build_runtime_view(entities)
-
-        # entity_0 has relationship to entity_1
-        assert "entity_1" in view.reverse_relationships
-        reverse = view.reverse_relationships["entity_1"]
-        assert ("entity_0", "friend") in reverse

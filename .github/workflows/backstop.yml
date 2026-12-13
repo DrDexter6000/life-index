@@ -74,7 +74,7 @@ jobs:
 
       - name: Full test suite
         if: ${{ !cancelled() }}
-        run: pytest tests -v --timeout=600
+        run: pytest tests --ignore=tests/benchmark -v --timeout=600
 
       - name: Build wheel and sdist
         if: ${{ !cancelled() }}

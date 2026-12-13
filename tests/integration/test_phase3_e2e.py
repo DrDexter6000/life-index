@@ -8,9 +8,6 @@ import os
 import sys
 
 import pytest
-import yaml
-
-from tools.eval.private_data import get_golden_rejection_queries_path
 
 MODULES_TO_RELOAD = [
     "tools.lib.paths",
@@ -92,16 +89,6 @@ TEST_JOURNALS = [
 
 
 @pytest.fixture(scope="module")
-def rejection_queries() -> list[dict]:
-    path = get_golden_rejection_queries_path()
-    if not path.exists():
-        pytest.skip("local/private rejection query set not present in public checkout")
-    with path.open("r", encoding="utf-8") as file:
-        data = yaml.safe_load(file)
-    return data["queries"]
-
-
-@pytest.fixture(scope="module")
 def search_func(tmp_path_factory: pytest.TempPathFactory):
     """Build isolated corpus and return hierarchical_search."""
     tmp = tmp_path_factory.mktemp("life_index_phase3_e2e")
@@ -176,48 +163,6 @@ def test_edge_computing_query_keeps_expected_top1(search_func) -> None:
     assert len(merged) >= 1, "Expected at least one result for '边缘计算'"
     assert merged[0].get("title") == "Life Index 架构重构", (
         "Top-1 for '边缘计算' regressed: " f"{_titles_and_confidence(merged)}"
-    )
-
-
-def test_golden_rejection_queries_pass_rate_stays_at_or_above_90_percent(
-    rejection_queries: list[dict], search_func
-) -> None:
-    passed = 0
-    failed: list[dict[str, object]] = []
-
-    for item in rejection_queries:
-        result = search_func(query=item["query"], level=3)
-        merged = result.get("merged_results", [])
-        expected = item["expected"]
-
-        ok = True
-        if "max_results" in expected and len(merged) > expected["max_results"]:
-            ok = False
-        if expected.get("require_no_confident_match") and not result.get(
-            "no_confident_match", False
-        ):
-            ok = False
-
-        if ok:
-            passed += 1
-        else:
-            failed.append(
-                {
-                    "id": item["id"],
-                    "query": item["query"],
-                    "results": len(merged),
-                    "no_confident_match": result.get("no_confident_match"),
-                    "titles": _titles_and_confidence(merged),
-                }
-            )
-
-    total = len(rejection_queries)
-    rate = passed / total if total else 0.0
-
-    assert rate >= 0.90, f"Rejection pass-rate {rate:.1%} ({passed}/{total}) < 90%.\n" + "\n".join(
-        f"  {item['id']}: '{item['query']}' → {item['results']} results, "
-        f"no_confident_match={item['no_confident_match']}, titles={item['titles']}"
-        for item in failed
     )
 
 

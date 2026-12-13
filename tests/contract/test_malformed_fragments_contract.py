@@ -2,10 +2,15 @@
 """Contract: one malformed fragment never breaks a search, index, health or verify.
 
 Every shape in :data:`SHAPES` is written next to a second, valid fragment and
-then driven through every operation a user or agent can reach: a full rebuild, an
-incremental rebuild after the file changed, a level-3 token search (twice) and
-the same search through the CLI, ``index --check``, ``health``, ``verify``, the
-event detectors, ``timeline``, ``on-this-day``, ``edit`` and ``index --rebuild``.
+then driven in-process through every core operation: a full rebuild, an
+incremental rebuild after the file changed, a level-3 token search (twice),
+the FTS row check, the event detectors, the fallback content scan and
+``edit``. The CLI command surface (``search``, ``index --check``, ``health``,
+``verify``, ``timeline``, ``on-this-day``, ``index --rebuild``) costs one
+subprocess per command, so it is driven by one
+representative per behavior class: :data:`SHAPE_BEHAVIOR_CLASSES` partitions
+the 41 shapes into 14 equivalence classes and
+:data:`CLI_REPRESENTATIVE_SHAPES` names one representative per class.
 
 For every cell the requirement is the same:
 
@@ -119,6 +124,73 @@ SHAPES: dict[str, bytes] = {
 }
 
 
+# The CLI surface costs one subprocess per command, so it is exercised by one
+# representative per behavior class: a shape lands in the same class when the
+# pipeline treats it the same way at every step the CLI commands can observe
+# (parsability, metadata, FTS row, refusal rules). This partition is
+# pinned by test_every_malformed_shape_maps_to_a_cli_behavior_class: it must
+# cover every key of SHAPES exactly once.
+SHAPE_BEHAVIOR_CLASSES: dict[str, tuple[str, ...]] = {
+    "no_frontmatter": ("no_frontmatter", "empty_frontmatter", "unclosed_frontmatter"),
+    "invalid_yaml": ("invalid_yaml", "list_root", "scalar_root"),
+    "date_impossible": ("date_impossible", "date_missing"),
+    "date_number": ("date_number", "date_list"),
+    "title_mapping": (
+        "title_mapping",
+        "title_list",
+        "title_number",
+        "title_boolean",
+        "title_null",
+        "topic_mapping",
+        "topic_list_mapping",
+        "topic_null",
+        "tags_scalar",
+        "tags_mapping",
+        "tags_list_mapping",
+        "tags_null",
+        "people_scalar",
+        "people_mapping",
+        "people_list_mapping",
+        "people_null",
+        "mood_scalar",
+        "mood_mapping",
+        "mood_list_mapping",
+        "mood_null",
+    ),
+    "topic_scalar": ("topic_scalar",),
+    "links_mapping_item": ("links_mapping_item",),
+    "recursive_alias": ("recursive_alias",),
+    "lone_surrogate": ("lone_surrogate",),
+    "not_utf8": ("not_utf8",),
+    "utf8_bom": ("utf8_bom",),
+    "crlf": ("crlf",),
+    "non_string_key_number": (
+        "non_string_key_number",
+        "non_string_key_boolean",
+        "non_string_key_null",
+    ),
+    "private_key_only": ("private_key_only",),
+}
+
+# One representative per class: the class key itself.
+CLI_REPRESENTATIVE_SHAPES: tuple[str, ...] = tuple(SHAPE_BEHAVIOR_CLASSES)
+
+# Observable verify --json exit-code branch per CLI representative:
+# these representatives miss a valid date/frontmatter so verify exits 1 by design;
+# all other representatives exit 0.
+CLI_VERIFY_EXIT_ONE = frozenset(
+    {
+        "no_frontmatter",
+        "invalid_yaml",
+        "date_impossible",
+        "recursive_alias",
+        "not_utf8",
+        "utf8_bom",
+        "private_key_only",
+    }
+)
+
+
 # The edit step's contract: these shapes cannot be rewritten without loss, so
 # edit refuses them with E0202 and leaves the bytes alone. Every other shape
 # (except the non-UTF-8 file, which is refused with E0200) must still edit.
@@ -212,9 +284,8 @@ def _check_fts_row(data_dir: Path, malformed_path: Path, failures: list[str]) ->
 
 
 @pytest.mark.parametrize("shape", sorted(SHAPES))
-def test_malformed_fragment_survives_every_operation(  # noqa: C901 - one cell per operation
-    isolated_data_dir, shape
-):
+def test_malformed_fragment_survives_every_operation(isolated_data_dir, shape):
+    """Every in-process core operation survives the shape (no CLI subprocesses)."""
     from tools.build_index import build_all
     from tools.edit_journal import edit_journal
     from tools.search_journals.core import hierarchical_search
@@ -281,48 +352,12 @@ def test_malformed_fragment_survives_every_operation(  # noqa: C901 - one cell p
                 f"hierarchical_search(valid): valid fragment missing {sorted(valid_paths)}"
             )
 
-    # 4. The same search through the CLI.
-    cli_search = _step(
-        failures,
-        "cli search",
-        lambda: _run_cli("search", "--query", TOKEN, "--level", "3"),
-    )
-    if cli_search is not None:
-        payload = _cli_json(cli_search, "cli search", failures)
-        if payload is not None:
-            if payload.get("success") is not True:
-                failures.append(f"cli search: error envelope {payload.get('error')!r}")
-            dumped = json.dumps(payload.get("merged_results") or [], ensure_ascii=False)
-            if DATE not in dumped:
-                failures.append("cli search: malformed fragment missing from the response")
-
     # The hit comes from the fragment's own FTS row (not from the fallback scan).
     _check_fts_row(isolated_data_dir, malformed_path, failures)
 
-    # 5. Read-only checks on a current index.
+    # 4. Event detectors on a current index.
     _step(failures, "settle", lambda: build_all(incremental=True))
 
-    index_check = _step(failures, "index --check", lambda: _run_cli("index", "--check"))
-    if index_check is not None:
-        payload = _cli_json(index_check, "index --check", failures)
-        if payload is not None and payload.get("healthy") is not True:
-            failures.append(f"index --check: unhealthy {payload.get('issues')}")
-
-    health = _step(failures, "health", lambda: _run_cli("health"))
-    if health is not None:
-        payload = _cli_json(health, "health", failures)
-        if payload is not None and payload.get("success") is not True:
-            failures.append(f"health: error envelope {payload.get('error')!r}")
-
-    verify = _step(failures, "verify --json", lambda: _run_cli("verify", "--json"))
-    if verify is not None:
-        # verify reports missing required fields as warnings and exits 1 by
-        # design; only a crash or a non-JSON result is a defect here.
-        payload = _cli_json(verify, "verify --json", failures)
-        if payload is not None and not isinstance(payload.get("checks"), list):
-            failures.append(f"verify: unexpected envelope {sorted(payload)}")
-
-    # 6. Event detectors.
     def events():
         from tools.lib.event_detectors import register_all_detectors
         from tools.lib.events import detect_events
@@ -335,39 +370,10 @@ def test_malformed_fragment_survives_every_operation(  # noqa: C901 - one cell p
 
     _step(failures, "event detectors", events)
 
-    # 7. timeline / on-this-day for that date.
-    timeline = _step(
-        failures, "timeline", lambda: _run_cli("timeline", "--range", "2026-03", "2026-03")
-    )
-    if timeline is not None:
-        payload = _cli_json(timeline, "timeline", failures)
-        if payload is not None and payload.get("success") is not True:
-            failures.append(f"timeline: error envelope {payload.get('error')!r}")
-
-    timeline_topic = _step(
-        failures,
-        "timeline --topic",
-        lambda: _run_cli("timeline", "--range", "2026-03", "2026-03", "--topic", "work"),
-    )
-    if timeline_topic is not None:
-        payload = _cli_json(timeline_topic, "timeline --topic", failures)
-        if payload is not None and payload.get("success") is not True:
-            failures.append(f"timeline --topic: error envelope {payload.get('error')!r}")
-
-    on_this_day = _step(
-        failures,
-        "on-this-day",
-        lambda: _run_cli("on-this-day", "--date", DATE, "--years-back", "3", "--json"),
-    )
-    if on_this_day is not None:
-        payload = _cli_json(on_this_day, "on-this-day", failures)
-        if payload is not None and payload.get("success") is not True:
-            failures.append(f"on-this-day: error envelope {payload.get('error')!r}")
-
-    # 8. The fallback content scan must not raise on any shape.
+    # 5. The fallback content scan must not raise on any shape.
     _step(failures, "l3_content fallback scan", lambda: search_l3_content(TOKEN))
 
-    # 9. Edit one field.
+    # 6. Edit one field.
     before_edit = malformed_path.read_bytes()
     edit_result = _step(
         failures,
@@ -399,7 +405,132 @@ def test_malformed_fragment_survives_every_operation(  # noqa: C901 - one cell p
         elif refused:
             failures.append(f"edit: error envelope {edit_result.get('error')!r}")
 
-    # 10. Full rebuild through the CLI.
+    assert not failures, f"shape {shape!r} broke an operation:\n" + "\n".join(failures)
+
+
+def test_every_malformed_shape_maps_to_a_cli_behavior_class():
+    """The behavior classes partition SHAPES; the representatives are the class keys."""
+    seen = [shape for members in SHAPE_BEHAVIOR_CLASSES.values() for shape in members]
+    assert len(seen) == len(set(seen)), "a shape appears in more than one behavior class"
+    assert set(seen) == set(SHAPES), "behavior classes do not cover every shape exactly"
+    for representative, members in SHAPE_BEHAVIOR_CLASSES.items():
+        assert representative in members, f"{representative} does not lead its own class"
+    assert set(CLI_REPRESENTATIVE_SHAPES) == set(SHAPE_BEHAVIOR_CLASSES)
+
+
+@pytest.mark.parametrize("shape", CLI_REPRESENTATIVE_SHAPES)
+def test_malformed_fragment_cli_survives_representative_shapes(isolated_data_dir, shape):
+    """One representative per behavior class drives the whole CLI command surface."""
+    from tools.build_index import build_all
+    from tools.edit_journal import edit_journal
+
+    _write_fragments(SHAPES[shape])
+    malformed_path, _valid_path = _paths()
+    failures: list[str] = []
+
+    assert build_all(incremental=False)["success"] is True
+
+    # 1. The same token search through the CLI.
+    cli_search = _step(
+        failures,
+        "cli search",
+        lambda: _run_cli("search", "--query", TOKEN, "--level", "3"),
+    )
+    if cli_search is not None:
+        payload = _cli_json(cli_search, "cli search", failures)
+        if payload is not None:
+            if payload.get("success") is not True:
+                failures.append(f"cli search: error envelope {payload.get('error')!r}")
+            dumped = json.dumps(payload.get("merged_results") or [], ensure_ascii=False)
+            if DATE not in dumped:
+                failures.append("cli search: malformed fragment missing from the response")
+
+    # 2. Read-only checks on a current index.
+    _step(failures, "settle", lambda: build_all(incremental=True))
+
+    index_check = _step(failures, "index --check", lambda: _run_cli("index", "--check"))
+    if index_check is not None:
+        payload = _cli_json(index_check, "index --check", failures)
+        if payload is not None and payload.get("healthy") is not True:
+            failures.append(f"index --check: unhealthy {payload.get('issues')}")
+
+    health = _step(failures, "health", lambda: _run_cli("health"))
+    if health is not None:
+        payload = _cli_json(health, "health", failures)
+        if payload is not None and payload.get("success") is not True:
+            failures.append(f"health: error envelope {payload.get('error')!r}")
+
+    verify = _step(failures, "verify --json", lambda: _run_cli("verify", "--json"))
+    if verify is not None:
+        # verify reports missing required fields as warnings and exits 1 by
+        # design; pin the expected exit branch per representative class.
+        expected_verify_rc = 1 if shape in CLI_VERIFY_EXIT_ONE else 0
+        if verify.returncode != expected_verify_rc:
+            failures.append(f"verify: expected exit {expected_verify_rc}, got {verify.returncode}")
+        payload = _cli_json(verify, "verify --json", failures)
+        if payload is not None and not isinstance(payload.get("checks"), list):
+            failures.append(f"verify: unexpected envelope {sorted(payload)}")
+
+    # 3. timeline / on-this-day for that date.
+    timeline = _step(
+        failures, "timeline", lambda: _run_cli("timeline", "--range", "2026-03", "2026-03")
+    )
+    if timeline is not None:
+        payload = _cli_json(timeline, "timeline", failures)
+        if payload is not None and payload.get("success") is not True:
+            failures.append(f"timeline: error envelope {payload.get('error')!r}")
+
+    timeline_topic = _step(
+        failures,
+        "timeline --topic",
+        lambda: _run_cli("timeline", "--range", "2026-03", "2026-03", "--topic", "work"),
+    )
+    if timeline_topic is not None:
+        payload = _cli_json(timeline_topic, "timeline --topic", failures)
+        if payload is not None:
+            if payload.get("success") is not True:
+                failures.append(f"timeline --topic: error envelope {payload.get('error')!r}")
+            elif shape == "links_mapping_item":
+                dumped = json.dumps(payload, ensure_ascii=False)
+                if DATE not in dumped:
+                    failures.append(
+                        "timeline --topic work: links_mapping_item missing from results"
+                    )
+
+    if shape == "topic_scalar":
+        timeline_life = _step(
+            failures,
+            "timeline --topic life",
+            lambda: _run_cli("timeline", "--range", "2026-03", "2026-03", "--topic", "life"),
+        )
+        if timeline_life is not None:
+            payload = _cli_json(timeline_life, "timeline --topic life", failures)
+            if payload is not None:
+                if payload.get("success") is not True:
+                    failures.append(
+                        f"timeline --topic life: error envelope {payload.get('error')!r}"
+                    )
+                elif DATE not in json.dumps(payload, ensure_ascii=False):
+                    failures.append("timeline --topic life: topic_scalar missing from results")
+
+    on_this_day = _step(
+        failures,
+        "on-this-day",
+        lambda: _run_cli("on-this-day", "--date", DATE, "--years-back", "3", "--json"),
+    )
+    if on_this_day is not None:
+        payload = _cli_json(on_this_day, "on-this-day", failures)
+        if payload is not None and payload.get("success") is not True:
+            failures.append(f"on-this-day: error envelope {payload.get('error')!r}")
+
+    # 4. Edit one field, then run a full rebuild through the CLI so the
+    # post-edit file state is also exercised by index --rebuild.
+    _step(
+        failures,
+        "edit before cli rebuild",
+        lambda: edit_journal(journal_path=malformed_path, frontmatter_updates={"weather": "sunny"}),
+    )
+
     cli_rebuild = _step(
         failures, "index --rebuild", lambda: _run_cli("index", "--rebuild", "--json")
     )
@@ -412,7 +543,7 @@ def test_malformed_fragment_survives_every_operation(  # noqa: C901 - one cell p
             if cli_rebuild.returncode != 0:
                 failures.append(f"index --rebuild: exit {cli_rebuild.returncode}")
 
-    assert not failures, f"shape {shape!r} broke an operation:\n" + "\n".join(failures)
+    assert not failures, f"shape {shape!r} broke a CLI operation:\n" + "\n".join(failures)
 
 
 def _hit_paths(response, key: str = "merged_results") -> set[str]:

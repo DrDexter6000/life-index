@@ -430,7 +430,16 @@ def sentinel_check() -> Check:
 
 
 def pytest_argv(junit: Path, basetemp: Path, *, coverage: bool) -> list[str]:
-    argv = [sys.executable, "-m", "pytest", "tests", f"--timeout={PER_TEST_TIMEOUT}"]
+    # tests/benchmark stays out of the gate: the slow performance baselines run
+    # through `pytest tests/benchmark` (locally or via benchmark.yml) instead.
+    argv = [
+        sys.executable,
+        "-m",
+        "pytest",
+        "tests",
+        "--ignore=tests/benchmark",
+        f"--timeout={PER_TEST_TIMEOUT}",
+    ]
     if coverage:
         argv += ["--cov=tools", "--cov-report=term-missing"]
     argv += [f"--basetemp={basetemp}", f"--junitxml={junit}"]
@@ -725,7 +734,7 @@ def linux_leg_script(sha: str, git_source_wsl: str) -> str:
         "PYTHONIOENCODING=utf-8 "
         'LIFE_INDEX_INDEX_FTS_ONLY=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$TMP/repo" '
         f"timeout --kill-after=30 {LEG_TIMEOUT}s "
-        '"$VENV/bin/python" -m pytest tests '
+        '"$VENV/bin/python" -m pytest tests --ignore=tests/benchmark '
         f"--timeout={PER_TEST_TIMEOUT} "
         '--basetemp="$TMP/basetemp" --junitxml="$TMP/junit.xml"\n'
         "RC=$?\n"
@@ -1480,7 +1489,8 @@ def print_inventory(*, fast: bool, no_linux: bool) -> int:
             else:
                 print(
                     f"  {number}. tests:linux           WSL Python 3.11 ({WSL_VENV}),"
-                    f" env -i: python -m pytest tests --timeout={PER_TEST_TIMEOUT}"
+                    f" env -i: python -m pytest tests --ignore=tests/benchmark"
+                    f" --timeout={PER_TEST_TIMEOUT}"
                 )
         else:
             print("         (single-leg host: the gate runs on Linux/macOS, no WSL leg)")

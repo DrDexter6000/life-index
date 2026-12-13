@@ -8,6 +8,19 @@ Versioning follows [`docs/VERSIONING.md`](docs/VERSIONING.md). Earlier explorato
 
 ### What users get
 
+- **Pushes get the same guarantees faster: the slow benchmark suite no longer
+  runs in the push gate or the online backstop.** Both now run the test suite
+  with `--ignore=tests/benchmark`; the performance baselines stay runnable on
+  demand through `pytest tests/benchmark` and the weekly `benchmark.yml`
+  workflow. The malformed-fragment contract suite keeps covering all 41
+  shapes in-process and now exercises the CLI command surface once per
+  behavior class (14 representatives) instead of once per shape, cutting the
+  subprocess cost of the same contract. The private rejection-query eval is
+  consolidated into a single advisory test under `tests/eval/` that runs only
+  with an explicit opt-in (`LIFE_INDEX_RUN_PRIVATE_EVAL=1`, wired into
+  `scripts/run_eval_advisory.sh`), so a push never blocks on private eval
+  data and the shared test environment is no longer mutated by it.
+
 - **Automated tests, gate candidate/test legs, and the online backstop are
   offline by default (`LIFE_INDEX_NO_NET=1`), and weather lookup honors the
   same explicit offline opt-in.** Automated test runs and gate child

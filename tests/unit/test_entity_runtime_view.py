@@ -10,6 +10,7 @@ Validates that build_runtime_view produces correct:
 """
 
 from pathlib import Path
+from typing import Any
 
 from tools.lib.entity_runtime import (
     _expand_related_entities,
@@ -17,6 +18,28 @@ from tools.lib.entity_runtime import (
     load_runtime_view,
     resolve_via_runtime,
 )
+
+
+def _generate_entities(n: int) -> list[dict[str, Any]]:
+    """Generate n entities with aliases and relationships (correctness under load)."""
+    entities = []
+    for i in range(n):
+        entities.append(
+            {
+                "id": f"entity_{i}",
+                "type": "actor",
+                "primary_name": f"人物{i}",
+                "aliases": [f"P{i}", f"别名{i}"],
+                "attributes": {},
+                "relationships": [
+                    {
+                        "target": f"entity_{(i + 1) % n}",
+                        "relation": "friend",
+                    }
+                ],
+            }
+        )
+    return entities
 
 
 def _sample_graph() -> list[dict]:
@@ -115,6 +138,16 @@ class TestBuildRuntimeView:
 
         # wife-001 has no incoming relationships
         assert view.reverse_relationships.get("wife-001", []) == []
+
+    def test_runtime_view_reverse_lookup_correctness(self) -> None:
+        """Verify reverse relationships are correct under load."""
+        entities = _generate_entities(100)
+        view = build_runtime_view(entities)
+
+        # entity_0 has relationship to entity_1
+        assert "entity_1" in view.reverse_relationships
+        reverse = view.reverse_relationships["entity_1"]
+        assert ("entity_0", "friend") in reverse
 
     def test_entities_stored(self) -> None:
         view = build_runtime_view(_sample_graph())

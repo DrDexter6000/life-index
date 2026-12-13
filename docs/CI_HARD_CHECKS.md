@@ -64,7 +64,10 @@ same run, the threshold staying owned by `pyproject.toml` — plus, on
 Windows, the same test suite on Python 3.11 inside WSL on its own clone,
 running pytest from inside that clone on the WSL filesystem (never against
 the caller's working tree through /mnt) and writing no bytecode outside
-its own temporary directory.
+its own temporary directory. The suite excludes `tests/benchmark/`
+(`--ignore=tests/benchmark`): the slow performance baselines are not a
+push blocker and keep running on demand through `pytest tests/benchmark`
+and `.github/workflows/benchmark.yml`.
 
 Every process that runs candidate code — static checks, sentinel and test
 legs alike — gets one sanitized environment: nothing inherited that starts
@@ -125,7 +128,8 @@ offline too. It runs the gate's own static
 inventory (`python scripts/gate.py --fast` with the push's outgoing range;
 with no usable base — first push or manual dispatch — the head commit
 against its first parent, and the log says so), then the sentinel, the
-full suite and the package smoke, each even when an earlier step failed
+full suite (also without `tests/benchmark/`, like the push gate) and the
+package smoke, each even when an earlier step failed
 (`if: !cancelled()`), so a red fast pass cannot hide the rest.
 
 How a red backstop gets seen: the gate's preflight prints the conclusion
