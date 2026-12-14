@@ -9,9 +9,10 @@ the journals lock; the two therefore cannot disagree about what "the day" is.
 The rules it implements are stated once in ``docs/ARCHITECTURE.md`` (*Day
 attribution and ordering* and *Digest snapshot problems*):
 
-- the day's fragments live in the month folders of ``D`` and ``D + 1`` (one
-  folder when the months coincide), because a fragment is *filed* by its wall
-  clock's month and *attributed* by ``(wall clock - day boundary).date()``;
+- the day's fragments live in the month folder of ``D`` (under the natural-day
+  boundary ``00:00``; a stored digest with a legacy non-``00:00`` boundary
+  keeps its own ``D`` + ``D + 1`` window), because a fragment is *filed* by its
+  wall clock's month and *attributed* by ``(wall clock - day boundary).date()``;
 - each candidate file's bytes are read once and fingerprinted from those same
   bytes;
 - a day is not writable while any problem exists, and a fragment is never
@@ -27,7 +28,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from ..lib.config import DayBoundaryConfigError, get_day_boundary
+from ..lib.config import DEFAULT_DAY_BOUNDARY, canonical_day_boundary
 from ..lib.entry_id import classify_stored_entry_id
 from ..lib.errors import ErrorCode
 from ..lib.fragment_notes import split_fragment_notes
@@ -35,11 +36,10 @@ from ..lib.frontmatter import parse_frontmatter
 from ..lib.journal_files import JournalFileKind, iter_journal_files_of_kind
 from ..lib.paths import get_journals_dir
 from ..lib.revisions import list_digest_revisions
-from .attribution import Attribution, attribute_fragment
+from .attribution import Attribution, attribute_fragment, parse_day_boundary
 from .files import (
     DigestFileReadError,
     InvalidDigestInput,
-    day_boundary_error_envelope,
     digest_day,
     digest_month_parts,
     digest_path,
@@ -82,6 +82,12 @@ class FragmentInput:
                 **self.attribution.to_dict(),
                 "folder_month": self.attribution.folder_month,
             },
+            # Stored factual fields, exposed as stored (never guessed): a raw
+            # fragment keeps its original facts, and the digest body may state
+            # them. Interpretation still belongs to the host agent.
+            "location": self.metadata.get("location"),
+            "place": self.metadata.get("place"),
+            "weather": self.metadata.get("weather"),
             "text": notes.original_text,
             "notes": [note.to_dict() for note in notes.notes],
             "reply_to": self.metadata.get("reply_to"),
@@ -150,46 +156,61 @@ class DaySnapshot:
 UNATTRIBUTABLE = "unattributable"
 
 
-def day_month_keys(day: str) -> set[str]:
-    """The ``YYYY/MM`` folders a day's own fragments may sit in (``D``, ``D + 1``).
+def day_month_keys(day: str, day_boundary: str = DEFAULT_DAY_BOUNDARY) -> set[str]:
+    """The ``YYYY/MM`` folders a day's own fragments may sit in.
 
     This is the one folder rule: it is expressed once (from the attributed day)
     and everything that needs "the day's folders" — the day scan, the archive
     pass of ``pending`` and the staleness pass of ``show`` — derives from it.
+
+    Under the natural-day boundary ``00:00`` a fragment's attributed day is its
+    wall-clock date, so the window is the single folder of that day's own
+    month. A legacy non-``00:00`` boundary (the stored boundary of an existing
+    digest) shifts early-morning fragments to the previous day, so its window
+    is ``D`` and ``D + 1``'s months — one folder when the months coincide.
     """
     keys = {"/".join(digest_month_parts(day))}
-    next_day = (digest_day(day) + timedelta(days=1)).isoformat()
-    keys.add("/".join(digest_month_parts(next_day)))
+    if parse_day_boundary(day_boundary) > timedelta():
+        next_day = (digest_day(day) + timedelta(days=1)).isoformat()
+        keys.add("/".join(digest_month_parts(next_day)))
     return keys
 
 
-def day_month_folders(day: str) -> list[Path]:
-    """The month folders a day's fragments may sit in (``D`` and ``D + 1``)."""
+def day_month_folders(day: str, day_boundary: str = DEFAULT_DAY_BOUNDARY) -> list[Path]:
+    """The month folders a day's fragments may sit in under ``day_boundary``."""
     journals_dir = get_journals_dir()
-    return [journals_dir.joinpath(*key.split("/")) for key in sorted(day_month_keys(day))]
+    return [
+        journals_dir.joinpath(*key.split("/"))
+        for key in sorted(day_month_keys(day, day_boundary))
+    ]
 
 
-def day_folder_rel_paths(day: str) -> list[str]:
-    """The same two folders as data-directory-relative ``/``-paths."""
+def day_folder_rel_paths(day: str, day_boundary: str = DEFAULT_DAY_BOUNDARY) -> list[str]:
+    """The day's own folders under ``day_boundary``, as data-relative paths."""
     journals_dir = get_journals_dir()
-    folders = [journals_dir.joinpath(*key.split("/")) for key in sorted(day_month_keys(day))]
+    folders = [
+        journals_dir.joinpath(*key.split("/"))
+        for key in sorted(day_month_keys(day, day_boundary))
+    ]
     return [rel_path_of(folder) for folder in folders]
 
 
 def day_folder_problems(
     day: str,
     *,
+    day_boundary: str = DEFAULT_DAY_BOUNDARY,
     unreadable: Sequence[Mapping[str, Any]] = (),
     unattributable: Sequence[Mapping[str, Any]] = (),
     unreadable_directories: Sequence[Mapping[str, Any]] = (),
 ) -> list[dict[str, Any]]:
-    """Scan problems that belong to one day because they sit in its two folders.
+    """Scan problems that belong to one day because they sit in its folders.
 
-    ``scan_day`` reports every candidate in those folders it cannot read, and
-    every candidate it cannot attribute; a reader-side pass over the archive
-    must reach the same verdict for the same day, so both use this function.
+    ``scan_day`` reports every candidate in the day's folder window (under the
+    boundary the day is being evaluated under) it cannot read, and every
+    candidate it cannot attribute; a reader-side pass over the archive must
+    reach the same verdict for the same day, so both use this function.
     """
-    folders = set(day_folder_rel_paths(day))
+    folders = set(day_folder_rel_paths(day, day_boundary))
     problems: list[dict[str, Any]] = []
     for entry in unreadable:
         if _parent_folder(entry) in folders:
@@ -215,18 +236,20 @@ def _parent_folder(entry: Mapping[str, Any]) -> str:
     return path.rsplit("/", 1)[0] if "/" in path else ""
 
 
-def is_misfiled(record: FragmentInput) -> bool:
-    """Whether a fragment sits outside its attributed day's own two folders.
+def is_misfiled(record: FragmentInput, day_boundary: str = DEFAULT_DAY_BOUNDARY) -> bool:
+    """Whether a fragment sits outside its attributed day's own folder window.
 
     Such a fragment is invisible to ``scan_day``, so it is never part of the
     day for a write, a staleness report or a pending entry; ``pending`` lists it
-    in ``misfiled`` instead.
+    in ``misfiled`` instead. ``day_boundary`` must be the same boundary the
+    record's attribution was computed under (the boundary of the scan that
+    produced it).
     """
     day = record.attribution.day
     folder_month = record.attribution.folder_month
     if not day or folder_month is None:
         return False
-    return folder_month not in day_month_keys(day)
+    return folder_month not in day_month_keys(day, day_boundary)
 
 
 def _problem_sort_key(problem: dict[str, Any]) -> tuple[str, str]:
@@ -250,7 +273,7 @@ def scan_day(day: str, day_boundary: str) -> DaySnapshot:
     unreadable_paths: list[str] = []
     walk_unreadable: list[Path] = []
 
-    for folder in day_month_folders(day):
+    for folder in day_month_folders(day, day_boundary):
         for path in iter_journal_files_of_kind(
             folder, (JournalFileKind.FRAGMENT,), walk_unreadable
         ):
@@ -404,6 +427,10 @@ class ArchiveScan:
     misfiled one (a caller filters those with :func:`is_misfiled` — the field is
     here so a reader can report them without re-reading the file).
 
+    ``day_boundary`` is the boundary every ``attribution`` was computed under,
+    so a reader that needs a day under a different (stored) boundary
+    re-attributes with :func:`day_records_for_boundary` instead of guessing.
+
     ``unreadable`` are the fragment files the walk could not read or decode,
     ``unattributable`` the files it read but could not attribute, and
     ``unreadable_directories`` the folders it could not list. A caller must
@@ -411,6 +438,7 @@ class ArchiveScan:
     """
 
     records: tuple[FragmentInput, ...]
+    day_boundary: str = DEFAULT_DAY_BOUNDARY
     unreadable: tuple[dict[str, Any], ...] = ()
     unattributable: tuple[dict[str, Any], ...] = ()
     unreadable_directories: tuple[dict[str, Any], ...] = ()
@@ -433,12 +461,13 @@ class ArchiveScan:
         """The visible records grouped by attributed day (already in path order).
 
         Misfiled fragments are excluded: a day's set is exactly what
-        ``scan_day`` would read for that day, so ``pending``, ``show`` and
-        ``write`` can never disagree about it.
+        ``scan_day`` would read for that day under the scan's own
+        ``day_boundary``, so ``pending``, ``show`` and ``write`` can never
+        disagree about it.
         """
         grouped: dict[str, list[FragmentInput]] = {}
         for record in self.records:
-            if is_misfiled(record):
+            if is_misfiled(record, self.day_boundary):
                 continue
             grouped.setdefault(record.attribution.day, []).append(record)
         return grouped
@@ -468,10 +497,50 @@ def scan_archive(day_boundary: str) -> ArchiveScan:
         records.append(record)
     return ArchiveScan(
         records=tuple(records),
+        day_boundary=day_boundary,
         unreadable=tuple(unreadable),
         unattributable=tuple(unattributable),
         unreadable_directories=tuple({"path": rel_path_of(path)} for path in walk_unreadable),
     )
+
+
+def day_records_for_boundary(
+    archive: ArchiveScan, day: str, day_boundary: str
+) -> list[FragmentInput]:
+    """The archive records that are ``day``'s inputs under ``day_boundary``.
+
+    A reader that already walked the archive once (``digest pending``,
+    ``digest show``) reaches exactly the day set ``scan_day(day, day_boundary)``
+    would read by re-running the one pure attribution rule per record: the
+    record must sit in the day's own folder window under ``day_boundary`` and
+    attribute to ``day`` under it. When ``day_boundary`` is the scan's own
+    boundary the stored attribution is reused; otherwise it is recomputed from
+    the metadata already in memory — no file is opened a second time.
+    """
+    folders = day_month_keys(day, day_boundary)
+    selected: list[FragmentInput] = []
+    for record in archive.records:
+        if record.attribution.folder_month not in folders:
+            continue
+        if archive.day_boundary == day_boundary:
+            if record.attribution.day == day:
+                selected.append(record)
+            continue
+        attribution = attribute_fragment(record.path, record.metadata, day_boundary)
+        if attribution.day == day:
+            selected.append(
+                FragmentInput(
+                    digest_id=record.digest_id,
+                    path=record.path,
+                    rel_path=record.rel_path,
+                    sha256=record.sha256,
+                    metadata=record.metadata,
+                    body=record.body,
+                    attribution=attribution,
+                )
+            )
+    selected.sort(key=lambda item: (item.attribution.instant, item.rel_path))
+    return selected
 
 
 def snapshot_from_records(
@@ -547,6 +616,7 @@ def existing_digest_report(day: str) -> dict[str, Any] | None:
         return {
             "id": None,
             "revision": None,
+            "day_boundary": None,
             "revisions_available": digest_revisions_available(
                 None,
                 [revision for revision, _revision_path in list_digest_revisions(path)],
@@ -561,6 +631,7 @@ def existing_digest_report(day: str) -> dict[str, Any] | None:
     return {
         "id": existing.id,
         "revision": existing.revision,
+        "day_boundary": existing.day_boundary,
         "revisions_available": digest_revisions_available(
             existing.revision,
             [revision for revision, _revision_path in list_digest_revisions(path)],
@@ -616,6 +687,11 @@ def prepare_day(day_text: Any) -> dict[str, Any]:
     ``snapshot`` is exactly the object a following ``digest write`` accepts
     (send it back unchanged); ``fragments`` is the reading material the body is
     written from. Nothing here is written or created.
+
+    The day is scanned under the natural-day boundary ``00:00`` — unless the
+    day already has a valid stored digest, in which case the snapshot is taken
+    under **that digest's own stored** ``day_boundary``, so the echoed snapshot
+    matches what a rewrite of that digest must precondition on.
     """
     try:
         day = parse_calendar_day(day_text)
@@ -626,13 +702,14 @@ def prepare_day(day_text: Any) -> dict[str, Any]:
             exc.details,
             "pass --date as a calendar date in YYYY-MM-DD form",
         )
-    try:
-        day_boundary = get_day_boundary()
-    except DayBoundaryConfigError as exc:
-        return day_boundary_error_envelope(exc)
+
+    existing = existing_digest_report(day)
+    if existing is not None and not existing["problems"]:
+        day_boundary = canonical_day_boundary(existing["day_boundary"])
+    else:
+        day_boundary = DEFAULT_DAY_BOUNDARY
 
     snapshot = scan_day(day, day_boundary)
-    existing = existing_digest_report(day)
     return success_envelope(
         {
             "date": day,
@@ -654,6 +731,7 @@ __all__ = [
     "day_differences",
     "day_month_keys",
     "day_month_folders",
+    "day_records_for_boundary",
     "existing_digest_report",
     "fragment_problems",
     "prepare_day",

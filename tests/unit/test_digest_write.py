@@ -6,6 +6,7 @@ timeout, payload keys, an existing digest that must not be rewritten.
 
 from __future__ import annotations
 
+import hashlib
 import threading
 from pathlib import Path
 
@@ -14,6 +15,7 @@ import pytest
 from tests.unit.digest_test_support import (
     DEFAULT_WRITTEN_BY,
     FRAGMENT_A_ID,
+    FRAGMENT_C_ID,
     fragment_content,
     marker,
     rel_path,
@@ -21,7 +23,7 @@ from tests.unit.digest_test_support import (
     write_fragment,
     write_payload,
 )
-from tools.digest.files import digest_path
+from tools.digest.files import digest_metadata, digest_path, read_digest_file, render_digest
 from tools.digest.prepare import prepare_day
 from tools.digest.write import write_digest
 from tools.lib.file_lock import LockTimeoutError
@@ -296,3 +298,110 @@ def test_default_written_by_is_accepted_verbatim(isolated_data_dir: Path):
     assert result["success"] is True
     assert result["written_by"] == DEFAULT_WRITTEN_BY
     assert snapshot_payload(prepared)["existing"] is None
+
+
+# ---------------------------------------------------------------------------
+# M1A State 2: a rewrite of a legacy digest runs under its stored boundary
+# ---------------------------------------------------------------------------
+
+
+LEGACY_DAY = "2026-03-31"
+LEGACY_DIGEST_ID = "4444555566667777888899aaaabbbbcc"
+
+
+def _legacy_archive(isolated_data_dir: Path) -> tuple[Path, dict[str, str]]:
+    """A ``04:00`` digest for 2026-03-31 covering a 02:00 fragment of 04-01."""
+    fragment = write_fragment(
+        isolated_data_dir,
+        wall_day="2026-04-01",
+        seq=1,
+        content=fragment_content(
+            fragment_id=FRAGMENT_C_ID, wall="2026-04-01T02:00:00", text="the late words"
+        ),
+    )
+    inputs = [
+        {
+            "id": FRAGMENT_C_ID,
+            "path": rel_path(isolated_data_dir, fragment),
+            "sha256": hashlib.sha256(fragment.read_bytes()).hexdigest(),
+        }
+    ]
+    target = digest_path(LEGACY_DAY)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(
+        render_digest(
+            digest_metadata(
+                day=LEGACY_DAY,
+                digest_id=LEGACY_DIGEST_ID,
+                revision=1,
+                day_boundary="04:00",
+                inputs=inputs,
+                written_by=dict(DEFAULT_WRITTEN_BY),
+                written_at="2026-04-01T10:00:00+08:00",
+            ),
+            f"Night notes. > the late words {marker(FRAGMENT_C_ID)}\n",
+        )
+    )
+    return fragment, inputs[0]
+
+
+def test_prepare_of_a_legacy_digest_scans_under_its_own_boundary(
+    isolated_data_dir: Path,
+):
+    """The snapshot a legacy digest needs carries its stored ``04:00``."""
+    fragment, _stored = _legacy_archive(isolated_data_dir)
+
+    prepared = prepare_day(LEGACY_DAY)
+    assert prepared["success"] is True, prepared
+    assert prepared["day_boundary"] == "04:00"
+    assert prepared["snapshot"]["day_boundary"] == "04:00"
+    assert prepared["snapshot"]["existing"] == {
+        "id": LEGACY_DIGEST_ID,
+        "revision": 1,
+        "file_sha256": read_digest_file(digest_path(LEGACY_DAY)).file_sha256,
+    }
+    assert [item["path"] for item in prepared["fragments"]] == [
+        rel_path(isolated_data_dir, fragment)
+    ]
+    assert prepared["inputs_total"] == 1
+
+
+def test_rewrite_of_a_legacy_digest_keeps_its_stored_boundary(isolated_data_dir: Path):
+    """A legacy ``04:00`` digest rewrites (and replays) under ``04:00``.
+
+    No false staleness, no ``day_boundary_changed``, and the rewritten
+    revision records the same stored boundary so the replay stays idempotent.
+    """
+    _fragment, stored_input = _legacy_archive(isolated_data_dir)
+    prepared = prepare_day(LEGACY_DAY)
+
+    new_body = "Rewritten night notes.\n"
+    payload = write_payload(prepared, new_body)
+    assert payload["snapshot"]["day_boundary"] == "04:00"
+    result = write_digest(payload)
+    assert result["success"] is True, result
+    assert result["revision"] == 2
+    assert result["day_boundary"] == "04:00"
+
+    stored = read_digest_file(digest_path(LEGACY_DAY))
+    assert stored.day_boundary == "04:00"
+    assert [item["path"] for item in stored.inputs] == [stored_input["path"]]
+
+    replay = write_digest(payload)
+    assert replay["success"] is True, replay
+    assert replay["deduplicated"] is True
+
+
+def test_rewrite_with_a_natural_day_snapshot_is_refused(isolated_data_dir: Path):
+    """A ``00:00`` snapshot against a legacy ``04:00`` digest is ``E0901``."""
+    _fragment, _stored = _legacy_archive(isolated_data_dir)
+    prepared = prepare_day(LEGACY_DAY)
+    payload = write_payload(prepared, "Rewritten night notes.\n")
+    payload["snapshot"]["day_boundary"] = "00:00"
+
+    result = write_digest(payload)
+    assert result["success"] is False
+    assert result["error"]["code"] == "E0901"
+    assert result["error"]["details"]["differences"] == [
+        {"kind": "day_boundary_changed", "expected": "00:00", "actual": "04:00"}
+    ]

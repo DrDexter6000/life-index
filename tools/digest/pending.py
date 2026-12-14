@@ -1,26 +1,36 @@
 """``digest pending``: what is left to write, and what moved under a written digest.
 
 Read-only: no lock, no writes, no directories. One archive-wide pass over the
-live fragments (each read once) and one over the day-digest files answers three
+live fragments (each read once) and one over the day-digest files answers four
 questions:
 
-- **pending**: an attributed day has at least one fragment and no digest file;
-- **stale**: the day has a digest file, and the day as it is now differs from
-  the digest's stored ``inputs`` (the same difference kinds ``digest write``
-  refuses with, ``E0901``) — a digest whose sources are all gone is stale, not
-  deleted and not re-pointed;
-- **misfiled**: a fragment whose attributed day's own month folders (``D`` and
-  ``D + 1``) are not the folder it physically sits in, so the two-folder scan of
-  ``digest prepare`` / ``digest write`` cannot see it. Nothing is moved; the
-  report exists so the host agent can ask for a re-file or a re-date.
+- **pending**: a day with no digest file that has at least one **raw
+  fragment** (``is_new_form_fragment``) still uncovered — a day holding only
+  structured ``write`` journals never enters ``pending``, and a raw fragment
+  already covered by an existing legacy digest (its stored ``inputs`` name it
+  and its own non-``00:00`` boundary attributes it there) does not trigger a
+  duplicate day either;
+- **stale**: the day has a digest file, and the day as it is now **under that
+  digest's own stored ``day_boundary``** differs from the digest's stored
+  ``inputs`` (the same difference kinds ``digest write`` refuses with,
+  ``E0901``) — a digest whose sources are all gone is stale, not deleted and
+  not re-pointed; a legacy ``"04:00"`` digest therefore stays current under
+  its own boundary even though the archive reads ``"00:00"``;
+- **misfiled**: a fragment whose attributed day's own month folder window is
+  not the folder it physically sits in, so the day scan cannot see it.
+  Nothing is moved; the report distinguishes a real misfile from a fragment
+  legitimately covered by a legacy digest's cross-month window;
+- **digest_problems**: a digest file that cannot be read as a day digest, a
+  ``digest_YYYY-MM-DD.md`` misplaced outside its canonical
+  ``Journals/YYYY/MM/`` folder, or several day-digest files claiming one day —
+  reported, never silently resolved by picking one.
 
 ``--range A..B`` limits every list to days inside the inclusive calendar range;
-the scan itself is always archive-wide. Days whose digest file cannot be read as
-a day digest are reported in ``digest_problems`` — they are neither pending nor
-stale, because nothing about them can be decided here.
+the scan itself is always archive-wide.
 
-The current day is reported like any other day: whether it is "too early to
-write" is the host agent's judgment, not the tool's.
+The current day is reported like any other day under the natural-day boundary
+``00:00``: whether it is "too early to write" is the host agent's judgment,
+not the tool's.
 """
 
 from __future__ import annotations
@@ -30,17 +40,17 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Sequence
 
-from ..lib.config import DayBoundaryConfigError, get_day_boundary
+from ..lib.config import DEFAULT_DAY_BOUNDARY, canonical_day_boundary
 from ..lib.errors import ErrorCode
-from ..lib.journal_files import JournalFileKind, iter_journal_files_of_kind
+from ..lib.journal_files import JournalFileKind, is_new_form_fragment, iter_journal_files_of_kind
 from ..lib.paths import get_journals_dir
 from .attribution import parse_day_boundary
 from .files import (
     DigestFile,
     DigestFileReadError,
     InvalidDigestInput,
-    day_boundary_error_envelope,
     digest_date_from_filename,
+    digest_path,
     error_envelope,
     parse_calendar_day,
     read_digest_file,
@@ -52,6 +62,7 @@ from .prepare import (
     FragmentInput,
     day_differences,
     day_folder_problems,
+    day_records_for_boundary,
     fragment_problems,
     is_misfiled,
     scan_archive,
@@ -101,8 +112,14 @@ def _in_range(day: str, window: tuple[str, str] | None) -> bool:
     return window[0] <= day <= window[1]
 
 
-def _collect_digests() -> tuple[list[_DigestEntry], list[str]]:
-    """Every day-digest file of the archive, read once; plus unreadable paths."""
+def _collect_digests() -> tuple[list[_DigestEntry], list[str], dict[str, list[dict[str, Any]]]]:
+    """Every day-digest file of the archive, read once; plus unreadable paths.
+
+    Also returns the **placement problems** per day: a ``digest_YYYY-MM-DD.md``
+    found outside its canonical ``Journals/YYYY/MM/`` folder, or several
+    day-digest files claiming the same day. Both are reported, never silently
+    resolved by the ``{day: entry}`` map overwriting one with another.
+    """
     entries: list[_DigestEntry] = []
     unreadable: list[str] = []
     walk_unreadable: list[Path] = []
@@ -134,20 +151,54 @@ def _collect_digests() -> tuple[list[_DigestEntry], list[str]]:
         )
     unreadable.extend(rel_path_of(path) for path in walk_unreadable)
     entries.sort(key=lambda entry: (entry.day, entry.rel_path))
-    return entries, unreadable
+
+    placement_problems: dict[str, list[dict[str, Any]]] = {}
+    by_day: dict[str, list[_DigestEntry]] = {}
+    for entry in entries:
+        by_day.setdefault(entry.day, []).append(entry)
+    for day, group in by_day.items():
+        canonical = rel_path_of(digest_path(day))
+        problems: list[dict[str, Any]] = []
+        misplaced = sorted(entry.rel_path for entry in group if entry.rel_path != canonical)
+        if misplaced:
+            problems.append(
+                {
+                    "kind": "misplaced_digest",
+                    "paths": misplaced,
+                    "expected": canonical,
+                }
+            )
+        if len(group) > 1:
+            problems.append(
+                {
+                    "kind": "duplicate_day_digest",
+                    "paths": sorted(entry.rel_path for entry in group),
+                }
+            )
+        if problems:
+            placement_problems[day] = problems
+    return entries, unreadable, placement_problems
 
 
-def _day_problems(day: str, records: Sequence[FragmentInput], archive: ArchiveScan) -> list[dict]:
+def _day_problems(
+    day: str,
+    records: Sequence[FragmentInput],
+    archive: ArchiveScan,
+    *,
+    day_boundary: str = DEFAULT_DAY_BOUNDARY,
+) -> list[dict]:
     """Every problem that makes one day unwritable, exactly as ``prepare`` sees it.
 
-    The day's own fragment problems plus the scan problems that sit in the day's
-    two folders (an unreadable or unplaceable candidate file, an unlistable
-    folder) — the same folder rule ``scan_day`` uses, through one shared helper.
+    The day's own fragment problems plus the scan problems that sit in the
+    day's folder window under ``day_boundary`` (an unreadable or unplaceable
+    candidate file, an unlistable folder) — the same folder rule ``scan_day``
+    uses, through one shared helper.
     """
     problems = fragment_problems(records)
     problems.extend(
         day_folder_problems(
             day,
+            day_boundary=day_boundary,
             unreadable=archive.unreadable,
             unattributable=archive.unattributable,
             unreadable_directories=archive.unreadable_directories,
@@ -158,23 +209,75 @@ def _day_problems(day: str, records: Sequence[FragmentInput], archive: ArchiveSc
 
 
 def _pending_entry(
-    day: str, records: Sequence[FragmentInput], archive: ArchiveScan
+    day: str,
+    records: Sequence[FragmentInput],
+    archive: ArchiveScan,
 ) -> dict[str, Any]:
-    """One ``pending`` item: a day with fragments and no digest."""
+    """One ``pending`` item: a day with an uncovered raw fragment and no digest.
+
+    ``fragment_count`` stays the day's whole snapshot-input count (what a
+    ``digest prepare`` for this day would read); ``raw_fragment_count`` is the
+    raw-fragment subset that triggered the entry.
+    """
     problems = _day_problems(day, records, archive)
+    raw_fragment_count = sum(
+        1 for record in records if is_new_form_fragment(record.path, record.metadata)
+    )
     return {
         "date": day,
         "fragment_count": len(records),
+        "raw_fragment_count": raw_fragment_count,
         "writable": not problems,
         "problems": problems,
     }
 
 
-def _misfiled_entries(archive: ArchiveScan, window: tuple[str, str] | None) -> list[dict[str, Any]]:
-    """Fragments the two-folder day scan of their attributed day cannot see."""
+def _legacy_coverage(
+    digest_entries: Sequence[_DigestEntry],
+) -> dict[str, dict[str, str]]:
+    """The fragments an existing legacy digest already covers, by rel_path.
+
+    A legacy digest is a valid stored day digest whose own ``day_boundary`` is
+    not the natural ``00:00``: its cross-month window legitimately holds the
+    fragments its ``inputs`` name. A raw fragment named there is already
+    written up under that digest's day, so ``pending`` must not re-report it
+    as uncovered work on the day the ``00:00`` rule attributes it to.
+    """
+    covered: dict[str, dict[str, str]] = {}
+    for entry in digest_entries:
+        if entry.digest is None or entry.problems:
+            continue
+        try:
+            stored_boundary = canonical_day_boundary(entry.digest.day_boundary)
+        except ValueError:
+            continue
+        if stored_boundary == DEFAULT_DAY_BOUNDARY:
+            continue
+        for item in entry.digest.inputs:
+            path = item.get("path")
+            if isinstance(path, str) and path and path not in covered:
+                covered[path] = {
+                    "date": entry.day,
+                    "day_boundary": stored_boundary,
+                    "rel_path": entry.rel_path,
+                }
+    return covered
+
+
+def _misfiled_entries(
+    archive: ArchiveScan,
+    window: tuple[str, str] | None,
+    covered_by_legacy: dict[str, dict[str, str]],
+) -> list[dict[str, Any]]:
+    """Fragments the day scan of their attributed day cannot see.
+
+    ``covered_by_legacy_digest`` distinguishes a real misfile (``None``: the
+    folder is wrong under the natural-day rule too) from a fragment a legacy
+    non-``00:00`` digest already covers inside its own cross-month window.
+    """
     misfiled: list[dict[str, Any]] = []
     for record in archive.records:
-        if not is_misfiled(record):
+        if not is_misfiled(record, archive.day_boundary):
             continue
         day = record.attribution.day
         if not _in_range(day, window):
@@ -184,6 +287,7 @@ def _misfiled_entries(archive: ArchiveScan, window: tuple[str, str] | None) -> l
                 "path": record.rel_path,
                 "attributed_day": day,
                 "folder_month": record.attribution.folder_month,
+                "covered_by_legacy_digest": covered_by_legacy.get(record.rel_path),
             }
         )
     misfiled.sort(key=lambda entry: (entry["attributed_day"], entry["path"]))
@@ -191,13 +295,19 @@ def _misfiled_entries(archive: ArchiveScan, window: tuple[str, str] | None) -> l
 
 
 def _current_day(day_boundary: str) -> str:
-    """The day "now" is attributed to under the configured boundary."""
+    """The day "now" is attributed to under the natural-day boundary."""
     now = datetime.now().replace(tzinfo=None)
     return (now - parse_day_boundary(day_boundary)).date().isoformat()
 
 
 def pending_digests(range_text: Any = None) -> dict[str, Any]:
-    """``digest pending``: the read-only, archive-wide digest work list."""
+    """``digest pending``: the read-only, archive-wide digest work list.
+
+    The archive is scanned under the natural-day boundary ``00:00``: that is
+    what decides the ``pending`` days and the ``misfiled`` report. A day with
+    an existing valid digest is instead judged **under that digest's own
+    stored ``day_boundary``** for its staleness check.
+    """
     try:
         window = parse_range(range_text)
     except InvalidDigestInput as exc:
@@ -207,27 +317,52 @@ def pending_digests(range_text: Any = None) -> dict[str, Any]:
             exc.details,
             "pass --range as A..B with inclusive calendar days (YYYY-MM-DD..YYYY-MM-DD)",
         )
-    try:
-        day_boundary = get_day_boundary()
-    except DayBoundaryConfigError as exc:
-        return day_boundary_error_envelope(exc)
 
+    day_boundary = DEFAULT_DAY_BOUNDARY
     archive = scan_archive(day_boundary)
     fragments_by_day = archive.by_day()
-    digest_entries, digest_unreadable = _collect_digests()
-    digests_by_day = {entry.day: entry for entry in digest_entries}
+    digest_entries, digest_unreadable, placement_problems = _collect_digests()
+    digests_by_day: dict[str, _DigestEntry] = {}
+    for entry in digest_entries:
+        if rel_path_of(digest_path(entry.day)) == entry.rel_path:
+            digests_by_day[entry.day] = entry
+    covered_by_legacy = _legacy_coverage(digest_entries)
 
     pending: list[dict[str, Any]] = []
     stale: list[dict[str, Any]] = []
     digest_problems: list[dict[str, Any]] = []
     up_to_date = 0
-    days = sorted(set(fragments_by_day) | set(digests_by_day))
+    days = sorted(set(fragments_by_day) | set(digests_by_day) | set(placement_problems))
     for day in days:
         if not _in_range(day, window):
+            continue
+        if day in placement_problems:
+            digest_problems.append(
+                {
+                    "date": day,
+                    "path": min(
+                        entry.rel_path
+                        for entry in digest_entries
+                        if entry.day == day
+                    ),
+                    "problems": [dict(problem) for problem in placement_problems[day]],
+                }
+            )
             continue
         entry = digests_by_day.get(day)
         records = fragments_by_day.get(day, [])
         if entry is None:
+            # A day without a digest is pending only for an uncovered raw
+            # fragment: structured ``write`` journals alone never trigger it,
+            # and neither does a raw fragment a legacy digest already covers.
+            uncovered_raw = [
+                record
+                for record in records
+                if is_new_form_fragment(record.path, record.metadata)
+                and record.rel_path not in covered_by_legacy
+            ]
+            if not uncovered_raw:
+                continue
             pending.append(_pending_entry(day, records, archive))
             continue
         if entry.digest is None or entry.problems:
@@ -239,12 +374,17 @@ def pending_digests(range_text: Any = None) -> dict[str, Any]:
                 }
             )
             continue
-        problems = _day_problems(day, records, archive)
+        # State 2: an existing valid digest is compared under its own stored
+        # boundary, so a legacy digest neither falsely turns stale nor hides
+        # its cross-month inputs.
+        stored_boundary = canonical_day_boundary(entry.digest.day_boundary)
+        day_records = day_records_for_boundary(archive, day, stored_boundary)
+        problems = _day_problems(day, day_records, archive, day_boundary=stored_boundary)
         reasons = day_differences(
             entry.digest.inputs,
-            snapshot_from_records(day, day_boundary, records, problems=problems),
-            recorded_day_boundary=entry.digest.day_boundary,
-            current_day_boundary=day_boundary,
+            snapshot_from_records(day, stored_boundary, day_records, problems=problems),
+            recorded_day_boundary=stored_boundary,
+            current_day_boundary=stored_boundary,
         )
         if reasons or problems:
             stale.append(
@@ -260,7 +400,7 @@ def pending_digests(range_text: Any = None) -> dict[str, Any]:
         else:
             up_to_date += 1
 
-    misfiled = _misfiled_entries(archive, window)
+    misfiled = _misfiled_entries(archive, window, covered_by_legacy)
     unreadable_paths = list(dict.fromkeys([*archive.unreadable_paths, *digest_unreadable]))
     return success_envelope(
         {

@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
+from typing import Any
 
 JOURNAL_FILENAME_RE = re.compile(r"^life-index_(\d{4}-\d{2}-\d{2})_\d+\.md$")
 
@@ -54,6 +55,24 @@ def classify_journal_path(path: Path) -> JournalFileKind:
 def is_journal_file(path: Path) -> bool:
     """Return whether path name matches the canonical journal filename contract."""
     return path.is_file() and JOURNAL_FILENAME_RE.match(path.name) is not None
+
+
+def is_new_form_fragment(path: Path, frontmatter: Mapping[str, Any]) -> bool:
+    """New-form raw fragment: the filename kind rule AND the frontmatter agree.
+
+    ``True`` exactly when the path classifies as a fragment (the rule above),
+    the parsed frontmatter carries ``kind: fragment``, and ``id`` is a
+    non-empty trimmed string. The one shared discriminator for the new-form
+    fragment identity: ``edit`` reads it from the frontmatter snapshot taken
+    inside the lock, ``digest pending`` uses it to separate raw fragments from
+    structured ``write`` journals on the same day.
+    """
+    if classify_journal_path(path) is not JournalFileKind.FRAGMENT:
+        return False
+    if frontmatter.get("kind") != "fragment":
+        return False
+    fragment_id = frontmatter.get("id")
+    return isinstance(fragment_id, str) and bool(fragment_id.strip())
 
 
 def fragment_date_from_filename(path: Path) -> str | None:

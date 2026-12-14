@@ -86,7 +86,7 @@ def test_prepare_creates_no_directories(tmp_path: Path):
     assert envelope["success"] is True
     assert envelope["snapshot"] == {
         "complete": True,
-        "day_boundary": "04:00",
+        "day_boundary": "00:00",
         "inputs": [],
         "existing": None,
     }
@@ -120,7 +120,7 @@ def test_write_refusal_exits_one_and_reports_json(isolated_data_dir: Path, tmp_p
         "body": "> not the words 〔deadbeef〕\n",
         "snapshot": {
             "complete": True,
-            "day_boundary": "04:00",
+            "day_boundary": "00:00",
             "inputs": [
                 {
                     "id": FRAGMENT_A_ID,

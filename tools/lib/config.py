@@ -193,10 +193,13 @@ def save_default_location(location: str) -> None:
 # Digest configuration
 # =============================================================================
 
-# The digest day boundary: wall-clock hours that still belong to the previous
-# day. The rule is stated in ``docs/ARCHITECTURE.md`` (*Day attribution and
-# ordering*); the setting key is documented in ``docs/API.md``.
-DEFAULT_DAY_BOUNDARY = "04:00"
+# The digest day boundary is the natural calendar day: a day starts at
+# ``00:00`` wall clock, with nothing still belonging to the previous day
+# (docs/ARCHITECTURE.md, *Day attribution and ordering*). The configurable
+# boundary was retired: stored digests keep recording the boundary they were
+# written under and are read under it, but nothing reads a boundary from
+# config anymore.
+DEFAULT_DAY_BOUNDARY = "00:00"
 
 # DayBoundaryConfigError lives in tools.lib.errors: this module is reloaded by
 # callers that re-read configuration, and an exception class defined here would
@@ -209,34 +212,26 @@ _DAY_BOUNDARY_MAX_MINUTE = 59
 
 
 def get_day_boundary() -> str:
-    """The configured digest day boundary as canonical ``HH:MM``.
+    """The digest day boundary; always the natural calendar day ``00:00``.
 
-    Stateless: the config file is resolved through :func:`get_config_file`
-    and re-read on every call, so a setting changed after this process
-    imported the module is seen. There is no environment override and no
-    process cache — the user config file is the one authority.
-
-    Defaults to ``DEFAULT_DAY_BOUNDARY`` when the key is absent. A value that
-    is not a ``HH:MM`` time between ``00:00`` and ``23:59`` raises
-    :class:`DayBoundaryConfigError`; ``H:MM`` is canonicalised to ``HH:MM``
-    (so a config that says ``4:00`` means ``04:00``).
+    The ``digest.day_boundary`` setting was retired: a leftover — even an
+    invalid — ``digest.day_boundary`` key or ``digest`` section in config.yaml
+    is ignored, and this never raises :class:`DayBoundaryConfigError`. What
+    still validates boundaries is :func:`canonical_day_boundary`: the stored
+    ``day_boundary`` of an existing digest (which every digest command reads
+    that digest under) and the ``snapshot.day_boundary`` a ``digest write``
+    payload echoes back.
     """
-    config_file = get_config_file()
-    config = load_yaml_config(config_file)
-    section = config.get("digest") if isinstance(config, dict) else None
-    if section is None:
-        return DEFAULT_DAY_BOUNDARY
-    if not isinstance(section, dict):
-        raise DayBoundaryConfigError(section, str(config_file))
-    raw = section.get("day_boundary", DEFAULT_DAY_BOUNDARY)
-    return canonical_day_boundary(raw, config_file=str(config_file))
+    return DEFAULT_DAY_BOUNDARY
 
 
 def canonical_day_boundary(value: Any, *, config_file: str = "") -> str:
     """``value`` as canonical ``HH:MM``; raises :class:`DayBoundaryConfigError`.
 
-    Shared by the config accessor and the digest commands' own validation so
-    "what is a legal day boundary" has one implementation.
+    The one "what is a legal day boundary" rule. The config accessor is gone
+    (the boundary is fixed to ``00:00``); this function stays for the digest
+    commands' own validation of the stored ``day_boundary`` of an existing
+    digest and the ``snapshot.day_boundary`` a write payload echoes back.
     """
     if isinstance(value, str):
         match = _DAY_BOUNDARY_RE.match(value)

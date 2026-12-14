@@ -58,7 +58,12 @@ def test_boundary_0359_belongs_to_previous_day(isolated_data_dir: Path):
 
 
 def test_next_calendar_day_folder_fragment_attributed_back(isolated_data_dir: Path):
-    """A fragment filed under D+1 with a 02:30 wall clock belongs to D."""
+    """Under a legacy ``04:00`` boundary a 02:30 wall clock belongs to D.
+
+    The pure attribution rule keeps the shift for stored legacy boundaries;
+    ``prepare`` itself always scans under the natural-day rule (``00:00``), so
+    the fragment is material of its own wall-clock day there.
+    """
     path = write_fragment(
         isolated_data_dir,
         wall_day="2026-03-08",
@@ -71,12 +76,16 @@ def test_next_calendar_day_folder_fragment_attributed_back(isolated_data_dir: Pa
 
     today = prepare_day(DAY)
     tomorrow = prepare_day("2026-03-08")
-    assert [item["path"] for item in today["fragments"]] == [rel_path(isolated_data_dir, path)]
-    assert tomorrow["fragments"] == []
+    assert today["fragments"] == []
+    assert [item["path"] for item in tomorrow["fragments"]] == [rel_path(isolated_data_dir, path)]
 
 
 def test_month_rollover_fragment_in_next_month_folder(isolated_data_dir: Path):
-    """A 2026-03-01T02:00 wall clock belongs to 2026-02-28, scanned from 2026/02 + 2026/03."""
+    """A legacy ``04:00`` boundary pulls 2026-03-01T02:00 into 2026-02-28.
+
+    Under the natural-day rule the same fragment stays on 2026-03-01 and is
+    read from its own single month folder (2026/03).
+    """
     path = write_fragment(
         isolated_data_dir,
         wall_day="2026-03-01",
@@ -90,15 +99,18 @@ def test_month_rollover_fragment_in_next_month_folder(isolated_data_dir: Path):
     )
     assert _attribute(path).day == "2026-02-28"
 
-    snapshot = prepare_day("2026-02-28")
+    snapshot = prepare_day("2026-03-01")
     assert [item["path"] for item in snapshot["fragments"]] == [rel_path(isolated_data_dir, path)]
-    # The fragment's own month folder is the *next* one, which the day scan reads.
     assert snapshot["fragments"][0]["attribution"]["folder_month"] == "2026/03"
-    assert prepare_day("2026-03-01")["fragments"] == []
+    assert prepare_day("2026-02-28")["fragments"] == []
 
 
 def test_year_rollover_fragment_in_next_year_folder(isolated_data_dir: Path):
-    """A 2026-01-01T03:00 wall clock belongs to 2025-12-31; the digest lands in 2025/12."""
+    """A legacy ``04:00`` boundary pulls 2026-01-01T03:00 into 2025-12-31.
+
+    Under the natural-day rule the fragment is material of 2026-01-01 and the
+    digest lands in its own 2026/01 folder.
+    """
     path = write_fragment(
         isolated_data_dir,
         wall_day="2026-01-01",
@@ -112,13 +124,13 @@ def test_year_rollover_fragment_in_next_year_folder(isolated_data_dir: Path):
     )
     assert _attribute(path).day == "2025-12-31"
 
-    prepared = prepare_day("2025-12-31")
+    prepared = prepare_day("2026-01-01")
     assert [item["path"] for item in prepared["fragments"]] == [rel_path(isolated_data_dir, path)]
     body = f"> year rollover {marker(FRAGMENT_A_ID)}"
     result = write_digest(write_payload(prepared, body))
     assert result["success"] is True, result
-    assert result["rel_path"] == "Journals/2025/12/digest_2025-12-31.md"
-    assert digest_path("2025-12-31").is_file()
+    assert result["rel_path"] == "Journals/2026/01/digest_2026-01-01.md"
+    assert digest_path("2026-01-01").is_file()
 
 
 def test_legacy_time_without_offset_uses_wall_clock(isolated_data_dir: Path):
@@ -260,7 +272,7 @@ def test_repeated_wall_clock_orders_by_instant(isolated_data_dir: Path):
     assert _attribute(first).day == "2026-10-24"
     assert _attribute(second).day == "2026-10-24"
 
-    inputs = prepare_day("2026-10-24")["fragments"]
+    inputs = prepare_day("2026-10-25")["fragments"]
     assert [item["path"] for item in inputs] == [
         rel_path(isolated_data_dir, first),
         rel_path(isolated_data_dir, second),
@@ -345,7 +357,7 @@ def test_empty_day_is_complete_and_lists_nothing(isolated_data_dir: Path):
     prepared = prepare_day(DAY)
     assert prepared["snapshot"] == {
         "complete": True,
-        "day_boundary": "04:00",
+        "day_boundary": "00:00",
         "inputs": [],
         "existing": None,
     }

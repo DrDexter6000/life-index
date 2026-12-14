@@ -6,6 +6,7 @@ the current day reported like any other day) and R4 from B2a.
 
 from __future__ import annotations
 
+import hashlib
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -117,13 +118,289 @@ def test_pending_non_writable_day_reports_problems(isolated_data_dir: Path):
         isolated_data_dir,
         wall_day=DAY,
         seq=1,
-        content=f'---\nschema_version: 3\nkind: "fragment"\ndate: {DAY}\n---\n\nno id\n',
+        content=(
+            f'---\nschema_version: 3\nkind: "fragment"\nid: "not-a-valid-id"\n'
+            f"date: {DAY}\n---\n\nbad id\n"
+        ),
     )
     result = pending_digests()
     assert result["pending_count"] == 1
     entry = result["pending"][0]
     assert entry["writable"] is False
-    assert [problem["kind"] for problem in entry["problems"]] == ["missing_id"]
+    assert [problem["kind"] for problem in entry["problems"]] == ["malformed_id"]
+
+
+def test_a_day_with_only_an_idless_kind_fragment_is_not_pending(isolated_data_dir: Path):
+    """A ``kind: fragment`` file without a usable id is not a raw fragment.
+
+    ``is_new_form_fragment`` requires a non-empty ``id``, so a day whose only
+    file carries ``kind: fragment`` but no ``id`` has no raw fragment and
+    never enters ``pending``.
+    """
+    write_fragment(
+        isolated_data_dir,
+        wall_day=DAY,
+        seq=1,
+        content=f'---\nschema_version: 3\nkind: "fragment"\ndate: {DAY}\n---\n\nno id\n',
+    )
+    result = pending_digests()
+    assert result["pending"] == []
+    assert result["pending_count"] == 0
+
+
+def test_a_structured_write_day_is_not_pending(isolated_data_dir: Path):
+    """A day holding only a structured ``write`` journal never enters pending."""
+    write_fragment(
+        isolated_data_dir,
+        wall_day=DAY,
+        seq=1,
+        # A structured write journal: an id but no ``kind`` field at all.
+        content=(
+            "---\nschema_version: 3\ntitle: A day at work\n"
+            f"id: \"{FRAGMENT_A_ID}\"\ndate: {DAY}\ntopic: [work]\n---\n\n"
+            "Structured journal body.\n"
+        ),
+    )
+    result = pending_digests()
+    assert result["pending"] == []
+    assert result["pending_count"] == 0
+    # The day is still material for an explicit prepare/write.
+    prepared = prepare_day(DAY)
+    assert prepared["inputs_total"] == 1
+    assert prepared["snapshot"]["complete"] is True
+
+
+def test_a_mixed_day_pends_on_its_raw_fragments(isolated_data_dir: Path):
+    """A raw fragment + a structured ``write`` journal: one pending day.
+
+    ``fragment_count`` stays the whole snapshot-input count (what ``prepare``
+    reads for that day); ``raw_fragment_count`` counts the raw fragments only.
+    """
+    _fragment(isolated_data_dir, day=DAY)
+    write_fragment(
+        isolated_data_dir,
+        wall_day=DAY,
+        seq=2,
+        content=(
+            "---\nschema_version: 3\ntitle: Structured\n"
+            f'id: "{FRAGMENT_B_ID}"\ndate: {DAY}\n---\n\n'
+            "Structured journal body.\n"
+        ),
+    )
+    result = pending_digests()
+    assert result["pending_count"] == 1
+    entry = result["pending"][0]
+    assert entry["date"] == DAY
+    assert entry["fragment_count"] == 2
+    assert entry["raw_fragment_count"] == 1
+    assert entry["writable"] is True
+
+
+# ---------------------------------------------------------------------------
+# M1A: misplaced and duplicate day digests are reported, never resolved
+# ---------------------------------------------------------------------------
+
+
+def _place_digest(data_dir: Path, *, day: str, folder_month: str) -> Path:
+    """A syntactically valid day-digest file dropped in another month folder."""
+    target = data_dir / "Journals" / folder_month / f"digest_{day}.md"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        "---\n"
+        "schema_version: 3\n"
+        f"date: {day}\n"
+        'kind: "digest"\n'
+        'level: "day"\n'
+        f'id: "{FRAGMENT_C_ID}"\n'
+        "revision: 1\n"
+        'day_boundary: "00:00"\n'
+        "inputs: []\n"
+        f'written_at: "{day}T10:00:00+08:00"\n'
+        "---\n\n"
+        "body\n",
+        encoding="utf-8",
+        newline="",
+    )
+    return target
+
+
+def test_a_misplaced_digest_is_a_reported_problem(isolated_data_dir: Path):
+    """A day digest outside its canonical ``Journals/YYYY/MM/`` folder."""
+    _fragment(isolated_data_dir, day=DAY)
+    misplaced = _place_digest(isolated_data_dir, day=DAY, folder_month="2026/04")
+
+    result = pending_digests()
+    assert result["digest_problem_count"] == 1
+    entry = result["digest_problems"][0]
+    assert entry["date"] == DAY
+    assert entry["path"] == rel_path(isolated_data_dir, misplaced)
+    assert entry["problems"] == [
+        {
+            "kind": "misplaced_digest",
+            "paths": [rel_path(isolated_data_dir, misplaced)],
+            "expected": f"Journals/{DAY[:4]}/{DAY[5:7]}/digest_{DAY}.md",
+        }
+    ]
+    # The day is undecidable: neither pending (a write would create a second
+    # file for the day) nor stale.
+    assert result["pending"] == []
+    assert result["stale"] == []
+    # The walk still saw the file.
+    assert result["scan"]["digest_files_seen"] == 1
+
+
+def test_duplicate_day_digests_are_reported_not_picked(isolated_data_dir: Path):
+    """Two ``digest_YYYY-MM-DD.md`` files for one day are both named."""
+    _fragment(isolated_data_dir, day=DAY)
+    canonical = _place_digest(isolated_data_dir, day=DAY, folder_month=f"{DAY[:4]}/{DAY[5:7]}")
+    misplaced = _place_digest(isolated_data_dir, day=DAY, folder_month="2026/04")
+
+    result = pending_digests()
+    assert result["digest_problem_count"] == 1
+    entry = result["digest_problems"][0]
+    assert entry["date"] == DAY
+    assert entry["path"] == rel_path(isolated_data_dir, canonical)
+    kinds = {problem["kind"] for problem in entry["problems"]}
+    assert kinds == {"misplaced_digest", "duplicate_day_digest"}
+    duplicate = next(p for p in entry["problems"] if p["kind"] == "duplicate_day_digest")
+    assert duplicate["paths"] == [
+        rel_path(isolated_data_dir, canonical),
+        rel_path(isolated_data_dir, misplaced),
+    ]
+    assert result["pending"] == []
+    assert result["stale"] == []
+
+
+def test_a_duplicate_in_a_distant_month_is_still_reported(isolated_data_dir: Path):
+    """A misplaced copy alone in the archive is reported for its own day."""
+    _place_digest(isolated_data_dir, day=DAY, folder_month="2025/12")
+
+    result = pending_digests()
+    assert result["digest_problem_count"] == 1
+    assert result["digest_problems"][0]["date"] == DAY
+
+
+# ---------------------------------------------------------------------------
+# M1A: a raw fragment covered by a legacy digest does not duplicate pending
+# ---------------------------------------------------------------------------
+
+
+def test_a_legacy_covered_fragment_does_not_trigger_pending(isolated_data_dir: Path):
+    """The 2026-04-01T02:00 fragment of a legacy 04:00 digest stays covered.
+
+    A valid legacy digest for ``D`` (``"04:00"``) already covered the
+    ``00:00..03:59`` fragment of ``D+1`` under its own boundary, so
+    ``pending`` must not open a duplicate day entry for ``D+1`` under the
+    natural-day rule — and the legacy day itself stays ``up_to_date``.
+    """
+    from tools.digest.files import digest_metadata, digest_path, render_digest
+
+    fragment = write_fragment(
+        isolated_data_dir,
+        wall_day="2026-04-01",
+        seq=1,
+        content=fragment_content(
+            fragment_id=FRAGMENT_C_ID, wall="2026-04-01T02:00:00", text=FRAGMENT_TEXT
+        ),
+    )
+    inputs = [
+        {
+            "id": FRAGMENT_C_ID,
+            "path": rel_path(isolated_data_dir, fragment),
+            "sha256": hashlib.sha256(fragment.read_bytes()).hexdigest(),
+        }
+    ]
+    target = digest_path("2026-03-31")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(
+        render_digest(
+            digest_metadata(
+                day="2026-03-31",
+                digest_id="4444555566667777888899aaaabbbbcc",
+                revision=1,
+                day_boundary="04:00",
+                inputs=inputs,
+                written_by=None,
+                written_at="2026-04-01T10:00:00+08:00",
+            ),
+            "Night notes.\n",
+        )
+    )
+
+    result = pending_digests()
+    assert result["success"] is True, result
+    assert result["pending"] == []
+    assert result["pending_count"] == 0
+    assert result["up_to_date_count"] == 1
+    assert result["stale"] == []
+    # The fragment is not misfiled either: its folder is the legacy digest's
+    # own cross-month window and its natural-day folder alike.
+    assert result["misfiled"] == []
+
+
+def test_a_misfiled_fragment_covered_by_a_legacy_digest_says_so(isolated_data_dir: Path):
+    """A legacy window misfile is distinguished from a real misfile.
+
+    The fragment is a date-only fragment of 2026-03-31 filed in 2026/04 —
+    outside its natural-day folder — but the legacy ``04:00`` digest of
+    2026-03-31 names it in ``inputs``, so ``covered_by_legacy_digest`` names
+    that digest instead of a bare ``null``.
+    """
+    import hashlib as _hashlib
+
+    from tools.digest.files import digest_metadata, digest_path, render_digest
+
+    fragment = write_fragment(
+        isolated_data_dir,
+        wall_day="2026-04-01",
+        seq=1,
+        content=(
+            "---\n"
+            'kind: "fragment"\n'
+            f'id: "{FRAGMENT_C_ID}"\n'
+            "date: 2026-03-31\n"
+            "---\n\n"
+            f"{FRAGMENT_TEXT}\n"
+        ),
+    )
+    target = digest_path("2026-03-31")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(
+        render_digest(
+            digest_metadata(
+                day="2026-03-31",
+                digest_id="4444555566667777888899aaaabbbbcc",
+                revision=1,
+                day_boundary="04:00",
+                inputs=[
+                    {
+                        "id": FRAGMENT_C_ID,
+                        "path": rel_path(isolated_data_dir, fragment),
+                        "sha256": _hashlib.sha256(fragment.read_bytes()).hexdigest(),
+                    }
+                ],
+                written_by=None,
+                written_at="2026-04-01T10:00:00+08:00",
+            ),
+            "Night notes.\n",
+        )
+    )
+
+    result = pending_digests()
+    assert result["success"] is True, result
+    assert result["misfiled_count"] == 1
+    entry = result["misfiled"][0]
+    assert entry["attributed_day"] == "2026-03-31"
+    assert entry["folder_month"] == "2026/04"
+    assert entry["covered_by_legacy_digest"] == {
+        "date": "2026-03-31",
+        "day_boundary": "04:00",
+        "rel_path": "Journals/2026/03/digest_2026-03-31.md",
+    }
+    # The legacy digest's staleness pass sees the fragment under 04:00 and
+    # the day stays current.
+    assert result["stale"] == []
+    assert result["up_to_date_count"] == 1
 
 
 def test_pending_current_day_is_reported_like_any_other(isolated_data_dir: Path):
@@ -191,6 +468,7 @@ def test_pending_reports_a_misfiled_fragment(isolated_data_dir: Path):
             "path": rel_path(isolated_data_dir, misfiled),
             "attributed_day": DAY,
             "folder_month": "2025/12",
+            "covered_by_legacy_digest": None,
         }
     ]
     # It is not part of the day: no pending entry, and the scan still saw it.
@@ -445,14 +723,16 @@ def test_pending_refuses_a_bad_range(isolated_data_dir: Path, value: str):
     assert result["error"]["details"]["field"] == "range"
 
 
-def test_pending_refuses_a_bad_config(isolated_data_dir: Path):
-    """A malformed day boundary refuses ``pending`` with ``E0003``."""
+def test_pending_ignores_a_bad_config(isolated_data_dir: Path):
+    """A malformed leftover day-boundary setting is ignored, never an ``E0003``."""
     config = get_config_file()
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text('digest:\n  day_boundary: "2am"\n', encoding="utf-8")
+    _fragment(isolated_data_dir, day=DAY)
     result = pending_digests()
-    assert result["success"] is False
-    assert result["error"]["code"] == "E0003"
+    assert result["success"] is True, result
+    assert result["day_boundary"] == "00:00"
+    assert result["pending_count"] == 1
 
 
 def test_pending_creates_no_directories(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

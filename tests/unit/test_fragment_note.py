@@ -1055,15 +1055,18 @@ class TestEditAndMigrateWithNotes:
         return target
 
     def test_metadata_edit_keeps_boundary_and_region(self, data_dir, noted):
+        # A factual field edit (M1A: ``weather`` is interpretation on a raw
+        # fragment and is refused; ``location`` is a fact and stays editable).
         path = Path(noted["journal_path"])
         before = path.read_bytes()
         suffix_before = split_journal_bytes(before).suffix
-        result = edit_journal(path, {"weather": "sunny"})
+        result = edit_journal(path, {"location": "Test City"})
         assert result["success"], result
         after = path.read_bytes()
         assert split_journal_bytes(after).suffix == suffix_before, "region rides along verbatim"
         metadata, body = parse_frontmatter(after.decode("utf-8"))
         assert metadata["notes_boundary"]
+        assert metadata["location"] == "Test City"
         assert split_fragment_notes(metadata, body).original_text == "meeting was on Monday"
 
     def test_migrate_keeps_boundary_and_region(self, data_dir, noted):
@@ -1269,8 +1272,10 @@ class TestConcurrency:
                 "tools.edit_journal",
                 "--journal",
                 str(path),
-                "--set-weather",
-                "sunny",
+                # A factual field (M1A: weather is interpretation on a raw
+                # fragment and would be refused).
+                "--set-location",
+                "Test City",
             ],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -1288,7 +1293,7 @@ class TestConcurrency:
         metadata, body = parse_frontmatter(path.read_text(encoding="utf-8"))
         notes_split = split_fragment_notes(metadata, body)
         assert len(notes_split.notes) == 1, "the note survived the edit"
-        assert metadata.get("weather") == "sunny", "the edit survived the note"
+        assert metadata.get("location") == "Test City", "the edit survived the note"
         assert notes_split.original_text == "meeting was on Monday"
         assert not notes_split.malformed
 

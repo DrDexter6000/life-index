@@ -1,11 +1,13 @@
 """``digest write``: publish one day digest, atomically and only from today's view.
 
 Everything that reads the existing digest or the day happens **inside** the
-journals lock, in this order: parse and shape-validate the payload, read the
-day-boundary setting, take the lock, read the existing digest file once, replay
-test, preconditions against that file, re-read the day and compare it with the
-snapshot the caller echoed back, check the claimed quotes, render and self-check
-the outgoing bytes, publish. A check made outside the lock proves nothing about
+journals lock, in this order: parse and shape-validate the payload, take the
+lock, read the existing digest file once, replay test, preconditions against
+that file, re-read the day and compare it with the snapshot the caller echoed
+back, check the claimed quotes, render and self-check the outgoing bytes,
+publish. The day is read under the natural-day boundary ``00:00`` for a first
+write and under the existing digest's own stored ``day_boundary`` for a
+rewrite or a replay. A check made outside the lock proves nothing about
 what is replaced inside it, and a replay therefore takes the lock too (it is
 cheap).
 
@@ -28,9 +30,9 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from ..lib.config import (
+    DEFAULT_DAY_BOUNDARY,
     DayBoundaryConfigError,
     canonical_day_boundary,
-    get_day_boundary,
 )
 from ..lib.entry_id import is_valid_entry_id, new_entry_id
 from ..lib.errors import ErrorCode
@@ -55,7 +57,6 @@ from .files import (
     DigestFileReadError,
     InvalidDigestInput,
     closed_key_violations,
-    day_boundary_error_envelope,
     digest_metadata,
     digest_month_dir,
     digest_path,
@@ -664,12 +665,8 @@ def write_digest(data: Any) -> dict[str, Any]:
             "fix the named field and retry; nothing was written",
         )
     try:
-        day_boundary = get_day_boundary()
-    except DayBoundaryConfigError as exc:
-        return day_boundary_error_envelope(exc)
-    try:
         with FileLock(get_journals_lock_path(), timeout=FILE_LOCK_TIMEOUT_DEFAULT):
-            result = _write_locked(request, day_boundary, timer)
+            result = _write_locked(request, timer)
     except LockTimeoutError as exc:
         return error_envelope(
             ErrorCode.LOCK_TIMEOUT,
@@ -685,8 +682,14 @@ def write_digest(data: Any) -> dict[str, Any]:
     return result
 
 
-def _write_locked(request: WriteRequest, day_boundary: str, timer: Timer) -> dict[str, Any]:
-    """The whole digest transaction, inside the journals lock."""
+def _write_locked(request: WriteRequest, timer: Timer) -> dict[str, Any]:
+    """The whole digest transaction, inside the journals lock.
+
+    The day is evaluated under the natural-day boundary ``00:00`` for a first
+    write, and under the **existing digest's own stored** ``day_boundary`` for
+    a rewrite or a replay — so a legacy digest neither falsely turns stale nor
+    loses its idempotent replay.
+    """
     target = digest_path(request.day)
     rel_path = rel_path_of(target)
 
@@ -701,6 +704,11 @@ def _write_locked(request: WriteRequest, day_boundary: str, timer: Timer) -> dic
         )
     if existing is not None and existing.problems:
         return _invalid_digest_envelope(rel_path, existing.problems)
+
+    if existing is not None:
+        day_boundary = canonical_day_boundary(existing.day_boundary)
+    else:
+        day_boundary = DEFAULT_DAY_BOUNDARY
 
     if existing is not None and is_replay(request, existing, day_boundary):
         return _replay_envelope(request, existing)

@@ -115,9 +115,11 @@ class _JournalPublishFailed(RuntimeError):
 
 
 # The frontmatter keys a caller may never supply: ``notes_boundary`` belongs
-# to the fragment notes mechanism, and ``id`` is assigned by ``write`` itself
-# (one ``new_entry_id()`` per call, reused across that call's retries).
-_RESERVED_WRITE_KEYS = ("notes_boundary", "id")
+# to the fragment notes mechanism, ``id`` is assigned by ``write`` itself
+# (one ``new_entry_id()`` per call, reused across that call's retries), and
+# ``kind`` is the file-kind declaration: a ``write`` journal is never a
+# ``kind: fragment`` raw fragment or a ``kind: digest`` day digest.
+_RESERVED_WRITE_KEYS = ("notes_boundary", "id", "kind")
 
 
 def _payload_spells_reserved_key(data: Dict[str, Any]) -> str | None:
@@ -128,7 +130,8 @@ def _payload_spells_reserved_key(data: Dict[str, Any]) -> str | None:
     therefore renders the payload's frontmatter and reads it back with the
     public reader, instead of comparing key strings. ``notes_boundary`` is an
     internal key of the fragment notes mechanism; ``id`` is assigned by
-    ``write`` itself when the entry is created.
+    ``write`` itself when the entry is created; ``kind`` is written by the
+    tools that own a file kind, never by ``write``.
     """
     for key in _RESERVED_WRITE_KEYS:
         if key in data:
@@ -1152,6 +1155,15 @@ def write_journal(data: Dict[str, Any], dry_run: bool = False) -> Dict[str, Any]
                     {"field": "id"},
                     "Remove id from the payload and retry; nothing was written",
                 )
+            if reserved_key == "kind":
+                logger.warning("write 拒绝保留键 kind")
+                return create_error_response(
+                    ErrorCode.INVALID_INPUT,
+                    "kind is the file-kind declaration owned by the tool that writes"
+                    " the file; a journal written by write never carries a kind field",
+                    {"field": "kind"},
+                    "Remove kind from the payload and retry; nothing was written",
+                )
             # A note is only worth something because `fragment note` checked
             # its basis; a caller-planted boundary would forge that guarantee.
             logger.warning("write 拒绝保留键 notes_boundary")
@@ -1229,8 +1241,9 @@ def write_journal(data: Dict[str, Any], dry_run: bool = False) -> Dict[str, Any]
                     raise
 
                 # Read the final rendered journal back with the public reader:
-                # the stored id must be the generated id, or the payload forged
-                # a file shape the key rules did not catch. Nothing is written.
+                # the stored id must be the generated id, and the rendered
+                # frontmatter must carry no kind, or the payload forged a file
+                # shape the key rules did not catch. Nothing is written.
                 stored_metadata, _stored_body = parse_frontmatter(full_content)
                 if stored_metadata.get("id") != entry_id:
                     logger.warning("write 渲染读回的存储 id 与生成 id 不一致")
@@ -1255,6 +1268,32 @@ def write_journal(data: Dict[str, Any], dry_run: bool = False) -> Dict[str, Any]
                         "the rendered journal does not read back with the generated"
                         " entry id; the payload must not forge the file shape",
                         {"field": "id"},
+                        "Remove payload keys that break the frontmatter block and"
+                        " retry; nothing was written",
+                    )
+                if "kind" in stored_metadata:
+                    logger.warning("write 渲染读回的 frontmatter 带有 kind，判定为伪造")
+                    if attachment_staging is not None and attachment_staging.stage_root is not None:
+                        staging_cleanup = discard_attachment_staging(attachment_staging)
+                        if staging_cleanup:
+                            _update_side_effect_record(
+                                result,
+                                name="attachments",
+                                status=SideEffectExecutionStatus.FAILED,
+                                error=(
+                                    "rendered journal does not read back without a kind field;"
+                                    " staging cleanup failed"
+                                ),
+                                recovery_strategy=(
+                                    "remove the transaction staging path: "
+                                    f"{'; '.join(staging_cleanup)}; then fix the journal payload"
+                                ),
+                            )
+                    return create_error_response(
+                        ErrorCode.INVALID_INPUT,
+                        "the rendered journal must not carry a kind field;"
+                        " write journals are never kind-marked fragments or digests",
+                        {"field": "kind"},
                         "Remove payload keys that break the frontmatter block and"
                         " retry; nothing was written",
                     )

@@ -1,7 +1,12 @@
-"""The ``digest.day_boundary`` setting: one accessor, read per call.
+"""The retired ``digest.day_boundary`` setting and the surviving boundary rules.
 
-Row 60 of the digest test matrix. The key is documented in ``docs/API.md``; the
-attribution rule it feeds is in ``docs/ARCHITECTURE.md``.
+The configurable boundary was retired (M1A): the digest day boundary is the
+natural calendar day ``00:00``, ``get_day_boundary()`` never reads config and
+never raises, and a leftover -- even invalid -- ``digest.day_boundary`` key is
+ignored. What still validates boundaries is ``canonical_day_boundary``: the
+stored ``day_boundary`` of an existing digest and the ``snapshot.day_boundary``
+a ``digest write`` payload echoes back. The key's contract is documented in
+``docs/API.md``; the attribution rule it feeds is in ``docs/ARCHITECTURE.md``.
 """
 
 from __future__ import annotations
@@ -24,74 +29,65 @@ def _write_config(config_file: Path, text: str) -> None:
     config_file.write_text(text, encoding="utf-8")
 
 
-def test_default_when_the_key_is_absent(isolated_data_dir: Path):
-    """No config file at all means the documented default."""
-    assert get_day_boundary() == DEFAULT_DAY_BOUNDARY == "04:00"
+def test_default_is_the_natural_day(isolated_data_dir: Path):
+    """No config file at all means the natural calendar day."""
+    assert get_day_boundary() == DEFAULT_DAY_BOUNDARY == "00:00"
     assert not get_config_file().exists()
 
 
-def test_day_boundary_setting_is_read_per_call(isolated_data_dir: Path):
-    """Changing config.yaml between two calls in one process is seen."""
+def test_a_leftover_setting_is_ignored(isolated_data_dir: Path):
+    """A valid leftover ``digest.day_boundary`` no longer moves the boundary."""
     config_file = get_config_file()
     _write_config(config_file, 'digest:\n  day_boundary: "04:00"\n')
-    assert get_day_boundary() == "04:00"
+    assert get_day_boundary() == "00:00"
 
     _write_config(config_file, 'digest:\n  day_boundary: "05:30"\n')
-    assert get_day_boundary() == "05:30"
+    assert get_day_boundary() == "00:00"
 
     _write_config(config_file, "search:\n  default_level: 3\n")
-    assert get_day_boundary() == "04:00"
-
-
-def test_h_mm_is_canonicalised(isolated_data_dir: Path):
-    """``4:00`` means ``04:00``; the canonical form is what a digest records."""
-    _write_config(get_config_file(), 'digest:\n  day_boundary: "4:00"\n')
-    assert get_day_boundary() == "04:00"
-    assert canonical_day_boundary("7:05") == "07:05"
-    with pytest.raises(DayBoundaryConfigError):
-        canonical_day_boundary("7:5")
+    assert get_day_boundary() == "00:00"
 
 
 @pytest.mark.parametrize(
-    "yaml_value, expected",
-    [
-        ('"25:00"', "25:00"),
-        ('"04:60"', "04:60"),
-        ('"04:00:00"', "04:00:00"),
-        ('"24:00"', "24:00"),
-        ('"0400"', "0400"),
-        ('""', ""),
-        # Unquoted, YAML reads "4:00" as the sexagesimal integer 240 minutes.
-        ("4:00", 240),
-        ("240", 240),
-    ],
+    "yaml_value",
+    ['"25:00"', '"04:60"', '"04:00:00"', '"24:00"', '"0400"', '""', "4:00", "240", '"2am"'],
 )
-def test_malformed_values_raise(isolated_data_dir: Path, yaml_value, expected):
-    """Anything outside ``00:00``-``23:59`` in HH:MM form is refused."""
+def test_a_malformed_leftover_setting_is_ignored(isolated_data_dir: Path, yaml_value: str):
+    """An invalid leftover value is ignored, never an ``E0003`` refusal."""
     _write_config(get_config_file(), f"digest:\n  day_boundary: {yaml_value}\n")
-    with pytest.raises(DayBoundaryConfigError) as excinfo:
-        get_day_boundary()
-    assert excinfo.value.value == expected
-    assert excinfo.value.config_file == str(get_config_file())
+    assert get_day_boundary() == "00:00"
 
 
-def test_prepare_reports_a_config_error_as_e0003(isolated_data_dir: Path):
-    """A malformed setting refuses ``digest prepare`` with the documented code."""
+def test_a_non_mapping_digest_section_is_ignored(isolated_data_dir: Path):
+    """A ``digest`` section that is not a mapping cannot break the accessors."""
+    _write_config(get_config_file(), "digest: [not, a, mapping]\n")
+    assert get_day_boundary() == "00:00"
+
+
+def test_h_mm_is_still_canonicalised_for_stored_values(isolated_data_dir: Path):
+    """``canonical_day_boundary`` keeps validating stored/echoed values."""
+    assert canonical_day_boundary("4:00") == "04:00"
+    assert canonical_day_boundary("00:00") == "00:00"
+    assert canonical_day_boundary("7:05") == "07:05"
+    with pytest.raises(DayBoundaryConfigError):
+        canonical_day_boundary("7:5")
+    with pytest.raises(DayBoundaryConfigError):
+        canonical_day_boundary("25:00")
+
+
+def test_prepare_ignores_a_malformed_leftover_setting(isolated_data_dir: Path):
+    """A malformed setting no longer refuses ``digest prepare`` with ``E0003``."""
     from tools.digest.prepare import prepare_day
 
     _write_config(get_config_file(), 'digest:\n  day_boundary: "2am"\n')
     result = prepare_day("2026-03-07")
-    assert result["success"] is False
-    assert result["error"]["code"] == "E0003"
-    details = result["error"]["details"]
-    assert details["key"] == "digest.day_boundary"
-    assert details["value"] == "2am"
-    assert details["expected"] == "HH:MM (00:00-23:59)"
-    assert details["path"] == str(get_config_file())
+    assert result["success"] is True, result
+    assert result["day_boundary"] == "00:00"
+    assert result["error"] is None
 
 
-def test_the_setting_moves_the_day_boundary(isolated_data_dir: Path):
-    """The configured boundary decides which day a fragment lands on."""
+def test_new_fragments_attribute_under_the_natural_day(isolated_data_dir: Path):
+    """The boundary is ``00:00``: a wall-clock morning stays on its own day."""
     from tests.unit.digest_test_support import FRAGMENT_A_ID, fragment_content, write_fragment
     from tools.digest.prepare import prepare_day
 
@@ -100,12 +96,13 @@ def test_the_setting_moves_the_day_boundary(isolated_data_dir: Path):
         wall_day="2026-03-07",
         seq=1,
         content=fragment_content(
-            fragment_id=FRAGMENT_A_ID, wall="2026-03-07T05:30:00", text="early morning"
+            fragment_id=FRAGMENT_A_ID, wall="2026-03-07T02:30:00", text="early morning"
         ),
     )
     assert prepare_day("2026-03-07")["inputs_total"] == 1
     assert prepare_day("2026-03-06")["inputs_total"] == 0
 
-    _write_config(get_config_file(), 'digest:\n  day_boundary: "06:00"\n')
-    assert prepare_day("2026-03-07")["inputs_total"] == 0
-    assert prepare_day("2026-03-06")["inputs_total"] == 1
+    # Even a leftover legacy setting cannot move it to the previous day.
+    _write_config(get_config_file(), 'digest:\n  day_boundary: "04:00"\n')
+    assert prepare_day("2026-03-07")["inputs_total"] == 1
+    assert prepare_day("2026-03-06")["inputs_total"] == 0

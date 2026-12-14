@@ -100,7 +100,7 @@ def test_show_serves_the_stored_digest(isolated_data_dir: Path):
     assert digest["revisions_available"] == [1]
     assert digest["rel_path"] == "Journals/2026/03/digest_2026-03-07.md"
     assert digest["file_sha256"] == hashlib.sha256(digest_path(DAY).read_bytes()).hexdigest()
-    assert digest["day_boundary"] == "04:00"
+    assert digest["day_boundary"] == "00:00"
     assert digest["inputs"] == [
         {
             "id": FRAGMENT_A_ID,
@@ -212,8 +212,13 @@ def test_all_sources_gone_digest_kept(isolated_data_dir: Path):
     assert digest_path(DAY).is_file()
 
 
-def test_show_reports_a_changed_day_boundary(isolated_data_dir: Path):
-    """The setting in force now differs from the one the revision recorded."""
+def test_show_judges_the_day_under_the_digests_own_boundary(isolated_data_dir: Path):
+    """A leftover day-boundary setting cannot make a stored digest stale.
+
+    The digest keeps the boundary it was written under (``00:00`` here): the
+    retired ``digest.day_boundary`` setting is ignored on read, so nothing
+    reports ``day_boundary_changed`` anymore.
+    """
     _fragment(isolated_data_dir)
     _write(isolated_data_dir)
     config = get_config_file()
@@ -221,10 +226,96 @@ def test_show_reports_a_changed_day_boundary(isolated_data_dir: Path):
     config.write_text('digest:\n  day_boundary: "05:00"\n', encoding="utf-8")
 
     shown = show_digest(date_text=DAY)
-    assert shown["stale"] is True
-    assert shown["stale_reasons"] == [
-        {"kind": "day_boundary_changed", "expected": "04:00", "actual": "05:00"}
+    assert shown["success"] is True, shown
+    assert shown["stale"] is False
+    assert shown["stale_reasons"] == []
+    assert shown["digest"]["day_boundary"] == "00:00"
+
+
+def test_show_serves_a_legacy_boundary_digest_under_its_own_boundary(
+    isolated_data_dir: Path,
+):
+    """A stored ``04:00`` digest is served and judged under ``04:00``.
+
+    A raw fragment at 02:00 on the next wall-clock day belongs to the legacy
+    digest's day under that digest's own boundary: no false ``day_boundary_
+    changed``, no false staleness, and no duplicate pending day for it.
+    """
+    from tests.unit.digest_test_support import DEFAULT_WRITTEN_BY, FRAGMENT_C_ID
+    from tools.digest.files import digest_metadata, digest_path, render_digest
+    from tools.digest.pending import pending_digests
+
+    # Legacy world: the fragment is expressed at 02:00 on 2026-04-01 and a
+    # ``04:00`` digest for 2026-03-31 covers it. The file is written directly
+    # because a first write today can no longer store a ``04:00`` boundary.
+    fragment = write_fragment(
+        isolated_data_dir,
+        wall_day="2026-04-01",
+        seq=1,
+        content=fragment_content(
+            fragment_id=FRAGMENT_C_ID, wall="2026-04-01T02:00:00", text=FRAGMENT_TEXT
+        ),
+    )
+    digest_id = "4444555566667777888899aaaabbbbcc"
+    legacy_body = f"Night notes.\n\n> {FRAGMENT_TEXT} {marker(FRAGMENT_C_ID)}\n"
+    legacy_inputs = [
+        {
+            "id": FRAGMENT_C_ID,
+            "path": rel_path(isolated_data_dir, fragment),
+            "sha256": hashlib.sha256(fragment.read_bytes()).hexdigest(),
+        }
     ]
+    target = digest_path("2026-03-31")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(
+        render_digest(
+            digest_metadata(
+                day="2026-03-31",
+                digest_id=digest_id,
+                revision=1,
+                day_boundary="04:00",
+                inputs=legacy_inputs,
+                written_by=dict(DEFAULT_WRITTEN_BY),
+                written_at="2026-04-01T10:00:00+08:00",
+            ),
+            legacy_body,
+        )
+    )
+
+    shown = show_digest(date_text="2026-03-31")
+    assert shown["success"] is True, shown
+    assert shown["digest"]["day_boundary"] == "04:00"
+    assert shown["stale"] is False
+    assert shown["stale_reasons"] == []
+    # Historical revision N is validated under its own stored boundary too.
+    historical = show_digest(date_text="2026-03-31", revision_text="1")
+    assert historical["success"] is True
+    assert historical["digest"]["quotes"][0]["verified"] is True
+
+    # The already-covered fragment must not open a duplicate pending day on
+    # 2026-04-01 under the natural-day rule, and the legacy day stays current.
+    pending = pending_digests()
+    assert pending["success"] is True, pending
+    assert pending["pending"] == []
+    assert pending["up_to_date_count"] == 1
+
+    # An idempotent replay of the legacy write still succeeds: the payload is
+    # what the original first write echoed (first write: existing = None).
+    replay = write_digest(
+        {
+            "date": "2026-03-31",
+            "body": legacy_body,
+            "written_by": dict(DEFAULT_WRITTEN_BY),
+            "snapshot": {
+                "complete": True,
+                "day_boundary": "04:00",
+                "inputs": legacy_inputs,
+                "existing": None,
+            },
+        }
+    )
+    assert replay["success"] is True, replay
+    assert replay["deduplicated"] is True
 
 
 # ---------------------------------------------------------------------------

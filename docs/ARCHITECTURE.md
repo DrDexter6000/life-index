@@ -569,11 +569,20 @@ pending queue。这些工具的整条重写路径（读取快照、guard、fragm
 ### 4.4 每种类的必需字段（per-kind required fields）
 
 `tools/lib/schema.py` 的 `get_required_fields(kind)` / `validate_metadata(metadata,
-kind)` 按文件种类给出必需字段；文件名决定种类（§4.2），frontmatter 里声明的
-`kind` 不改变任何读取行为。完整规则只在本节描述，其他文档指向本节：
+kind)` 按文件种类给出必需字段；**读取分类由文件名决定**（§4.2），但 frontmatter
+里声明的 `kind` 决定一个 fragment 受到哪种**写入保护**：`tools/lib/journal_files.py`
+的 `is_new_form_fragment(path, frontmatter)`（文件名判定为 fragment、frontmatter
+`kind: fragment`、`id` 为非空字符串，三者同时成立）认定这是**新形态原始碎片**，
+`edit` 对它冻结正文与身份字段、拒绝解释性字段与 `weather` 回填（`E0505`，契约在
+`docs/API.md` 的 edit_journal 一节）；`write` 一律拒绝 payload 里出现 `kind`
+（`write` 写出的 journal 永远不带 `kind`），也不接受 `id` / `notes_boundary`。
+完整规则只在本节描述，其他文档指向本节：
 
 - **fragment**：唯一必需字段是 `date`。标题、topic 等是解释，不是 fragment 的
   必需字段；`verify` 与 Data Doctor 审计的 frontmatter 检查都取自这一条规则。
+  新形态原始碎片（`kind: fragment` + 非空 `id`）额外受上述身份与解释保护；
+  legacy `write` journal（无 `kind`）保持 `edit` 的既有可编辑语义，但 `kind`
+  同样被冻结（任何 journal 都不允许经 `edit` 设置、替换、清空或删除 `kind`）。
 - **digest**：必需字段是 `schema_version`、`kind`、`level`、`id`、`revision`、
   `date`、`day_boundary`、`inputs`、`written_at`；可选字段只有 `written_by`。键集
   是**封闭**的（多出任何键即问题），逐字段的形状规则只在本节与 §4.8 描述，实现是
@@ -750,13 +759,20 @@ note 区损坏的文件：`fragment note` 拒绝在其后追加（E0209），原
   名字在种类判定上仍算 `digest`，但四个 `digest` 命令完全忽略它们。
 - **每一条一个文件**：首次发布是 create-only（`os.link`），重写走修订前置条件，
   因此工具永远不会给同一天写第二个文件；同一天的并发写者由 journals 锁串行化。
+  `digest pending` 把"放错位置"（不在自己归属日的
+  `Journals/YYYY/MM/` 目录）或"一天多份"的 `digest_YYYY-MM-DD.md` 列进
+  `digest_problems`（`misplaced_digest` / `duplicate_day_digest`），绝不静默
+  覆盖或取舍。
 - **字节**：UTF-8、无 BOM、只用 LF、恰好一个结尾换行。正文来自调用方（LF、去首
   尾空白），重写不重新换行、不折叠空格、不做 entity 解码。
 - **frontmatter 是封闭键集**，只写这些键：
   `schema_version`（`SCHEMA_VERSION` 整数）、`kind`（恒为 `"digest"`）、`level`
   （恒为 `"day"`）、`id`（32 位小写十六进制；首次写入生成，重写与重放永不重新
   生成）、`revision`（整数 ≥ 1，首次为 1，此后每次 +1）、`date`（归属日，必须等
-  于文件名日期）、`day_boundary`（快照时的设置，`HH:MM`）、`inputs`（每个当日碎
+  于文件名日期）、`day_boundary`（本修订写入当天所用的日界，`HH:MM`：首次写入
+  恒为自然日 `"00:00"`；重写沿用既有 digest 自己的存储日界，因此幂等重放永远
+  成立——配置里的 `digest.day_boundary` 已退役，不再有任何命令读取它）、`inputs`
+  （每个当日碎
   片一项，键恰好 `id` / `path` / `sha256`，顺序见 §4.10；`sha256` 是碎片**原始字
   节**的 sha256）、`written_by`（可选，`persona` / `harness` / `model` 中 1–3 个
   键，自报，除形状外不再校验）、`written_at`（带 offset 的 ISO 8601 日期时间，秒精
@@ -868,9 +884,13 @@ note 区损坏的文件：`fragment note` 拒绝在其后追加（E0209），原
 决定（实现是 `tools/digest/attribution.py`；日界设置在
 `docs/API.md` 的 `digest.day_boundary`）：
 
-- **日界** `b` 是 `HH:MM`（默认 `04:00`）。"墙钟"是表达时间**去掉 UTC offset**
-  后的本地读数，绝不换算时区。规则 1–3 的归属日是 `(墙钟 − b).date()`；规则 4–5
-  直接用日期本身，**不**减日界。
+- **日界** `b` 是 `HH:MM`，**恒为自然日 `"00:00"`**（M1A 起 `digest.day_boundary`
+  配置退役：`tools/lib/config.py` 的 `get_day_boundary()` 固定返回 `"00:00"`，
+  遗留的非法配置键被忽略、绝不报 `E0003`；`canonical_day_boundary()` 只用于
+  校验**已存 digest 的** `day_boundary` 与 write 回传的 `snapshot.day_boundary`）。
+  "墙钟"是表达时间**去掉 UTC offset** 后的本地读数，绝不换算时区。规则 1–3 的
+  归属日是 `(墙钟 − b).date()`；规则 4–5 直接用日期本身，**不**减日界。`"00:00"`
+  时三条减法规则都等于墙钟日期本身。
 - **优先级**（按序尝试，解析不了就落到下一条，永不因此拒绝 digest）：
 
   | # | `rule` | 来源字段 | 条件 | 归属日 |
@@ -888,17 +908,44 @@ note 区损坏的文件：`fragment note` 拒绝在其后追加（E0209），原
   日的定时条目之前。这个顺序同时是 `snapshot.inputs`、写入的 `inputs` 数组与
   `fragments_not_quoted` 的顺序。
 - **当天扫描窗口**：碎片由 `fragment add` 按其**墙钟**月份归档、文件名也是墙钟日
-  期，而归属于 `(墙钟 − b).date()`；因此归属 `D` 的碎片一定落在 `D` 或 `D+1` 的月
-  份目录里（含跨月、跨年）。`digest prepare` / `digest write` 只扫这两个目录，用共
-  享枚举器（`iter_journal_files_of_kind(..., unreadable=[...])`）并在无法列举、无
-  法读取时**报告**而不是当成"没有"。
-- **已知边界与它的报告**：这条两目录假设有一个盲点——碎片的日期字段在写完之后被人
-  改过，于是它归属的日与它**物理所在**的月份对不上，既不在 `D` 也不在 `D+1` 的目录
-  里。`digest prepare` / `digest write` 的两目录扫描**看不到**它（这是窗口定义本身，
-  不是遗漏）；发现它的责任在 `digest pending` 的全档扫描：归属函数返回
-  `attribution.folder_month`（碎片物理所在月份），`pending` 用它和归属日自己的两个
-  月份目录比对，不等就列为 `misfiled`（`path` / `attributed_day` / `folder_month`）。
-  只报告，绝不移动或改写任何碎片；重新归档是用户的事。
+  期，而归属于 `(墙钟 − b).date()`。`digest prepare` / `digest write` 只扫**当天
+  的窗口**（`tools/digest/prepare.py` 的 `day_month_keys(day, day_boundary)`）：
+  日界 `"00:00"` 时归属日就是墙钟日期，窗口是**单个月份目录** `{YYYY/MM}`；遗留
+  digest 存储的非 `"00:00"` 日界会把凌晨碎片挪到前一天，窗口是 `{D, D+1}` 的月份
+  目录（含跨月、跨年）。扫描用共享枚举器
+  （`iter_journal_files_of_kind(..., unreadable=[...])`）并在无法列举、无法读取
+  时**报告**而不是当成"没有"。
+- **三态日界契约**（一份 digest 的"哪一天"由它自己决定）：
+  1. **新写入 / 无既有 digest**（`prepare` 无可读既有 digest 时、`write` 首写、
+     `pending` 的 pending 日判定与 `current_day`）：固定 `"00:00"` 自然日。
+  2. **既有有效 digest**（`prepare` 对已有有效 digest 的日、`write` 的重写与
+     幂等重放、`pending` 的 stale 判定、`show` 现役文件）：用**该 digest 自己
+     存储的** `day_boundary` 评估输入——遗留 `"04:00"` digest 因此不会因配置
+     退役而假性过期（`day_boundary_changed` / `source_missing`），其幂等重放
+     仍然成立；重写记录的 `day_boundary` 沿用既有值。
+  3. **`show --revision N`**：用**被选修订自己存储的** `day_boundary` 校验引用
+     与输入。
+  归属函数是纯函数：已经全档扫描过一次的读者（`pending` / `show`）用
+  `day_records_for_boundary(archive, day, boundary)` 从内存里的 frontmatter
+  重算归属，不重读文件。
+- **已知边界与它的报告**：单目录（`"00:00"`）窗口有一个盲点——碎片的日期字段在
+  写完之后被人改过，于是它归属的日与它**物理所在**的月份对不上，不在它的归属日
+  自己的月份目录里。`digest prepare` / `digest write` 的窗口扫描**看不到**它
+  （这是窗口定义本身，不是遗漏）；发现它的责任在 `digest pending` 的全档扫描：
+  归属函数返回 `attribution.folder_month`（碎片物理所在月份），`pending` 用它和
+  归属日自己的月份目录窗口比对，不等就列为 `misfiled`（`path` /
+  `attributed_day` / `folder_month`），并用 `covered_by_legacy_digest` 区分两种
+  情形：真放错（`null`）与被遗留非 `"00:00"` digest 的跨月窗口合法覆盖（给出
+  覆盖它的 digest 的 `date` / `day_boundary` / `rel_path`）。只报告，绝不移动或
+  改写任何碎片；重新归档是用户的事。
+- **pending 的触发与遗留覆盖**：`digest pending` 的 pending 判定与 `scan_day` /
+  `snapshot.inputs` 解耦——一个无 digest 的日只有含**至少一条未覆盖的新形态原始
+  碎片**（`is_new_form_fragment`）才进 pending；只含结构化 `write` journal 的日
+  不进 pending（对它显式 `digest prepare` / `digest write` 仍然可用）。某条原始
+  碎片已被一个遗留非 `"00:00"` digest（其 `inputs` 点名该碎片路径）覆盖时，不得
+  在 `"00:00"` 归属日上再触发一个重复的 pending 条目（例如遗留
+  `digest_2026-03-31`（`"04:00"`）已覆盖 `2026-04-01T02:00:00+08:00` 的碎片，则
+  `2026-04-01` 不因此进 pending）。
 
 ### 4.11 Digest 快照问题（digest snapshot problems）
 
@@ -916,8 +963,8 @@ note 区损坏的文件：`fragment note` 拒绝在其后追加（E0209），原
 
 排序：先按 `path`、再按 `kind`。`snapshot.complete` 在有问题时为 `false`，`digest
 write` 以 `E0900` 拒绝。`unattributable` 同时出现在响应的 `scan.problems` 里：它不是
-任何一天的材料，但一天的两个目录里出现它时，那一天同样不可写——`prepare` 与
-`pending` 用同一个两目录规则（`day_folder_problems`）得出这份问题，因此两者的
+任何一天的材料，但一天的窗口目录里出现它时，那一天同样不可写——`prepare` 与
+`pending` 用同一个窗口规则（`day_folder_problems`）得出这份问题，因此两者的
 `writable` / `complete` 不会互相矛盾。既有 digest **文件本身**的结构问题不在这份列表里，而是
 `prepare` 的 `existing.problems`（形状见 `docs/API.md` 的 `E0905` 一行）：一个是
 "这一天能不能写"，一个是"那一个文件能不能读"。
@@ -935,15 +982,15 @@ digest **不记录**"我是不是还新鲜"：没有任何字段、缓存或后�
 | `missing` | 修订的 `inputs` 里、现在归属不到该日的碎片 | `path`、`expected`（存储的 sha256） |
 | `content_changed` | 同一路径、同一 id，但原始字节的 sha256 变了 | `path`、`expected`、`actual` |
 | `id_changed` | 同一路径，但存储 id 变了 | `path`、`expected`、`actual` |
-| `day_boundary_changed` | 当前 `digest.day_boundary` 与修订记录的 `day_boundary` 不同 | `expected`、`actual` |
+| `day_boundary_changed` | 写入回传的 `snapshot.day_boundary` 与写入当天实际评估用的日界不同（首写恒 `00:00`、重写为既有 digest 的存储值；配置来源已退役） | `expected`、`actual` |
 
 规则要点：
 
 - 比较按 `path` 配对，`inputs` 的顺序不参与；`day_boundary_changed` 永远排在最后。
-- **一天只有一份碎片集合**：两目录窗口（§4.10）之外、但归属该日的碎片（`misfiled`）
+- **一天只有一份碎片集合**：当天窗口（§4.10）之外、但归属该日的碎片（`misfiled`）
   不属于这一天——`prepare` / `write` 看不到它，`show` 与 `pending` 也不把它算进差异，
   否则会出现“永远过期、任何重写都修不好”的一天。三个命令因此给出同一个差异集合。
-- **不能完整扫描的一天不算“已过期”，也不算“没问题”**：该日两个目录里有读不出/无法
+- **不能完整扫描的一天不算“已过期”，也不算“没问题”**：该日窗口目录里有读不出/无法
   归属的候选文件（或目录无法列举）时，`show` 报 `scan.sources.complete: false`，
   `pending` 在该日的条目里给出同样的 `problems`（`reasons` 可能为空）。一个 digest
   只有在 `reasons` 与 `problems` 都为空时才算 `up_to_date`。
@@ -953,7 +1000,7 @@ digest **不记录**"我是不是还新鲜"：没有任何字段、缓存或后�
   不是对今天的断言（响应里 `stale` 为 `null`）。
 - 过期只说明"材料变了"，不说明 digest 写得对不对：是否重写由宿主 agent 判断。
 - 读取成本：`show` 的“当天输入”与“回复”来自**一次**全档遍历（同一份已读记录，用
-  §4.10 的同一个两目录规则筛出当天），每个碎片文件与每个存储修订最多读一次；
+  §4.10 的同一个窗口规则筛出当天），每个碎片文件与每个存储修订最多读一次；
   `pending` 同样是一遍碎片、一遍 digest。
 
 ### 4.13 Steward 存储形态（steward stored form）

@@ -40,6 +40,7 @@ from ..lib.journal_files import (
     classify_journal_path,
     display_label,
     is_live_fragment_path,
+    is_new_form_fragment,
 )
 from ..lib.file_lock import FileLock, LockTimeoutError, get_journals_lock_path
 from ..lib.errors import ErrorCode, create_error_response
@@ -303,10 +304,26 @@ def _not_round_trippable_refusal(journal_path: Path) -> Dict[str, Any]:
 _FRAGMENT_IDENTITY_FIELDS = (
     "id",
     "kind",
-    "ingested_at",
-    "schema_version",
-    "content",
     "notes_boundary",
+    "content",
+    "expressed_at",
+    "ingested_at",
+    "source",
+    "reply_to",
+    "schema_version",
+)
+
+# Interpretation is the digest's job, never an in-place edit of a raw
+# fragment: these fields would attach the host agent's reading to the user's
+# own words. `weather` is the same backfill for the day.
+_FRAGMENT_INTERPRETIVE_FIELDS = (
+    "title",
+    "topic",
+    "mood",
+    "tags",
+    "abstract",
+    "project",
+    "people",
 )
 
 _FRAGMENT_NOTE_HINT = "a fragment's words are not edited; add a correction with `fragment note`"
@@ -348,18 +365,6 @@ def _not_a_fragment_refusal(journal_path: Path, kind: JournalFileKind) -> Dict[s
     )
 
 
-def _is_new_form_fragment(journal_path: Path, frontmatter: Dict[str, Any]) -> bool:
-    """New-form fragment: fragment by the filename kind rule AND the frontmatter,
-    as read inside the lock before the edit, carries ``kind: fragment`` with a
-    non-empty ``id``."""
-    if classify_journal_path(journal_path) is not JournalFileKind.FRAGMENT:
-        return False
-    if frontmatter.get("kind") != "fragment":
-        return False
-    fragment_id = frontmatter.get("id")
-    return isinstance(fragment_id, str) and bool(fragment_id.strip())
-
-
 def _locked_request_refusal(  # noqa: C901 - flat refusal ladder, one branch per rule
     *,
     journal_path: Path,
@@ -373,6 +378,8 @@ def _locked_request_refusal(  # noqa: C901 - flat refusal ladder, one branch per
     Fragment protections use the identity read inside the lock, so changing
     ``kind`` / ``id`` in the same call cannot bypass them; legacy journals
     keep the no-content-smuggle rule and the coupled location/weather rule.
+    ``kind`` is frozen on every journal file: setting, replacing, clearing or
+    removing it through ``frontmatter_updates`` fails closed.
     """
     if journal_is_new_form_fragment:
         if replace_content is not None or append_content is not None:
@@ -388,6 +395,13 @@ def _locked_request_refusal(  # noqa: C901 - flat refusal ladder, one branch per
                 f"The '{blocked_field}' field of a fragment cannot be updated",
                 field=blocked_field,
             )
+        interpretive_field = next(
+            (key for key in _FRAGMENT_INTERPRETIVE_FIELDS if key in frontmatter_updates), None
+        )
+        if interpretive_field is not None:
+            return _fragment_interpretation_refusal(journal_path, interpretive_field)
+        if "weather" in frontmatter_updates:
+            return _fragment_interpretation_refusal(journal_path, "weather")
         # 新形态 fragment 的 location 修改不再强制同步 weather。
         return None
 
@@ -399,6 +413,11 @@ def _locked_request_refusal(  # noqa: C901 - flat refusal ladder, one branch per
         # The stored entry id is durable: no file — fragment or not — accepts
         # setting, replacing, clearing or removing it through an edit.
         return _content_update_refusal(journal_path, "id")
+    if "kind" in frontmatter_updates:
+        # ``kind`` is the file's stored kind declaration (the frontmatter side
+        # of the filename rule): no journal — legacy or new-form — accepts
+        # setting, replacing, clearing or removing it through an edit.
+        return _content_update_refusal(journal_path, "kind")
     if "location" in frontmatter_updates:
         weather_value = frontmatter_updates.get("weather")
         if not isinstance(weather_value, str) or not weather_value.strip():
@@ -425,6 +444,27 @@ def _fragment_words_refusal(
         details,
         "Leave the fragment's words unchanged; add the correction as a note"
         " with `fragment note`",
+    )
+
+
+def _fragment_interpretation_refusal(journal_path: Path, field: str) -> Dict[str, Any]:
+    """The E0505 envelope when an edit would attach interpretation to a raw fragment.
+
+    A raw fragment keeps only the original words and facts: interpretation
+    (title, topic, mood, tags, abstract, project, people) and the day's
+    weather belong in the digest, and a correction to the words themselves is
+    a `fragment note`.
+    """
+    logger.warning(f"拒绝编辑原始 fragment 的解释性字段：{field}")
+    return create_error_response(
+        ErrorCode.FRAGMENT_WORDS_IMMUTABLE,
+        f"The '{field}' field of a raw fragment cannot be edited: a raw fragment"
+        " keeps only its original words and facts; corrections belong in"
+        " `fragment note`, and interpretation and the day's weather belong in"
+        " the day's `digest`",
+        {"path": str(journal_path), "field": field},
+        "Leave the raw fragment untouched; add corrections with `fragment note`"
+        " and interpretation with `digest write`",
     )
 
 
@@ -795,7 +835,7 @@ def edit_journal(  # noqa: C901 - flat commit + post-commit ladder
 
                 # 身份判定用锁内读到的 frontmatter，同一次调用里改 kind/id
                 # 也绕不过它。
-                journal_is_new_form_fragment = _is_new_form_fragment(
+                journal_is_new_form_fragment = is_new_form_fragment(
                     journal_path, locked_frontmatter
                 )
                 refusal = _locked_request_refusal(

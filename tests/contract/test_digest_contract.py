@@ -83,7 +83,7 @@ def test_prepare_envelope_shape(isolated_data_dir: Path):
     assert prepared["schema_version"] == "m16.digest.v1"
     assert prepared["error"] is None
     assert prepared["date"] == DAY
-    assert prepared["day_boundary"] == "04:00"
+    assert prepared["day_boundary"] == "00:00"
     assert prepared["existing"] is None
     assert prepared["scan"] == {"complete": True, "unreadable_paths": [], "problems": []}
     assert prepared["problems"] == []
@@ -94,7 +94,7 @@ def test_prepare_envelope_shape(isolated_data_dir: Path):
     # ``snapshot`` is exactly the object ``digest write`` accepts.
     assert prepared["snapshot"] == {
         "complete": True,
-        "day_boundary": "04:00",
+        "day_boundary": "00:00",
         "inputs": [
             {"id": FRAGMENT_A_ID, "path": rel_path(isolated_data_dir, fragment), "sha256": sha256}
         ],
@@ -118,10 +118,53 @@ def test_prepare_envelope_shape(isolated_data_dir: Path):
             "file_date": DAY,
             "folder_month": "2026/03",
         },
+        "location": None,
+        "place": None,
+        "weather": None,
         "text": FRAGMENT_TEXT,
         "notes": [],
         "reply_to": None,
     }
+
+
+def test_prepare_exposes_stored_factual_fields(isolated_data_dir: Path):
+    """``fragments[]`` carries the fragment's stored location/place/weather.
+
+    The factual fields are reported exactly as stored (missing = ``null``,
+    never guessed), while ``snapshot.inputs`` stays the strict
+    ``{id, path, sha256}`` triple.
+    """
+    from tests.unit.digest_test_support import FRAGMENT_C_ID
+
+    fragment_id = FRAGMENT_C_ID
+    path = write_fragment(
+        isolated_data_dir,
+        wall_day=DAY,
+        seq=1,
+        content=(
+            "---\n"
+            "schema_version: 3\n"
+            'kind: "fragment"\n'
+            f'id: "{fragment_id}"\n'
+            f"date: {DAY}T09:15:00\n"
+            'expressed_at: "' + f"{DAY}T09:15:00+08:00" + '"\n'
+            'location: "Chongqing, China"\n'
+            'place: "home"\n'
+            'weather: "小雨"\n'
+            "---\n"
+            "\n"
+            f"{FRAGMENT_TEXT}\n"
+        ),
+    )
+    prepared = prepare_day(DAY)
+    assert prepared["success"] is True, prepared
+    item = prepared["fragments"][0]
+    assert item["location"] == "Chongqing, China"
+    assert item["place"] == "home"
+    assert item["weather"] == "小雨"
+    assert prepared["snapshot"]["inputs"] == [
+        {"id": fragment_id, "path": rel_path(isolated_data_dir, path), "sha256": item["sha256"]}
+    ]
 
 
 def test_prepare_snapshot_is_accepted_by_write_verbatim(isolated_data_dir: Path):
@@ -179,7 +222,7 @@ def test_write_first_revision_bytes_are_exact(isolated_data_dir: Path):
         'level: "day"\n'
         f'id: "{result["id"]}"\n'
         "revision: 1\n"
-        'day_boundary: "04:00"\n'
+        'day_boundary: "00:00"\n'
         'inputs: [{"id": "%s", "path": "%s", "sha256": "%s"}]\n'
         "written_by:\n"
         "  persona: host-agent\n"
@@ -547,7 +590,7 @@ def test_empty_day_prepare_then_write_refused(isolated_data_dir: Path):
     prepared = prepare_day(DAY)
     assert prepared["snapshot"] == {
         "complete": True,
-        "day_boundary": "04:00",
+        "day_boundary": "00:00",
         "inputs": [],
         "existing": None,
     }
@@ -574,18 +617,27 @@ def test_empty_day_prepare_then_write_refused(isolated_data_dir: Path):
 
 
 def test_boundary_changed_between_prepare_and_write(isolated_data_dir: Path, tmp_path: Path):
-    """A day-boundary change between prepare and write refuses with E0901."""
+    """A stale snapshot boundary refuses with ``E0901``.
+
+    The setting is retired, so the mismatch is manufactured at the payload: a
+    write whose echoed ``snapshot.day_boundary`` differs from the boundary the
+    day is actually evaluated under (first write: ``00:00``) is refused.
+    """
     _fragment(isolated_data_dir)
     prepared = prepare_day(DAY)
     config = isolated_data_dir / ".life-index" / "config.yaml"
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text('digest:\n  day_boundary: "05:00"\n', encoding="utf-8")
 
-    result = write_digest(write_payload(prepared, BODY))
+    # A leftover setting cannot change the effective boundary; only a payload
+    # echoing a different boundary can disagree with it.
+    payload = write_payload(prepared, BODY)
+    payload["snapshot"]["day_boundary"] = "05:00"
+    result = write_digest(payload)
     assert result["success"] is False
     assert result["error"]["code"] == "E0901"
     assert result["error"]["details"]["differences"] == [
-        {"kind": "day_boundary_changed", "expected": "04:00", "actual": "05:00"}
+        {"kind": "day_boundary_changed", "expected": "05:00", "actual": "00:00"}
     ]
     assert not digest_path(DAY).exists()
 

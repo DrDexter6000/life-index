@@ -807,12 +807,15 @@ python -m tools.write_journal --data '<json>'
 **条目 id**：`id` 是本次写入为日志生成的持久条目身份（32 位小写十六进制），存进
 该文件自己的 frontmatter；只要 journal 已提交就返回它（含降级的 post-commit 结果，
 且就是发布文件里存的那个 id），dry run 返回 `id: null`；调用方的字典永远不会被加上
-`id`。`id` 与 `notes_boundary` 同为保留键：调用方传入 `id`（含伪装拼写）以 `E0001`
-拒绝、点名该字段。会成为 frontmatter 键的 payload 键（除 `content` 与 `_` 前缀键外
+`id`。`id`、`notes_boundary` 与 `kind` 同为保留键：调用方传入（含伪装拼写）以
+`E0001` 拒绝、点名该字段——`kind` 是文件种类的声明，`write` 写出的 journal 永远
+不带 `kind` 字段（既不是 `kind: fragment` 的原始碎片，也不是 `kind: digest` 的
+day digest）。会成为 frontmatter 键的 payload 键（除 `content` 与 `_` 前缀键外
 的全部）遵守与 `edit` 更新键相同的唯一键规则（非空字符串、等于自身 strip、不含换行
-或 `:`），违者以 `E0001` 点名拒绝、零写入；发布前还会把最终渲染的日志读回核验存储
-`id` 就是生成的 id。规则（生成、有效性、旧条目由 `migrate` 补 id）见
-`docs/ARCHITECTURE.md` 的 *Entry identity* 一节。
+或 `:`），违者以 `E0001` 点名拒绝、零写入；发布前还会把最终渲染的日志读回核验：
+存储的 `id` 必须就是生成的 id，且渲染结果里**不得出现 `kind` 键**（防伪造的第
+二道核验，任一不过即 `E0001`、零写入）。规则（生成、有效性、旧条目由 `migrate`
+补 id）见 `docs/ARCHITECTURE.md` 的 *Entry identity* 一节。
 
 ### 实体候选返回字段
 
@@ -1338,7 +1341,7 @@ archive 级工作清单：哪些天还没有 digest（`pending`）、哪些 dige
 {
   "success": true,
   "schema_version": "m16.digest.v1",
-  "day_boundary": "04:00",
+  "day_boundary": "00:00",
   "current_day": "2026-03-08",
   "range": null,
   "scan": {
@@ -1349,7 +1352,7 @@ archive 级工作清单：哪些天还没有 digest（`pending`）、哪些 dige
     "digest_files_seen": 9
   },
   "pending": [
-    {"date": "2026-03-07", "fragment_count": 2, "writable": true, "problems": []}
+    {"date": "2026-03-07", "fragment_count": 2, "raw_fragment_count": 1, "writable": true, "problems": []}
   ],
   "pending_count": 1,
   "stale": [
@@ -1362,7 +1365,8 @@ archive 级工作清单：哪些天还没有 digest（`pending`）、哪些 dige
   "stale_count": 1,
   "misfiled": [
     {"path": "Journals/2025/12/life-index_2026-03-07_001.md",
-     "attributed_day": "2026-03-07", "folder_month": "2025/12"}
+     "attributed_day": "2026-03-07", "folder_month": "2025/12",
+     "covered_by_legacy_digest": null}
   ],
   "misfiled_count": 1,
   "digest_problems": [],
@@ -1372,35 +1376,58 @@ archive 级工作清单：哪些天还没有 digest（`pending`）、哪些 dige
 }
 ```
 
-- `pending` — 归属日有至少一条碎片、且该日没有 digest 文件。`fragment_count` 是该日
-  碎片数；`writable` 为 `problems == []`（问题的形状与 `prepare` 的 `problems` 相同，
-  含该日两个目录里读不出、无法归属的候选文件）；不可写的日仍然列出，因为宿主 agent
-  需要知道它被卡住。`writable` 与同一日的 `digest prepare` 的 `snapshot.complete`
-  一致——两边用同一个两目录规则与同一个问题构造函数。
-- `stale` — 有可读 digest、且与那一天**现在**的样子不一致的日；`reasons` 的 `kind`
-  与 `digest write` 的 `E0901` 差异完全相同（见 `docs/ARCHITECTURE.md` 的
-  *Digest staleness on read*）。碎片全被删掉的 digest 仍在这里（`missing`），不会被
-  删除或重指向。`problems` 与 `pending` 的 `problems` 同形：该日扫描不完整时它非空而
-  `reasons` 可以为空——那样的日不算 `up_to_date`。
-- `misfiled` — 碎片归属日自己的两个月份目录（`D`、`D+1`）都不是它**物理所在**的目录，
-  因此 `prepare` / `write` 的两目录扫描看不到它。**这样的碎片只出现在这里**：它不进
-  任何一天的 `pending` / `stale` / `up_to_date_count`，否则那天会永远“过期”却无法
-  重写。只报告，不移动任何文件。
+- `pending` — 该日没有 digest 文件、且至少有一条**未覆盖的新形态原始碎片**
+  （`is_new_form_fragment`：文件名判定为 fragment、frontmatter `kind: fragment`、
+  非空 `id`）。只含结构化 `write` journal（0 条原始碎片）的日**不进** pending——
+  对它显式 `digest prepare --date <D>` / `digest write` 仍然可用。某条原始碎片已被
+  一个遗留非 `"00:00"` digest（其存储 `inputs` 点名该碎片路径）覆盖时，不在
+  `"00:00"` 归属日上重复触发：例如遗留 `digest_2026-03-31`（`"04:00"`）已覆盖
+  `2026-04-01T02:00:00+08:00` 的碎片，则 `2026-04-01` 不因此进 pending。
+  `fragment_count` 是该日 `snapshot.inputs` 的全部条目数（`prepare` 会读到的）；
+  `raw_fragment_count` 是其中原始碎片的条数；`writable` 为 `problems == []`
+  （问题的形状与 `prepare` 的 `problems` 相同，含该日窗口目录里读不出、无法归属
+  的候选文件）；不可写的日仍然列出，因为宿主 agent 需要知道它被卡住。`writable`
+  与同一日的 `digest prepare` 的 `snapshot.complete` 一致——两边用同一个窗口规则
+  与同一个问题构造函数。
+- `stale` — 有可读 digest、且与那一天**现在**（按**该 digest 自己存储的**
+  `day_boundary` 重扫）的样子不一致的日；`reasons` 的 `kind` 与 `digest write`
+  的 `E0901` 差异完全相同（见 `docs/ARCHITECTURE.md` 的 *Digest staleness on
+  read*）。碎片全被删掉的 digest 仍在这里（`missing`），不会被删除或重指向。
+  遗留非 `"00:00"` digest 按自己的日界评估，绝不因配置退役而假性出现
+  `day_boundary_changed` / `source_missing`。`problems` 与 `pending` 的
+  `problems` 同形：该日扫描不完整时它非空而 `reasons` 可以为空——那样的日不算
+  `up_to_date`。
+- `misfiled` — 碎片归属日自己的窗口目录（自然日 `"00:00"` 下是归属日自己月份的
+  单个目录）不是它**物理所在**的目录，因此 `prepare` / `write` 的窗口扫描看不到
+  它。**这样的碎片只出现在这里**：它不进任何一天的 `pending` / `stale` /
+  `up_to_date_count`，否则那天会永远“过期”却无法重写。每项的
+  `covered_by_legacy_digest` 区分两种情形：`null`（真放错）或一个对象
+  `{"date", "day_boundary", "rel_path"}`（被遗留非 `"00:00"` digest 的跨月窗口
+  合法覆盖）。只报告，不移动任何文件。
 - `digest_problems` — 该日的 digest 文件读不成 day digest（问题 `kind` 与 `E0905`
-  相同）：这些日既不算 `pending` 也不算 `stale`，因为这里无法判断它们。
-- `current_day` — 按当前日界把“现在”归到的日。当前日与其他日**完全一样**地报告；
-  什么时候适合写是宿主 agent 的判断，工具不添加“还太早”规则。
+  相同），或该日的 day digest **放错位置 / 一天多份**：`misplaced_digest`
+  （`digest_YYYY-MM-DD.md` 不在它的 canonical `Journals/YYYY/MM/` 目录；`paths`
+  列出放错的文件，`expected` 给出 canonical 位置）与 `duplicate_day_digest`
+  （同一天有多个 `digest_YYYY-MM-DD.md`；`paths` 列出全部，绝不静默取舍）。这些日
+  既不算 `pending` 也不算 `stale`，因为这里无法判断它们。
+- `current_day` — 按自然日界 `"00:00"` 把“现在”归到的日。当前日与其他日**完全
+  一样**地报告；什么时候适合写是宿主 agent 的判断，工具不添加“还太早”规则。
 - `scan.complete` 为 `false` 时答案明确不完整：`unreadable_paths` 点名列不出/读不出的
   路径，`problems` 点名读得出但归属不到任何一天的文件（`kind` 为 `unattributable`）。
   日清单仍包含可读的部分。
 
-拒绝：`--range` 形状/顺序非法 → `E0001`（`details.field = "range"`）；日界设置非法
-→ `E0003`。`pending` 从不因为某天被卡住或某个 digest 过期而拒绝。
+拒绝：`--range` 形状/顺序非法 → `E0001`（`details.field = "range"`）。`pending`
+从不因为某天被卡住或某个 digest 过期而拒绝。
 
 ### `digest prepare`
 
 只读。返回的 `snapshot` 就是随后的 `digest write` **可以原样回传**的前置条件对象；
 `fragments` 是写正文用的阅读材料。两者顺序一致。
+
+这一天按**自然日界 `"00:00"`** 扫描；该日已有有效存储 digest 时，改按**那个
+digest 自己存储的 `day_boundary`** 扫描（响应的 `day_boundary` 与
+`snapshot.day_boundary` 即实际所用值），因此对遗留 digest 的重写回传的正是它
+需要的前置条件。
 
 | 名称 | 类型 | 必填 | 规则 |
 |------|------|------|------|
@@ -1411,10 +1438,10 @@ archive 级工作清单：哪些天还没有 digest（`pending`）、哪些 dige
   "success": true,
   "schema_version": "m16.digest.v1",
   "date": "2026-03-07",
-  "day_boundary": "04:00",
+  "day_boundary": "00:00",
   "snapshot": {
     "complete": true,
-    "day_boundary": "04:00",
+    "day_boundary": "00:00",
     "inputs": [
       {
         "id": "5bad8594aa11bb22cc33dd44ee55ff66",
@@ -1440,6 +1467,9 @@ archive 级工作清单：哪些天还没有 digest（`pending`）、哪些 dige
         "file_date": "2026-03-07",
         "folder_month": "2026/03"
       },
+      "location": "Chongqing, China",
+      "place": null,
+      "weather": null,
       "text": "The meeting moved to Tuesday.\nI told them I would bring the notes.",
       "notes": [],
       "reply_to": null
@@ -1457,20 +1487,24 @@ archive 级工作清单：哪些天还没有 digest（`pending`）、哪些 dige
   （每项恰好 `{id, path, sha256}`）、`existing`（`{id, revision, file_sha256}` 或
   `null`）。`existing` 只在既有文件是可读 day digest 时才给值：既有文件本身有问题时
   它在这里是 `null`（`write` 会自己读该文件并报 `E0905`），而下面的顶层 `existing`
-  仍带着问题细节。
+  仍带着问题细节。`day_boundary` 是本次扫描实际用的日界（无既有 digest 恒为
+  `"00:00"`；有则为其存储值）。
 - `fragments` — 每个归属该日的碎片一项，顺序见 `docs/ARCHITECTURE.md`
   （*Day attribution and ordering*）。每个文件只读一次；`sha256` 就是**那次读到的
   字节**的 sha256，因此 prepare 之后给碎片加一条 note 会改变它。
 - `text` 是碎片的原文（note 区已剔除），`notes` 是解析出的 note 列表，`reply_to`
-  按存储原样返回。
+  按存储原样返回。`location` / `place` / `weather` 是碎片**存储的事实字段**，按
+  存储原样返回（缺失为 `null`，绝不猜测）：解释仍由宿主 agent 在 digest 正文里
+  做。`snapshot.inputs` 仍然严格是 `{id, path, sha256}`，不含这些字段。
 - `attribution.rule` ∈ `expressed_at | date_time | date_plus_time | date_only |
   filename_date`；`attribution.folder_month` 是该碎片**物理所在**的月份目录
   （`YYYY/MM`），用于看出“碎片文件夹与归属日不在同一个月”的情形（`pending` 的
   `misfiled` 用的是同一份信息）。
 - `existing`（顶层）— 该日已有 digest 时为当前修订的身份、正文与结构问题，否则
-  `null`。它只是**信息**，本身不是前置条件；`revisions_available` 含当前修订。
+  `null`。它只是**信息**，本身不是前置条件；`revisions_available` 含当前修订；
+  `day_boundary` 是该 digest 存储的日界（有结构问题时为 `null`）。
 - `snapshot.complete`（=`problems == []`）为 `false` 时 `digest write` 不会写入；
-  `scan.complete` 为 `false` 表示两个月目录之一无法列举，`scan.problems` 点名读得出
+  `scan.complete` 为 `false` 表示当天的窗口目录无法列举，`scan.problems` 点名读得出
   但无法归属的候选文件（`kind` 为 `unattributable`，同时是这一天的 `problems`）。
 - `problems` 的形状与 `kind` 见 `docs/ARCHITECTURE.md`（*Digest snapshot problems*）。
 
@@ -1485,7 +1519,7 @@ archive 级工作清单：哪些天还没有 digest（`pending`）、哪些 dige
 | written_by | object | 否 | `persona` / `harness` / `model` 中 1–3 个键，每个是非空单行字符串（禁止换行）；其他键按错误点名；省略则**不写该字段**。值自报，除形状外不再校验 |
 | snapshot | object | 是 | 来自 `digest prepare`，且**恰好**这四个键：`complete`、`day_boundary`、`inputs`、`existing` |
 | snapshot.complete | bool | 是 | 必须为 `true`（否则 `E0001`，`details.reason = "incomplete_snapshot"`，要求重新 prepare） |
-| snapshot.day_boundary | string | 是 | `HH:MM`；必须等于写入时的当前设置，否则 `E0901` |
+| snapshot.day_boundary | string | 是 | `HH:MM`；必须等于写入时实际评估当天所用的日界（无既有 digest 恒为 `"00:00"`；有则为其存储值——即 `digest prepare` 回报的值），否则 `E0901`（`day_boundary_changed`） |
 | snapshot.inputs | array | 是 | `[{id, path, sha256}]`，无其他键；`id` 为 32 位小写十六进制，`path` 是 `Journals/YYYY/MM/life-index_YYYY-MM-DD_NNN.md` 形状的 `rel_path`，`sha256` 为 64 位小写十六进制；重复 `path` → `E0001`。空数组形状合法但写入时以 `E0001`（`details.reason = "empty_inputs"`）拒绝：一条 day digest 至少要有一个碎片 |
 | snapshot.existing | object \| null | 是 | 该日在 prepare 时已有 digest 时为 `{id, revision, file_sha256}`，否则 `null` |
 
@@ -1495,18 +1529,20 @@ archive 级工作清单：哪些天还没有 digest（`pending`）、哪些 dige
 
 #### 顺序（normative）
 
-读既存 digest 的一切动作都在 **journals 锁内**完成：校验 payload 形状 → 读
-`digest.day_boundary` 设置 → 取锁（超时 `E0005`） → **一次性**读取既存 digest
-文件（不是可读 day digest 则 `E0905`） → 重放判定 → 前置条件 → 重新扫描当天并
-与回传快照比较 → 引用检查 → 渲染并自检 → 发布。锁外做的检查不能证明锁内替换
-掉的是什么，因此重放也要取锁（代价很小）。
+读既存 digest 的一切动作都在 **journals 锁内**完成：校验 payload 形状 → 取锁
+（超时 `E0005`） → **一次性**读取既存 digest 文件（不是可读 day digest 则
+`E0905`） → 以实际评估日界（无既有 digest 恒为 `"00:00"`；有则为其存储的
+`day_boundary`）做重放判定 → 前置条件 → 重新扫描当天并与回传快照比较 → 引用检查
+→ 渲染并自检 → 发布。锁外做的检查不能证明锁内替换掉的是什么，因此重放也要取锁
+（代价很小）。
 
 #### 幂等（重放）
 
 只有当**当前文件**逐项满足下列全部条件时，这次请求才算“已存过的同一请求”：
 `file.date` 相同；`inputs` 的 `(path, id, sha256)` 集合相同；`file.day_boundary`
-= 当前设置 = `snapshot.day_boundary`；`written_by` 相同（都省略也算相同）；
-读取器给出的正文等于归一化后的 `body`；`file.revision` 在
+= 本次写入实际评估用的日界 = `snapshot.day_boundary`（首写为 `"00:00"`；重写为
+既有 digest 的存储值，因此遗留 digest 的幂等重放永远成立）；`written_by` 相同
+（都省略也算相同）；读取器给出的正文等于归一化后的 `body`；`file.revision` 在
 `snapshot.existing = null` 时为 `1`、否则为 `existing.revision + 1`；且
 `existing` 为 `null` 或 `file.id = existing.id`。匹配时**零写入**，返回成功
 envelope 并置 `deduplicated: true`（`written_at`、`file_sha256` 与 payload 的
@@ -1525,7 +1561,7 @@ envelope 并置 `deduplicated: true`（`written_at`、`file_sha256` 与 payload 
   "rel_path": "Journals/2026/03/digest_2026-03-07.md",
   "path": "C:/.../Journals/2026/03/digest_2026-03-07.md",
   "file_sha256": "9a1c...",
-  "day_boundary": "04:00",
+  "day_boundary": "00:00",
   "written_at": "2026-03-08T10:04:51+08:00",
   "written_by": {"persona": "host-agent", "harness": "example-harness", "model": "example-model"},
   "inputs": [
@@ -1585,7 +1621,7 @@ envelope 并置 `deduplicated: true`（`written_at`、`file_sha256` 与 payload 
 | 字段形状错误（date/body/written_by/snapshot.*） | E0001 | `{"field": "body"｜"written_by.persona"｜"snapshot.inputs[0].sha256"｜…, "value": <given>}` |
 | `snapshot.complete` 不为 `true` | E0001 | `{"field": "snapshot.complete", "reason": "incomplete_snapshot", "message": "run digest prepare again"}` |
 | `snapshot.inputs` 为空 | E0001 | `{"field": "snapshot.inputs", "reason": "empty_inputs"}` |
-| `digest.day_boundary` 设置非法 | E0003 | `{"path": "<config path>", "key": "digest.day_boundary", "value": <given>, "expected": "HH:MM (00:00-23:59)"}` |
+| `snapshot.day_boundary` 不是规范 `HH:MM` | E0001 | `{"field": "snapshot.day_boundary", "value": <given>}` |
 | 既存 digest 文件不是可读 day digest | E0905 | `{"path": "<rel_path>", "problems": [{"kind": "missing_fields"｜"unexpected_fields"｜"kind_mismatch"｜"level_mismatch"｜"date_mismatch"｜"bad_id"｜"bad_revision"｜"bad_field"｜"unreadable_frontmatter"｜"unreadable_file", "fields"?: [...]}]}` |
 | 首次写入时该日已有 digest，或发布时文件出现 | E0902 | `{"path", "reason": "digest_already_exists"｜"publish_collision", "current_revision"?, "current_id"?, "last_allocated_path"?}` |
 | 重写前置条件不成立 | E0903 | `{"path", "reason": "digest_missing"｜"id_mismatch"｜"revision_mismatch"｜"file_changed"｜"revision_sidecar_conflict", "expected": {...}, "actual": {...}}` |
@@ -1631,7 +1667,7 @@ fingerprint）、已存的历史修订清单、正文里声明的引用及其现
     "rel_path": "Journals/2026/03/digest_2026-03-07.md",
     "path": "C:/…/Journals/2026/03/digest_2026-03-07.md",
     "file_sha256": "9a1c…",
-    "day_boundary": "04:00",
+    "day_boundary": "00:00",
     "inputs": [
       {"id": "5bad8594aa11bb22cc33dd44ee55ff66",
        "path": "Journals/2026/03/life-index_2026-03-07_001.md",
@@ -1681,11 +1717,12 @@ fingerprint）、已存的历史修订清单、正文里声明的引用及其现
   不含现役文件）。每项带自己的 `file_sha256` 与结构问题。**同一个修订号被两个文件
   声明时**，两项都带上 `{"kind": "duplicate_revision", "revision": N, "rel_paths":
   [p1, p2]}`，不做取舍；此时 `--revision N` 以 `E0905` 拒绝并给出同一条问题。
-- `stale` / `stale_reasons` — 只在服务**现役文件**时给出：读时重扫该日、与存储的
-  `inputs` 比对，`kind` 与 `write` 的 `E0901` 差集完全一致。`stale` 为 `true` 当且
-  仅当 `stale_reasons` 非空。服务历史修订时不做这个判定：`stale` 为 `null`，
-  `stale_reasons` 为空（历史不是对今天的断言）。规则见
-  `docs/ARCHITECTURE.md` §4.12。
+- `stale` / `stale_reasons` — 只在服务**现役文件**时给出：读时按**该 digest 自己
+  存储的 `day_boundary`** 重扫该日、与存储的 `inputs` 比对，`kind` 与 `write` 的
+  `E0901` 差集完全一致。`stale` 为 `true` 当且仅当 `stale_reasons` 非空。服务历史
+  修订时不做这个判定：`stale` 为 `null`，`stale_reasons` 为空（历史不是对今天的
+  断言）；`--revision N` 的引用与输入按**该修订自己存储的 `day_boundary`**
+  校验。规则见 `docs/ARCHITECTURE.md` §4.12。
 - `digest.quotes` — 正文里**声明了来源**的块引用（未声明的块不在这里）：`verified`
   ∈ `true` | `false` | `"source_unknown"` | `"source_ambiguous"` | `"source_missing"`。
   引用始终对照**当前**碎片文本校验（历史修订也一样，因为只有这一份文本）。
@@ -1712,8 +1749,7 @@ fingerprint）、已存的历史修订清单、正文里声明的引用及其现
 | 没有 digest 带这个 id，但扫描不完整 | E0909 | `{"id": "<X>", "unread_paths": <int>, "unreadable_paths": [...]}`（**绝不**报 `E0906`） |
 | `--revision N` 没有存过 | E0907 | `{"date"｜"id": …, "revision": N, "revisions_available": [...]}` |
 | `--revision N` 被两个已存文件同时声明 | E0905 | `{"path", "problems": [{"kind": "duplicate_revision", "revision": N, "rel_paths": ["…", "…"]}]}`（不取舍） |
-| 选中的 digest 文件（或其历史修订）不是可读 day digest | E0905 | `{"path", "problems": [...]}`（问题 `kind` 同 `write`） |
-| `digest.day_boundary` 设置非法 | E0003 | 同 `write` |
+| 选中的 digest 文件（或其历史修订）不是可读 day digest | E0905 | `{"path", "problems": [...]}`（问题 `kind` 同 `write`；含其存储 `day_boundary` 不是规范 `HH:MM` 的情形） |
 
 ### `show` 不做什么
 
@@ -6017,11 +6053,16 @@ python -m tools.edit_journal --journal "<path>" [options]
 - `--replace-content` / `--append-content` 被拒绝，`error.code` 为 `E0505`
   （`FRAGMENT_WORDS_IMMUTABLE`），message 说明碎片原话不编辑、更正以 `fragment note`
   补记
-- `id`、`kind`、`ingested_at`、`schema_version`、`content`、`notes_boundary` 字段的更新
-  被拒绝（`E0505`，`details.field` 指明字段）；`notes_boundary` 属于 note 机制
-  （`fragment note`），永远不接受调用方设置
-- 其余元数据（`location`、`weather`、`place`、`expressed_at`、`date`、`occurred`、
-  `source`、`reply_to`、附件等）照常可编辑；`location` 修改不要求同步 `weather`
+- 身份字段的更新被拒绝（`E0505`，`details.field` 指明字段）：`id`、`kind`、
+  `notes_boundary`、`content`、`expressed_at`、`ingested_at`、`source`、`reply_to`、
+  `schema_version`；`notes_boundary` 属于 note 机制（`fragment note`），永远不接受
+  调用方设置
+- 解释性元数据（`title`、`topic`、`mood`、`tags`、`abstract`、`project`、`people`）
+  与 `weather` 回填也被拒绝（`E0505`，`details.field` 指明字段）：原始碎片只保存
+  用户本人的原话与事实——对原话的更正用 `fragment note` 补记，解释与当日天气属于
+  当天的 `digest`
+- 其余事实性元数据（`location`、`place`、`date`、`occurred`、`links`、附件等）
+  照常可编辑；`location` 修改不要求同步 `weather`
 - legacy journal（不满足上述身份判定）保持既有规则：`location` 必须同步 `weather`，
   正文可经 `--replace-content` / `--append-content` 修改
 - **`id` 在任何文件上都不能经 `edit` 修改**：设置、替换、清空或删除存储的条目 id
@@ -6052,9 +6093,10 @@ envelope：
 
 - `frontmatter_updates` 试图更新 `content` 键：普通 journal 以 `E0001`（`INVALID_INPUT`）
   拒绝——正文只能经 `--replace-content` / `--append-content` 修改，不能从 frontmatter
-  更新里夹带（新形态 fragment 对该键的拒绝码为 `E0505`）；`notes_boundary` 键与
-  `id` 键在任何非新形态 fragment 的文件上得到同一 `E0001` 拒绝（`details.field`
-  指明键名）
+  更新里夹带（新形态 fragment 对该键的拒绝码为 `E0505`）；`notes_boundary`、`id`
+  与 `kind` 键在任何非新形态 fragment 的文件上得到同一 `E0001` 拒绝（`details.field`
+  指明键名）。`kind` 在**任何** journal（legacy 与新形态）上都不能经 `edit` 设置、
+  替换、清空或删除——它是文件种类的存储声明，与文件名判定（§4.2）互为表里
 - `frontmatter_updates` 的键本身不可写入（非字符串、空串、带首尾空白、含换行或 `:`）：
   以 `E0001` 拒绝——键会被原样写进 frontmatter，这样的键可以伪造文件内容
 
@@ -6124,10 +6166,10 @@ queue，由下次搜索 preflight 或 `life-index index` 修复；`skipped` 不�
 | E0502 | 字段不识别 | ask_user |
 | E0503 | 无变更 | ask_user |
 | E0504 | 修改地点时缺少天气（legacy journal；新形态 fragment 不适用） | ask_user |
-| E0505 | 碎片原话不可编辑：新形态 fragment 的 `--replace-content` / `--append-content` 与 `id` / `kind` / `ingested_at` / `schema_version` / `content` / `notes_boundary` 更新被拒绝，更正以 `fragment note` 补记 | ask_user |
+| E0505 | 碎片原话不可编辑：新形态 fragment 的 `--replace-content` / `--append-content`、身份字段（`id` / `kind` / `notes_boundary` / `content` / `expressed_at` / `ingested_at` / `source` / `reply_to` / `schema_version`）、解释性字段（`title` / `topic` / `mood` / `tags` / `abstract` / `project` / `people`）与 `weather` 回填被拒绝；更正以 `fragment note` 补记，解释与当日天气属 `digest` | ask_user |
 | E0202 | frontmatter 无法在不丢失内容的前提下重写（`details.reason` 为 `unreadable` / `content_key_in_frontmatter` / `not_round_trippable` / `no_frontmatter_block`） | fail |
 | E0200 | **文件被替换之前**的写入失败（文件不可替换：符号链接、当前用户无权写入，或替换过程中的 IO 错误），`details.path` 为日志路径；替换之后的派生步骤失败不再返回此码，而是降级成功（见 *重写的字节保证*） | fail |
-| E0001 | 目标不是 fragment（`details.kind` 为 `digest` / `derived_index` / `unknown`，含 `.revisions/` 内的文件；字节不变、无 revision）；`frontmatter_updates` 尝试更新 `content` 键（普通 journal）；`notes_boundary` / `id` 键在任何非新形态 fragment 的文件上同款拒绝 | ask_user |
+| E0001 | 目标不是 fragment（`details.kind` 为 `digest` / `derived_index` / `unknown`，含 `.revisions/` 内的文件；字节不变、无 revision）；`frontmatter_updates` 尝试更新 `content` 键（普通 journal）；`notes_boundary` / `id` / `kind` 键在任何非新形态 fragment 的文件上同款拒绝 | ask_user |
 
 ---
 
@@ -8140,19 +8182,23 @@ life-index entity --candidate-edges --output=json
 
 ### `digest.day_boundary`
 
-```yaml
-digest:
-  # 仍算作前一天的墙钟时段；规范形式 HH:MM（00:00-23:59）
-  day_boundary: "04:00"
-```
+**本键已退役（不再读取）。** 日界固定为自然日 `"00:00"`：一天从 `00:00` 墙钟开始，
+没有任何时段仍算作前一天。`tools/lib/config.py` 的 `get_day_boundary()` 恒返回
+`"00:00"`——配置里遗留的 `digest.day_boundary` 键（哪怕值非法）或整个 `digest`
+段被忽略，digest 命令**绝不**再因它报 `E0003`。
 
-- **唯一的日界权威**：没有环境变量覆盖，也没有进程内缓存——每次调用 `digest`
-  命令都重新读取该键，因此改完配置立刻生效。缺省为 `"04:00"`。
-- 值必须写成**带引号**的 `HH:MM`。不加引号时 YAML 会把 `4:00` 读成六十进制整数
-  `240`，把 `24:00` 读成 `1440`；这类值按配置错误 `E0003` 拒绝，不会被猜成时间。
-- 单数字小时会被规范化（`"4:00"` = `"04:00"`）；秒、`24:00`、小于 `00:00` 的
-  值一律 `E0003`。规则本身（日界如何移动归属日）在
-  `docs/ARCHITECTURE.md` 的 *Day attribution and ordering* 一节。
+仍然有效的校验只有两处，都用 `canonical_day_boundary()`：
+
+- **已存 digest 自己的 `day_boundary`**（`HH:MM`）：每个 digest 命令都在**该值**
+  下评估那一天——遗留 `"04:00"` digest 的 stale 判定、幂等重放、历史修订引用
+  校验都按它自己的日界进行（三态契约见 `docs/ARCHITECTURE.md` 的
+  *Day attribution and ordering*）；首写的新 digest 恒存 `"00:00"`，重写沿用
+  既有存储值。
+- **write 回传的 `snapshot.day_boundary`**（`HH:MM`）：形状非法以 `E0001` 拒绝；
+  与写入实际用的日界不同以 `E0901`（`day_boundary_changed`）拒绝。
+
+规则本身（日界如何移动归属日）在 `docs/ARCHITECTURE.md` 的 *Day attribution and
+ordering* 一节。
 
 ---
 

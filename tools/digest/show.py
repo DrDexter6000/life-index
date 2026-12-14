@@ -8,8 +8,9 @@ The response is the stored digest (its header fields, body and fingerprint),
 the list of stored earlier revisions, the claimed-quote report of the body, and
 two things computed now:
 
-- **staleness**: the day is re-scanned with the current
-  ``digest.day_boundary`` and compared with the revision's stored ``inputs``;
+- **staleness**: the day is re-scanned with the served revision's own stored
+  ``day_boundary`` (for the live file, the one it recorded at write time) and
+  compared with the revision's stored ``inputs``;
   the difference kinds are the ones ``digest write`` refuses with (``E0901``).
   It is reported for the live file only — an old revision is history, not a
   claim about today.
@@ -27,7 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from ..lib.config import DayBoundaryConfigError, get_day_boundary
+from ..lib.config import DEFAULT_DAY_BOUNDARY, DayBoundaryConfigError, canonical_day_boundary
 from ..lib.entry_id import is_valid_entry_id
 from ..lib.errors import ErrorCode
 from ..lib.fragment_notes import split_fragment_notes
@@ -39,7 +40,6 @@ from .files import (
     DigestFile,
     DigestFileReadError,
     InvalidDigestInput,
-    day_boundary_error_envelope,
     digest_path,
     error_envelope,
     parse_calendar_day,
@@ -54,6 +54,7 @@ from .prepare import (
     FragmentInput,
     day_differences,
     day_folder_problems,
+    day_records_for_boundary,
     digest_revisions_available,
     fragment_problems,
     scan_archive,
@@ -430,10 +431,6 @@ def show_digest(
             exc.details,
             "pass exactly one of --date / --id (and an integer --revision >= 1)",
         )
-    try:
-        day_boundary = get_day_boundary()
-    except DayBoundaryConfigError as exc:
-        return day_boundary_error_envelope(exc)
 
     resolved = _resolved_day_digest(day_text, digest_id)
     if isinstance(resolved, dict):
@@ -452,13 +449,25 @@ def show_digest(
     if isinstance(served, dict):
         return served
 
+    # The served revision decides the day: quotes and inputs are checked
+    # against the fragments that revision's own stored ``day_boundary`` sees
+    # (the live file for the default selector, that revision's stored value
+    # for ``--revision N``). An invalid stored boundary is a structural
+    # problem, reported instead of guessed around.
+    try:
+        served_boundary = canonical_day_boundary(served.digest.day_boundary)
+    except DayBoundaryConfigError:
+        return _invalid_digest_envelope(served.digest)
+
     parse = parse_quotes(served.digest.body)
-    # One archive pass: the day's own inputs (same folder rule as `scan_day`)
+    # One archive pass under the natural-day boundary: the day's own inputs
+    # (re-attributed to the served boundary, same folder rule as `scan_day`)
     # and the reply list both come from it, so no fragment is read twice.
-    archive = scan_archive(day_boundary)
-    day_records = archive.by_day().get(day, [])
+    archive = scan_archive(DEFAULT_DAY_BOUNDARY)
+    day_records = day_records_for_boundary(archive, day, served_boundary)
     folder_problems = day_folder_problems(
         day,
+        day_boundary=served_boundary,
         unreadable=archive.unreadable,
         unattributable=archive.unattributable,
         unreadable_directories=archive.unreadable_directories,
@@ -471,7 +480,7 @@ def show_digest(
     ]
     day_scan = snapshot_from_records(
         day,
-        day_boundary,
+        served_boundary,
         day_records,
         problems=[*fragment_problems(day_records), *folder_problems],
         unreadable_paths=unreadable_paths,
@@ -486,7 +495,7 @@ def show_digest(
             current.inputs,
             day_scan,
             recorded_day_boundary=current.day_boundary,
-            current_day_boundary=day_boundary,
+            current_day_boundary=served_boundary,
         )
         stale = bool(stale_reasons)
 

@@ -24,8 +24,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Mapping
 
-from ..lib.config import DayBoundaryConfigError
-from ..lib.errors import ErrorCode, LifeIndexError
+from ..lib.errors import LifeIndexError
 from ..lib.frontmatter import (
     format_frontmatter,
     frontmatter_is_unreadable,
@@ -109,22 +108,6 @@ def parse_calendar_day(value: Any, field: str = "date") -> str:
             f"{field} is not a calendar date: {value}", {"field": field, "value": value}
         ) from exc
     return value
-
-
-def day_boundary_error_envelope(exc: DayBoundaryConfigError) -> dict[str, Any]:
-    """The one ``E0003`` refusal for a malformed ``digest.day_boundary``."""
-    return error_envelope(
-        ErrorCode.CONFIG_ERROR,
-        "digest.day_boundary is not a canonical HH:MM time",
-        {
-            "path": exc.config_file,
-            "key": "digest.day_boundary",
-            "value": exc.value,
-            "expected": "HH:MM (00:00-23:59)",
-        },
-        "Write the setting as a quoted HH:MM time between 00:00 and 23:59"
-        ' (for example `day_boundary: "04:00"`), then retry',
-    )
 
 
 @dataclass(frozen=True)
@@ -466,7 +449,6 @@ __all__ = [
     "InvalidDigestInput",
     "NO_PREVIOUS_REVISION",
     "closed_key_violations",
-    "day_boundary_error_envelope",
     "digest_day",
     "digest_filename",
     "digest_metadata",
