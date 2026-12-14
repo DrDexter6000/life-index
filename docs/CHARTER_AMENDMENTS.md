@@ -5,7 +5,7 @@
 
 ---
 
-## 一、修订总览（修订 1–17）
+## 一、修订总览（修订 1–18）
 
 *本宪章首次批准于 Round 17 · Task 1*
 *修订 1：Round 17 Phase 6-B — §4.5 搜索性能 SLO（2026-05-01）*
@@ -25,6 +25,7 @@
 *修订 15：2026-12-10 — §1.1 把云盘镜像从「明确允许」改为用户自行决定（数据归用户，镜像未被禁止；原表述读作背书），新增产品立场与提醒义务，安装与备份文档须写明；方向更严：新增产品义务，未移除禁止*
 *修订 16：2026-12-11 — APEX 第 6 点新增「范围」说明：向权威数据写入时的结构校验（标明出自某条碎片的用户原话必须逐字存在于该碎片的原文中、所引的编号必须存在、文件必须合乎其种类的格式）不属于评估，校验不通过的写入可以被拒绝；除此之外的任何把关仍适用第 6 点；§4.2 明确保存 C8 常设文档旧版的 `.revisions/` 目录属于增补；本修订仅落条文，不授权任何实现*
 *修订 17：2026-12-13 — Owner 批准将 `CHARTER.md` 收束为现行不变量核心（v1.16.0 → v1.17.0）：将历次 §5.2 审批档案与修订流水逐字迁入本登记册；将重复或操作性内容收归各自权威文档（`docs/API.md`、`docs/CI_HARD_CHECKS.md`、`AGENTS.md`）；将固定季度评审日期改为按项目开发节奏触发（见 §5.1）。§5.3 保护条款一字未弱化*
+*修订 18：2026-12-14 — Owner 批准将 `user_profile.md` 列入 §1.10 C8 用户拥有的常设文档清单（`docs/ARCHITECTURE.md` §4.1，标记“已批准，待实现”），定位为带参考条目上限与运行时双向指针感知的独立用户画像文档；不修改任何 §5.3 保护条款，也不在本修订中落实现*
 
 ---
 
@@ -222,3 +223,73 @@ This ratification lands D0 Charter authority only. It does not implement #163,
   development-cadence triggers under §5.1 in writing on 2026-12-13, and gave
   written final diff confirmation before push. The decision is the Owner's own;
   only the transcription was done by the agent.
+
+### 修订 18 · C8 增补 user_profile.md（2026-12-14）
+
+**Substantive-gate ratification record (C8 admission of user_profile.md)**:
+
+- **Current rule**: `docs/ARCHITECTURE.md` §4.1 enumerates exactly one C8
+  user-owned standing document (`alfred.md`), covering steward persona,
+  standing rules, open matters, and ad-hoc background notes; no dedicated
+  bounded user-profile standing document exists under C8.
+- **Target rule**: `user_profile.md` is admitted under §1.10 C8 ("User-owned
+  standing documents") and enumerated in `docs/ARCHITECTURE.md` §4.1 (initially
+  marked "已批准，待实现"). It is a plain-text, user-owned, bounded standing
+  document at the data-directory root with four fixed item sections
+  (`identity`, `preferences`, `wellbeing`, `focus`), tool-stamped per-item
+  dates, verbatim quote / `inferred` / `hand` provenance, a non-blocking
+  item-count reference cap (`80` items via existing `long` / `long_reference`
+  semantics per APEX §6), and runtime-derived mutual awareness with
+  `entity_graph.yaml` (zero stored cross-file pointer copies in L1, plus clear
+  agent signpost hints on read). Subject boundary: facts about the user as a
+  person live in `user_profile.md`; steward behavior, service context, rules
+  (including the user-chosen intimacy mode), and open matters live in
+  `alfred.md`. Core CLI remains strictly deterministic and never enforces
+  semantic or intimacy-mode filtering.
+- **Triggering real scenario and evidence**: During real cold-start onboarding
+  on an existing archive with dozens of journals and a confirmed `self` entity
+  in `entity_graph.yaml`, a fresh host harness had no bounded, portable user
+  dossier to load at startup: reading every historical journal does not scale,
+  `Entities/<self_id>.md` carries only hard identity/relationships/mention
+  counts, and `alfred.md` mixes steward contract state with user-portrait
+  notes.
+- **Executed deterministic verification**: Updated expectations in
+  `tests/contract/test_platform_ssot_absorption.py` were first confirmed RED
+  against the unamended documents (`4 failed`), then GREEN after amending
+  `CHARTER.md`, `docs/CHARTER_AMENDMENTS.md`, and `docs/ARCHITECTURE.md`;
+  `tests/contract` in full, `check_doc_sync.py`, and the full local gate
+  (`scripts/gate.py`) verify the governance commit prior to push.
+- **Rationale**: Give every user and any future host-agent harness a durable,
+  portable, bounded plain-text portrait of the user that starts growing from
+  the first fragment and stays strictly separated from hard retrieval graph
+  edges (`entity_graph.yaml`) and steward contract/rules (`alfred.md`).
+- **Opposition addressed**: (1) "A second C8 document duplicates `alfred.md`'s
+  existing `about`/`watch` sections and risks double-source drift." Addressed
+  by a clean subject-based split (`user_profile.md` owns facts about the user
+  as a person; `alfred.md` owns steward persona, service context, rules, and
+  steward triggers/open matters) and sharing one single C8 document registry
+  and storage engine across CLI, backup, verify, and Data Doctor.
+  (2) "Cross-file bidirectional pointers and periodic maintenance add 50-year
+  dangling-reference and bloat debt." Addressed by zero-storage runtime-derived
+  pointers (no stored cross-file pointer fields in either L1 file; live
+  `self_entity_id` / `user_profile` hints computed at read time and rendered in
+  derived `Entities/<self_id>.md`), an O(1) single-file `--view session` read
+  path, tool-stamped per-item dates, and a non-blocking 80-item reference cap
+  with `.revisions/` history preservation.
+- **Impact**: `CHARTER.md` header/footer (v1.17.0 → v1.18.0, revision 18;
+  zero edits to §5.3-protected clauses or substantive rule text),
+  `docs/CHARTER_AMENDMENTS.md`, `docs/ARCHITECTURE.md` §4 / §4.1 (marked
+  pending implementation; command classification table unchanged in this
+  round), and `tests/contract/test_platform_ssot_absorption.py`. No runtime,
+  data-format, or public-route change in this governance commit; implementation
+  lands in the dedicated next round per §4.3.
+- **Rollback**: `git revert` of this governance commit restores `CHARTER.md`
+  v1.17.0 and removes `user_profile.md` from `docs/ARCHITECTURE.md` §4.1 with
+  zero data impact.
+- **Human Owner ack**: COMPLETE — 2026-12-14; the Human Owner explicitly
+  approved admitting `user_profile.md` into C8 with the `user-profile` CLI
+  name, four short sections (`identity` / `preferences` / `wellbeing` /
+  `focus`), 80-item reference cap, zero-storage runtime-derived bidirectional
+  pointers with explicit agent signpost hints, and user-chosen intimacy modes
+  in writing on 2026-12-14. The decision is the Owner's own; only the
+  transcription was done by the agent.

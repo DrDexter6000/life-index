@@ -1,12 +1,12 @@
 # Life Index Charter | 生命索引宪章
 
-> **版本**：v1.17.0
-> **批准日期**：2026-12-13
+> **版本**：v1.18.0
+> **批准日期**：2026-12-14
 > **批准人**：Life Index Developer
 > **下次评审**：随项目开发节奏触发（见 §5.1）
-> **修订次数**：17
-> **最近修订**：2026-12-13 — Owner approved slimming CHARTER.md to active invariants: moving historical substantive-gate ratification records and revision logs verbatim to docs/CHARTER_AMENDMENTS.md, moving operational/duplicate material to owning docs, and replacing the fixed quarterly review date with development-cadence triggers under §5.1
-> **历史修订**：完整修订 1–17 流水与历次 §5.2 审批档案见 [docs/CHARTER_AMENDMENTS.md](./docs/CHARTER_AMENDMENTS.md)
+> **修订次数**：18
+> **最近修订**：2026-12-14 — Owner approved admitting `user_profile.md` as the second C8 user-owned standing document in `docs/ARCHITECTURE.md` §4.1 (pending implementation); see `docs/CHARTER_AMENDMENTS.md`
+> **历史修订**：完整修订 1–18 流水与历次 §5.2 审批档案见 [docs/CHARTER_AMENDMENTS.md](./docs/CHARTER_AMENDMENTS.md)
 
 ---
 
@@ -700,4 +700,4 @@ Presentation（呈现层）：按调用方需求截断、格式化
 
 ---
 
-*本宪章首次批准于 2026-04-23；完整修订 1–17 流水与历次 §5.2 审批档案见 [docs/CHARTER_AMENDMENTS.md](./docs/CHARTER_AMENDMENTS.md)。*
+*本宪章首次批准于 2026-04-23；完整修订 1–18 流水与历次 §5.2 审批档案见 [docs/CHARTER_AMENDMENTS.md](./docs/CHARTER_AMENDMENTS.md)。*

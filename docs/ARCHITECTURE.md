@@ -463,8 +463,9 @@ contributors no relicensing authority.
 ~/Documents/Life-Index/           # 用户数据目录
 ├── .life-index/index-b/          # canonical deterministic navigation docs
 ├── INDEX.md                      # legacy generated root index
-├── alfred.md                     # 用户的常设文档（C8，steward 命令，见 §4.13）
-├── .revisions/                   # 数据根修订目录：alfred.rev<N>[.<sha12>].md（steward 上一版）
+├── alfred.md                     # 用户的常设文档：管家契约与待办（C8，steward 命令，见 §4.13）
+├── user_profile.md               # 用户的常设文档：个人画像（C8 修订 18 已批准，待实现）
+├── .revisions/                   # 数据根修订目录：C8 常设文档旧版（alfred.rev<N>[.<sha12>].md 等）
 ├── Journals/                     # 日志文件存储
 │   └── YYYY/                     # 按年分层
 │       ├── index_YYYY.md         # 年度索引
@@ -489,9 +490,10 @@ CHARTER §1.10 C8 管辖的文档逐份列在这里；新增一份须经 §5.2 �
 
 | 文件 | 内容 | 状态 |
 |---|---|---|
-| `alfred.md`（用户数据目录根） | 档案馆管理员 Alfred 的档案：人格设定、长期吩咐、待办；每条引用用户原话并指回所在碎片 | 已实现（`steward show` / `steward write`，存储形态见 §4.13） |
+| `alfred.md`（用户数据目录根） | 档案馆管理员 Alfred 的契约与工作台：人格设定、服务背景、管家留意触发、长期吩咐与待办；每条引用用户原话并指回所在碎片 | 已实现（`steward show` / `steward write`，存储形态见 §4.13） |
+| `user_profile.md`（用户数据目录根） | 用户的独立个人画像文档：四段固定条目结构（`identity` / `preferences` / `wellbeing` / `focus`）、统一工具盖章日期与来源核验、参考上限 80 条；与 `entity_graph.yaml` 通过运行时双向指针与直白提示互相感知（不在 L1 落盘跨文件指针副本） | 已批准，待实现（CHARTER 修订 18；规划命令 `user-profile show` / `user-profile write`） |
 
-Alfred 是档案馆管理员这个角色的名字。用户可以为它另设人格与称呼，文件名不变。
+Alfred 是档案馆管理员这个角色的名字。用户可以为它另设人格与称呼，文件名不变。两份文档按主语分工：说的是管家如何服务与当前待办，进 `alfred.md`；说的是用户本人的背景、脾性、状态与关注重心，进 `user_profile.md`。
 
 ### 4.2 Journals/ 文件种类判定（journal file kinds）
 

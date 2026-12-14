@@ -31,9 +31,9 @@ RATIFIED_CORE_DOMAINS = (
     ("C8", "User-owned standing documents"),
 )
 EXPECTED_CHARTER_METADATA = {
-    "版本": "v1.17.0",
-    "批准日期": "2026-12-13",
-    "修订次数": "17",
+    "版本": "v1.18.0",
+    "批准日期": "2026-12-14",
+    "修订次数": "18",
 }
 EXPECTED_CHARTER_DATA_SOVEREIGNTY_RULE_BLOCK = "\n".join(
     (
@@ -561,7 +561,8 @@ def test_charter_header_records_latest_owner_ratification() -> None:
     assert "31-route" not in charter
 
     latest_revision = _charter_metadata_value(charter, "最近修订")
-    assert latest_revision.startswith("2026-12-13")
+    assert latest_revision.startswith("2026-12-14")
+    assert "user_profile.md" in latest_revision
     assert "docs/CHARTER_AMENDMENTS.md" in latest_revision
     assert "owner" in latest_revision.casefold()
 
@@ -629,6 +630,7 @@ def test_charter_records_structured_input_authority_and_substantive_gate() -> No
         "*修订 15：2026-12-10",
         "*修订 16：2026-12-11",
         "*修订 17：2026-12-13",
+        "*修订 18：2026-12-14",
     ):
         assert rev in amendments
 
@@ -683,7 +685,9 @@ def test_admission_block_records_single_source_pointers_gate_record() -> None:
         "(Charter slimming and amendment register split)**:"
     )
     assert amendments.count(rev17_heading) == 1
-    rev17_record = amendments[amendments.index(rev17_heading) + len(rev17_heading) :]
+    rev17_record = amendments[amendments.index(rev17_heading) + len(rev17_heading) :].split(
+        "### 修订 18 ·", 1
+    )[0]
     for gate_record in (
         "**Current rule**:",
         "**Target rule**:",
@@ -696,6 +700,27 @@ def test_admission_block_records_single_source_pointers_gate_record() -> None:
         "**Human Owner ack**: COMPLETE — 2026-12-13",
     ):
         assert gate_record in rev17_record
+
+    # Revision 18 admits user_profile.md to C8 (pending implementation).
+    rev18_heading = "**Substantive-gate ratification record " "(C8 admission of user_profile.md)**:"
+    assert amendments.count(rev18_heading) == 1
+    rev18_record = amendments[amendments.index(rev18_heading) + len(rev18_heading) :]
+    for gate_record in (
+        "**Current rule**:",
+        "**Target rule**:",
+        "**Triggering real scenario and evidence**:",
+        "**Executed deterministic verification**:",
+        "**Rationale**:",
+        "**Opposition addressed**:",
+        "**Impact**:",
+        "**Rollback**:",
+        "**Human Owner ack**: COMPLETE — 2026-12-14",
+    ):
+        assert gate_record in rev18_record
+
+    architecture = AUTHORITY_PATHS["architecture"].read_text(encoding="utf-8")
+    assert "`user_profile.md`" in architecture
+    assert "已批准，待实现" in architecture
 
 
 def test_charter_protected_clauses_and_amendment_register_are_verbatim_and_ordered() -> None:
@@ -777,6 +802,7 @@ def test_charter_protected_clauses_and_amendment_register_are_verbatim_and_order
         "除此之外的任何把关仍适用第 6 点；§4.2 明确保存 C8 常设文档旧版的 `.revisions/` "
         "目录属于增补；本修订仅落条文，不授权任何实现*",
         "*修订 17：2026-12-13 —",
+        "*修订 18：2026-12-14 —",
         "**触发场景与起源**：v1.2.0 cycle2 absorption 跑出 eval baseline 后",
         "### 修订 10 · C1–C7 闭合 Core 准入域（2026-07-10）",
         "- **Human Owner ack**: COMPLETE — on 2026-07-10 the Human Owner substantively",
@@ -784,6 +810,7 @@ def test_charter_protected_clauses_and_amendment_register_are_verbatim_and_order
         "### 修订 13 · C8 常设文档与日志种类（2026-11-12）",
         "### 修订 14 · 单一事实源指针原则（2026-11-12）",
         "### 修订 17 · 宪章瘦身与历史修订登记册分离（2026-12-13）",
+        "### 修订 18 · C8 增补 user_profile.md（2026-12-14）",
     )
     cursor = -1
     for marker in ordered_markers:
