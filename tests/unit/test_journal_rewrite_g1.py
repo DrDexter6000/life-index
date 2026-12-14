@@ -383,20 +383,26 @@ def test_fragment_location_does_not_require_weather(isolated_data_dir):
 def test_fragment_other_metadata_stays_editable(isolated_data_dir):
     journal = _write_journal(isolated_data_dir, NEW_FORM_FRAGMENT)
 
-    # M1A: a ``weather`` backfill is interpretation on a raw fragment and is
-    # refused; ``place`` is a stored fact and stays editable.
-    refused = edit_journal(
-        journal_path=journal, frontmatter_updates={"weather": "Sunny", "place": "home"}
-    )
-    assert refused["success"] is False
-    assert refused["error"]["code"] == "E0505"
-    assert refused["error"]["details"]["field"] == "weather"
+    # Closed allowlist on raw fragments: only factual CLI fields
+    # (location / date / links) are editable; weather and unexposed fields
+    # such as place are refused with E0505.
+    refused_weather = edit_journal(journal_path=journal, frontmatter_updates={"weather": "Sunny"})
+    assert refused_weather["success"] is False
+    assert refused_weather["error"]["code"] == "E0505"
+    assert refused_weather["error"]["details"]["field"] == "weather"
 
-    result = edit_journal(journal_path=journal, frontmatter_updates={"place": "home"})
+    refused_place = edit_journal(journal_path=journal, frontmatter_updates={"place": "home"})
+    assert refused_place["success"] is False
+    assert refused_place["error"]["code"] == "E0505"
+    assert refused_place["error"]["details"]["field"] == "place"
+
+    result = edit_journal(
+        journal_path=journal, frontmatter_updates={"links": ["https://example.com/a"]}
+    )
 
     assert result["success"] is True, result
     raw = journal.read_bytes()
-    assert b'place: "home"' in raw
+    assert b"https://example.com/a" in raw
     # The fragment's own words are untouched, byte for byte.
     assert raw.endswith(b"\n\nthe user's own words\n")
 
