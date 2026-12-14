@@ -1141,6 +1141,56 @@ def _unwritable_payload_key(data: Dict[str, Any]) -> Any | None:
     return None
 
 
+def _reserved_key_refusal(reserved_key: str) -> Dict[str, Any]:
+    """Return the E0001 refusal envelope for a reserved payload key."""
+    if reserved_key == "id":
+        logger.warning("write 拒绝保留键 id")
+        return create_error_response(
+            ErrorCode.INVALID_INPUT,
+            "id is assigned by write itself when the entry is created;"
+            " a caller cannot supply it",
+            {"field": "id"},
+            "Remove id from the payload and retry; nothing was written",
+        )
+    if reserved_key == "kind":
+        logger.warning("write 拒绝保留键 kind")
+        return create_error_response(
+            ErrorCode.INVALID_INPUT,
+            "kind is the file-kind declaration owned by the tool that writes"
+            " the file; a journal written by write never carries a kind field",
+            {"field": "kind"},
+            "Remove kind from the payload and retry; nothing was written",
+        )
+    # A note is only worth something because `fragment note` checked
+    # its basis; a caller-planted boundary would forge that guarantee.
+    logger.warning("write 拒绝保留键 notes_boundary")
+    return create_error_response(
+        ErrorCode.INVALID_INPUT,
+        "notes_boundary is an internal key of the fragment notes"
+        " mechanism; only `fragment note` writes it",
+        {"field": "notes_boundary"},
+        "Remove notes_boundary from the payload and retry; nothing was written",
+    )
+
+
+def _resolve_date(data: Dict[str, Any]) -> str:
+    """Resolve the entry date, shallow-copying field_sources when auto-filled."""
+    date_str = str(data.get("date") or "").strip()
+    if date_str:
+        return date_str
+    date_str = current_local_date_iso()
+    data["date"] = date_str
+    # Shallow-copy the caller's `field_sources` before adding the auto
+    # date: the caller's own dict never gains a key from a write call
+    # (the same rule `_resolve_location_and_weather` applies when it
+    # drops a stale location source).
+    existing_sources = data.get("field_sources")
+    copied_sources = dict(existing_sources) if isinstance(existing_sources, dict) else {}
+    copied_sources["date"] = "auto"
+    data["field_sources"] = copied_sources
+    return date_str
+
+
 def write_journal(data: Dict[str, Any], dry_run: bool = False) -> Dict[str, Any]:
     """Write a journal entry and return the agent-facing result envelope."""
     timer = Timer().start()
@@ -1159,34 +1209,7 @@ def write_journal(data: Dict[str, Any], dry_run: bool = False) -> Dict[str, Any]
             )
         reserved_key = _payload_spells_reserved_key(data)
         if reserved_key is not None:
-            if reserved_key == "id":
-                logger.warning("write 拒绝保留键 id")
-                return create_error_response(
-                    ErrorCode.INVALID_INPUT,
-                    "id is assigned by write itself when the entry is created;"
-                    " a caller cannot supply it",
-                    {"field": "id"},
-                    "Remove id from the payload and retry; nothing was written",
-                )
-            if reserved_key == "kind":
-                logger.warning("write 拒绝保留键 kind")
-                return create_error_response(
-                    ErrorCode.INVALID_INPUT,
-                    "kind is the file-kind declaration owned by the tool that writes"
-                    " the file; a journal written by write never carries a kind field",
-                    {"field": "kind"},
-                    "Remove kind from the payload and retry; nothing was written",
-                )
-            # A note is only worth something because `fragment note` checked
-            # its basis; a caller-planted boundary would forge that guarantee.
-            logger.warning("write 拒绝保留键 notes_boundary")
-            return create_error_response(
-                ErrorCode.INVALID_INPUT,
-                "notes_boundary is an internal key of the fragment notes"
-                " mechanism; only `fragment note` writes it",
-                {"field": "notes_boundary"},
-                "Remove notes_boundary from the payload and retry;" " nothing was written",
-            )
+            return _reserved_key_refusal(reserved_key)
 
         # The entry's durable id: generated once per call, stored in the
         # committed journal, and returned as `id` from the moment the journal
@@ -1194,19 +1217,7 @@ def write_journal(data: Dict[str, Any], dry_run: bool = False) -> Dict[str, Any]
         # retry inside this call reuses the same id. The caller's dictionary
         # never gains the key; only the render payload carries it.
         entry_id = new_entry_id()
-
-        date_str = str(data.get("date") or "").strip()
-        if not date_str:
-            date_str = current_local_date_iso()
-            data["date"] = date_str
-            # Shallow-copy the caller's `field_sources` before adding the auto
-            # date: the caller's own dict never gains a key from a write call
-            # (the same rule `_resolve_location_and_weather` applies when it
-            # drops a stale location source).
-            existing_sources = data.get("field_sources")
-            copied_sources = dict(existing_sources) if isinstance(existing_sources, dict) else {}
-            copied_sources["date"] = "auto"
-            data["field_sources"] = copied_sources
+        date_str = _resolve_date(data)
 
         logger.info(f"开始写入日志：date={date_str}, title={data.get('title', 'N/A')}")
 
