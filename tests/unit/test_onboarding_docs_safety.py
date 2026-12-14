@@ -709,3 +709,123 @@ def test_steward_playbook_covers_first_time_onboarding_schedule_and_entity_split
         assert (
             host_specific not in lowered
         ), f"STEWARD_PLAYBOOK.md must stay runtime-neutral (found {host_specific!r})"
+
+
+def test_profile_playbook_documents_user_profile_surface_and_stays_neutral() -> None:
+    """Regression: PROFILE_PLAYBOOK.md covers the user-profile command surface.
+
+    The playbook documents the three-file subject split, the four entry
+    sections, the pending date slot and the 80-item long_reference cap, both
+    user-chosen intimacy modes, and the legacy cold-start draft flow, while
+    staying runtime-neutral (no host-specific names, dev-mode command
+    spellings, or repo docs/ pointers) like every delivered reference.
+    """
+    profile = _read("references/PROFILE_PLAYBOOK.md")
+    flattened = " ".join(profile.split())
+
+    # Three-file subject split: profile vs steward vs entity graph, plus the
+    # runtime-derived pointers that must never be hand-copied into the file.
+    for token in (
+        "user_profile.md",
+        "alfred.md",
+        "entity_graph.yaml",
+        "self_entity_id",
+        "entity_graph_hint",
+    ):
+        assert token in profile, f"PROFILE_PLAYBOOK.md missing subject-split token: {token}"
+    assert "**用户这个人**" in profile
+    assert "**管家如何服务与当前待办**" in profile
+    assert "**硬身份、稳定别名与人际/项目关系网**" in profile
+
+    # Four entry sections and the habit-vs-condition routing rule.
+    for section in ("`identity`", "`preferences`", "`wellbeing`", "`focus`"):
+        assert section in profile, f"PROFILE_PLAYBOOK.md missing section: {section}"
+    assert "是习惯进 `preferences`，是状况进 `wellbeing`" in flattened
+
+    # Line grammar: pending date slot, four sources, 80-item soft cap.
+    assert "- <8位小写hex> <文本> ⤷ <日期槽> ⤷ <来源>" in profile
+    assert "必须传 `-`" in profile
+    assert "date_must_be_pending" in profile
+    assert "long_reference: 80" in profile
+    assert "long: true" in profile
+    assert ".revisions/" in profile
+
+    # Both user-chosen intimacy modes plus the fixed recognition prefixes.
+    for token in (
+        "亲密模式",
+        "保守模式",
+        "`相处模式：亲密`",
+        "`相处模式：保守`",
+        "平权",
+    ):
+        assert token in profile, f"PROFILE_PLAYBOOK.md missing intimacy-mode token: {token}"
+
+    # Shared baseline: real evidence only; the Fast pulse is never persisted.
+    assert "绝不编造" in profile
+    assert "永不落盘" in profile
+    assert "life-index health --json" in profile
+    assert "life-index aggregate" in profile
+
+    # Legacy cold-start: bounded light read, <=12-item draft, user confirmation.
+    assert "冷启动" in profile
+    assert "≤12 条" in profile
+    assert "life-index entity profile --id <self_entity_id> --json" in profile
+    assert "life-index journal batch-get" in profile
+    assert "10–15 篇" in profile
+    assert "先给用户修改/确认再写入" in profile
+
+    # Runtime neutrality (CHARTER §1.12) and repo-doc / dev-mode freedom.
+    lowered = profile.lower()
+    for host_specific in ("agentapi", "sidecars", "crontab", "hermes", "openclaw"):
+        assert (
+            host_specific not in lowered
+        ), f"PROFILE_PLAYBOOK.md must stay runtime-neutral (found {host_specific!r})"
+    forbidden = (".venv/", ".venv\\", "python -m tools", *NON_EXECUTABLE_PYTHON_SPELLINGS)
+    for token in forbidden:
+        assert token not in profile, f"forbidden command spelling {token!r} in PROFILE_PLAYBOOK.md"
+
+
+def test_skill_and_steward_playbook_route_user_profile_session_view() -> None:
+    """Regression: SKILL.md and STEWARD_PLAYBOOK.md route session start and
+    onboarding through the user-profile session view.
+
+    SKILL.md keeps its line budget and carries the session-start pairing, the
+    backup canonical-source list, and the playbook link; STEWARD_PLAYBOOK.md
+    pairs session start with the profile session view and asks the intimacy
+    mode (equal standing) plus the entity-profile cold-start recognition
+    check during onboarding.
+    """
+    skill = _read("SKILL.md")
+    steward = _read("references/STEWARD_PLAYBOOK.md")
+
+    assert (REPO_ROOT / "references" / "PROFILE_PLAYBOOK.md").is_file()
+    assert len(skill.splitlines()) <= 290
+    assert "user-profile show --view session" in skill
+    assert "references/PROFILE_PLAYBOOK.md" in skill
+
+    # Workflow 8 canonical sources include the profile between alfred.md and
+    # the revision directory.
+    canonical_line = next(line for line in skill.splitlines() if "canonical sources" in line)
+    for source in (
+        "Journals/",
+        "attachments/",
+        "entity_graph.yaml",
+        "alfred.md",
+        "user_profile.md",
+        ".revisions/",
+    ):
+        assert f"`{source}`" in canonical_line
+    assert (
+        canonical_line.index("`alfred.md`")
+        < canonical_line.index("`user_profile.md`")
+        < canonical_line.index("`.revisions/`")
+    )
+
+    # Steward playbook: session pairing, onboarding mode choice, cold start.
+    assert "life-index steward show --view session" in steward
+    assert "life-index user-profile show --view session" in steward
+    assert "PROFILE_PLAYBOOK.md" in steward
+    for token in ("亲密模式", "保守模式", "相处模式", "平权自选", "轻量快速模型"):
+        assert token in steward, f"STEWARD_PLAYBOOK.md missing onboarding token: {token}"
+    assert "life-index entity profile --id <self_entity_id> --json" in steward
+    assert "冷启动" in steward

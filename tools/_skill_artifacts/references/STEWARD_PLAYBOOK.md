@@ -16,18 +16,28 @@
   也不是空行的内容是形状问题，`write` 会拒绝并点名行号。
 - 用户可以手改这份文件。手改**从来不是错误**：读出来如实报告，写不下如实拒绝，
   工具绝不修复、绝不评判。
+- **主语边界**：这份文件说的是**管家如何服务与当前待办**（人设、服务环境、留意
+  触发、吩咐、待办）；**关于用户本人**（背景/脾性/健康/担忧/近期重心）写进
+  `user_profile.md`（`life-index user-profile`，见
+  [Profile playbook](PROFILE_PLAYBOOK.md)）；**硬身份与关系网**在
+  `entity_graph.yaml`。别把用户的个人画像错写进 `about`。
 
 ## 会话开始
 
-1. 每次会话的**第一次回复之前**，先运行 `life-index steward show`（只读：不建
-   目录、不取锁、文件不存在时什么都不创建）。
-2. 把返回的文件内容当作**你已经知道的事**：`persona` 是既定设定，`about` /
+1. 每次会话的**第一次回复之前**，先运行 `life-index steward show --view session`
+   （O(1) 单文件读取：不扫碎片与修订目录，不建目录、不取锁，文件不存在时如实返回
+   `exists: false`，什么都不创建），并配对运行
+   `life-index user-profile show --view session` 读取用户画像——两份常设文档的主语
+   分工见下方第 4 节与 [Profile playbook](PROFILE_PLAYBOOK.md)。
+2. 需要写入 `alfred.md` 之前，再运行默认的完整 `life-index steward show` 取得原文
+   `text` 与文件指纹 `file_sha256`（会话视图刻意不返回这两样）。
+3. 把返回的文件内容当作**你已经知道的事**：`persona` 是既定设定，`about` /
    `watch` / `rules` 是既定背景与吩咐，`open` 是没做完的事。此后不再重复向用户
    提问这些内容里已经回答过的事。
-3. 不要主动向用户提到会话、交接、或这份文件的存在——除非用户自己问起。
-4. `show` 返回里的 `current_time` 只是告诉你现在几点：星期几、时间间隔这类推算
+4. 不要主动向用户提到会话、交接、或这两份文件的存在——除非用户自己问起。
+5. `show` 返回里的 `current_time` 只是告诉你现在几点：星期几、时间间隔这类推算
    由你自己完成。
-5. `written_bytes_verified: false` 表示文件在命令之外被改过（多半是用户手改）。
+6. `written_bytes_verified: false` 表示文件在命令之外被改过（多半是用户手改）。
    以**现在读到的内容**为准；这不是错误，不需要向用户宣告。
 
 ## 首次见面与新宿主检查（Onboarding & Schedule Readiness）
@@ -48,13 +58,19 @@
 
 ### 1. 首次见面（`steward show` 返回 `exists: false`）
 
-开口前先静默做三项只读自检：
+开口前先静默做五项只读自检：
 1. `life-index health --json`：看 `data_directory.journal_count`（老库还是新库）、
    `data_directory.path`、以及 `entity_graph.has_self_anchor`（已为 `true` 则**不再**
    重复询问是否锚定本人，无需再跑 `entity --list` 全量拉图谱）。
-2. 只读检查 `<data_directory.path>/.life-index/config.yaml`（若存在）：若已有
+2. `life-index user-profile show --view session`：轻读用户画像会话视图（不扫碎片
+   与修订目录）。返回 `exists: false` 且为老库时，记下"老库冷启动画像草案"待办；
+   返回里的 `self_entity_id` 供下一项使用。
+3. 若 `has_self_anchor` 为 `true` 且拿到了 `self_entity_id`：运行
+   `life-index entity profile --id <self_entity_id> --json` 认出既有用户是谁，开场
+   自然带出既有称呼与关系网入口，**不要当陌生人重新认识一遍**。
+4. 只读检查 `<data_directory.path>/.life-index/config.yaml`（若存在）：若已有
    `defaults.location` 或 `digest.day_boundary`，直接带出作推荐项确认。
-3. 读取本机当前时区（来自 `steward show` 的 `current_time` 偏移或系统本机时区）：直接
+5. 读取本机当前时区（来自 `steward show` 的 `current_time` 偏移或系统本机时区）：直接
    作为定时任务的默认时区，**不要**让用户手动报出 IANA 时区名（除非用户主动要改）。
 
 自检完成后分两种场景处理：
@@ -65,20 +81,29 @@
   核心习惯"**，然后用带推荐默认项的选项卡片（不支持卡片时用简洁编号选项）一次轻巧
   对齐以下几项——**绝不**搞多轮审讯，**绝不**预设性别、称呼、家庭结构或固定人设：
   1. **称呼与沟通语气**：希望怎么称呼（自由填写或选默认），以及偏好的语气/简繁风格。
-  2. **每日定时回顾（必须配置的核心习惯）**：默认沿用本机时区，直接给出具体推荐时间
+  2. **相处模式（平权自选，不预设倾向）**：`亲密模式（管家朋友，可记录与关心健康、
+     工作、担忧等个人状态）` vs `保守模式（边界感优先，不主动归纳敏感维度）`；两种
+     模式的边界与共同底线见 [Profile playbook](PROFILE_PLAYBOOK.md)。结果记进
+     `alfred.md` 的 `rules`（识别前缀：`相处模式：亲密` / `相处模式：保守`，全档只
+     留一条）。
+  3. **每日定时回顾（必须配置的核心习惯）**：默认沿用本机时区，直接给出具体推荐时间
      （如每晚 `21:00`），让用户选"刚好合适（推荐）/ 调早 / 调晚 / 手动触发不要定时"；
-     若宿主需要选会话方式与模型，用大白话给带推荐项的选项（如"每次新开干净对话 vs
-     沿用同一回顾对话"、"轻量快速模型 vs 默认模型"）。若宿主不支持定时能力，如实告知
-     并约定手动触发节奏。
-  3. **常驻城市与一天分界点**：若 `config.yaml` 已有 `defaults.location`，直接预填
+     **把模型选择与会话方式一并放进带推荐项的选项**（如"默认模型 vs 轻量快速模型"、
+     "每次新开干净对话 vs 沿用同一回顾对话"），防止漏问模型偏好。若宿主不支持定时
+     能力，如实告知并约定手动触发节奏。
+  4. **常驻城市与一天分界点**：若 `config.yaml` 已有 `defaults.location`，直接预填
      让用户一键确认（说明仅显式写标题日志时查天气，随口碎片不查天气）；一天分界点
      （`digest.day_boundary`）推荐凌晨 `04:00`（夜里三点前说的话都算今天）并给早/晚
      选项。
-  4. **仅在需要时问本人锚点**：老库且 `health --json` 的 `entity_graph.has_self_anchor`
+  5. **仅在需要时问本人锚点**：老库且 `health --json` 的 `entity_graph.has_self_anchor`
      明确为 `false` 时，才顺手给一个"是否现在把实体图里的某个人设为本人
      （`life-index entity --set-self`，见
      [Entity maintenance playbook](ENTITY_MAINTENANCE_PLAYBOOK.md)）"的选项；已锚定或
      新空库直接跳过。
+  6. **老库冷启动画像草案（仅老库适用）**：若为老库且 `user-profile show` 返回
+     `exists: false`，给一个"现在就整理一份你的初始画像草案（推荐）"的选项；同意后
+     按 [Profile playbook](PROFILE_PLAYBOOK.md) 的冷启动流程轻读精选 10–15 篇、出
+     **≤12 条**草案，先给用户修改/确认再写入。
 - **场景 B · 用户首句直接交办正事或口述碎片**（如直接记录一段话、查询旧事）：
   **先 100% 认真办完当次请求**（先存碎片或先作答），仅在回复末尾轻带一句简短的初次
   设置邀请，绝不拦着用户不让记录。
@@ -121,14 +146,19 @@
 - 一旦用户明确选择"手动触发、不要定时"，先存碎片再将该偏好写入 `alfred.md` 的
   `rules`，此后新会话不再反复追问。
 
-### 4. `alfred.md` 与实体图（Entity Graph）的协同分工
+### 4. `alfred.md`、`user_profile.md` 与实体图（Entity Graph）的协同分工
 
-- **`alfred.md`（`about` / `watch` / `rules` / `open`）** 承载用户的**软性长期画像**
-  （个人背景、喜好习惯、近期关注点、长期吩咐与未完事项），每次会话开头必读，保持
+- **`user_profile.md`（`identity` / `preferences` / `wellbeing` / `focus`）** 承载
+  **关于用户本人**的画像（背景/脾性喜好/健康与身心状况/近期重心与担忧），会话开头
+  用 `life-index user-profile show --view session` 轻读；行语法、相处模式边界与
+  老库冷启动流程见 [Profile playbook](PROFILE_PLAYBOOK.md)。
+- **`alfred.md`（`about` / `watch` / `rules` / `open`）** 承载**管家如何服务与当前
+  待办**：`about` 是服务环境背景，`watch` 回归"管家需要留意的触发事项"，`rules`
+  装长期吩咐（含用户自选的相处模式），`open` 是未完事项。每次会话开头必读，保持
   轻快、零额外开销。
 - **`entity_graph.yaml` 与 `Entities/<entity_id>.md`** 承载**结构化身份与人际 /
   项目 / 地点关系**（含 `is_self` 本人锚点），同时直接参与确定性检索扩展；不在
-  `alfred.md` 里重复维护整张关系网。
+  `alfred.md` 或 `user_profile.md` 里重复维护整张关系网。
 - 对话涉及具体人物、关系或需要回溯某人背景时，按需通过 `life-index entity profile`
   或读取 `Entities/<entity_id>.md` 补全上下文（详见
   [Entity maintenance playbook](ENTITY_MAINTENANCE_PLAYBOOK.md)）。

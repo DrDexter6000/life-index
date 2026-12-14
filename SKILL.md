@@ -38,7 +38,7 @@ triggers:
 
 | 意图 | 触发词 | 工具 |
 |:---:|:---|:---|
-| **每次会话开头** | 无需触发词：本次会话第一次回复之前 | `steward show`——读用户的常设文档 `alfred.md`，把里面的吩咐与未完事项当作已知；若文件不存在（首次见面）或换新宿主尚未约定每日回顾节奏，按 [Steward playbook](references/STEWARD_PLAYBOOK.md) 的 Onboarding 与定时前提检查引导 |
+| **每次会话开头** | 无需触发词：本次会话第一次回复之前 | `steward show --view session` + `user-profile show --view session`——把 `alfred.md` 里的吩咐与未完事项、`user_profile.md` 里的用户画像当作已知；文件不存在（首次见面）或换新宿主尚未约定每日回顾节奏时，按 [Steward playbook](references/STEWARD_PLAYBOOK.md) 与 [Profile playbook](references/PROFILE_PLAYBOOK.md) 的 Onboarding 与定时前提检查引导 |
 | **记录（默认）**：用户想留下任何东西 | "记一下"、"记录一下"、"记日志"、"记下来"、"把这句话记下来"、"存下这条消息"、"log this"、"record this"、"save this"、"fragment"，或用户在记录语境下直接说、口述一段话 | `fragment add`——原话一字不改、无标题、无摘要、无确认（工作流1；边界与细节见 [Fragment playbook](references/FRAGMENT_PLAYBOOK.md)） |
 | 要一直记住的事 | 长期吩咐（"以后…都…"、"记住…"）、先挂着的事（"先挂着"、"回头要办"）、挂着的事办完了、"我还有什么事挂着？" | 先 `fragment add` 存下原话，再读 [Steward playbook](references/STEWARD_PLAYBOOK.md) 用 `steward write` 更新 `alfred.md`（吩咐进 `rules`，未完的事进 `open`，办完的从 `open` 撤下）；被问到未完事项时读 `steward show`，再搜一遍碎片，不要只因文档为空就答"没有" |
 | 写标题日志（仅显式要求） | "写一篇日志"、"写日记"、"write journal"、"write a journal entry"、"titled journal entry" | `write`（标题、摘要、topic/mood/tags 加地点/天气确认，见工作流1B） |
@@ -257,7 +257,7 @@ Aggregation And Heuristic Evidence。不得把 `search` 的 `total_found` 直接
 
 ### 工作流8: 备份与灾难恢复
 
-1. **备份**：`life-index backup --dest DEST --full`；canonical sources 是 `Journals/`、`attachments/`、`entity_graph.yaml`、`alfred.md`、`.revisions/`——派生的 `.index/` **不**备份，恢复后只重建派生索引，绝不把旧 `.index/` 当真相来源；仅当 `success=true` 且 `recovery_manifest_path` 指向 timestamped backup 内的 `.life-index-recovery-manifest.json` 才算 complete；`files_excluded` 把 canonical sources 全部排除时不算成功，也不得用 exclude pattern 移除它们。
+1. **备份**：`life-index backup --dest DEST --full`；canonical sources 是 `Journals/`、`attachments/`、`entity_graph.yaml`、`alfred.md`、`user_profile.md`、`.revisions/`——派生的 `.index/` **不**备份，恢复后只重建派生索引，绝不把旧 `.index/` 当真相来源；仅当 `success=true` 且 `recovery_manifest_path` 指向 timestamped backup 内的 `.life-index-recovery-manifest.json` 才算 complete；`files_excluded` 把 canonical sources 全部排除时不算成功，也不得用 exclude pattern 移除它们。
 2. **恢复**：只恢复到已证明不存在或完全为空的目录（设为 `LIFE_INDEX_DATA_DIR` 后运行 `life-index backup --restore BACKUP_PATH`）；非空目标必须停止处理，不 overlay、不手工绕过保护；restore 中途 copy 失败时，只有补偿（compensation）把目标完全清空后才允许重试。恢复验证要求 `restore_mode="manifest_verified"` 且 `recovery_manifest_verified=true`；`restore_mode="legacy_unverified"`（`recovery_manifest_verified=false`）的 warning 原样呈现、保持 unverified，不升格为 verified。
 3. **重建与验证**：恢复成功后 `life-index index --rebuild` + `life-index generate-index --rebuild`，用已知关键词 `life-index search` 验证，最后 `life-index verify --json`。
 4. **失败判断**：copy/hash/manifest 校验失败即不 complete，如实报告 `errors[]` 中的具体 artifact 并停止，不宣称灾备成功。完整 manifest 边界与失败规则见 `life-index backup --help`。
@@ -276,6 +276,7 @@ Aggregation And Heuristic Evidence。不得把 `search` 的 `total_found` 直接
 | [Fragment playbook](references/FRAGMENT_PLAYBOOK.md) | 碎片记录与 `fragment note` 更正的边界、读回与幂等细节 |
 | [Digest playbook](references/DIGEST_PLAYBOOK.md) | 一天的整理稿（`digest`）：循环、引用标记、回复、红线 |
 | [Steward playbook](references/STEWARD_PLAYBOOK.md) | 用户的常设文档 alfred.md（`steward`）：会话开头、条目语法、收养手写行、红线 |
+| [Profile playbook](references/PROFILE_PLAYBOOK.md) | 用户画像 user_profile.md（`user-profile`）：三文件主语分工、四段条目语法、相处模式、防翻车护栏、老库冷启动 |
 | [Entity maintenance playbook](references/ENTITY_MAINTENANCE_PLAYBOOK.md) | 实体图谱访谈、实体档案、冷启动、批量录入与维护节律 |
 | [Historical photo import review playbook](references/PHOTO_IMPORT_REVIEW_PLAYBOOK.md) | 历史照片导入复核：plan → validate/stage → confirm → review → run → rollback |
 | [Grounded query playbook](references/GROUNDED_QUERY_PLAYBOOK.md) | 深度检索、聚合与杂志式回答的完整 playbook |
