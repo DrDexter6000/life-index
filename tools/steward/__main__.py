@@ -73,7 +73,7 @@ def _payload_error(args: argparse.Namespace, exc: Exception) -> Dict[str, Any]:
 
 def _cmd_show(_args: argparse.Namespace) -> int:
     """Execute steward show (read-only: no lock, no writes, no directories)."""
-    result = show_steward()
+    result = show_steward(_args.view)
     emit_json(result)
     return 0 if result.get("success") else 1
 
@@ -200,6 +200,12 @@ Examples:
         ),
         epilog=_SHOW_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    show_parser.add_argument(
+        "--view",
+        choices=("full", "session"),
+        default="full",
+        help="Use --view session at session start. Use default full show before calling write.",
     )
     show_parser.set_defaults(func=_cmd_show)
 

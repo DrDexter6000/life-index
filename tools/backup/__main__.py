@@ -7,18 +7,20 @@ import sys
 from pathlib import Path
 
 from . import create_backup, inspect_backup_catalog, restore_backup
+from ..lib.c8_documents import C8_DOCUMENTS
 from ..lib.config import ensure_dirs
 
 
 def main() -> None:
     """CLI entry point"""
+    standing_docs = "  ".join(spec.filename for spec in C8_DOCUMENTS.values())
     parser = argparse.ArgumentParser(
         description="Life Index - Backup Tool",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
+        epilog=f"""
 Contract:
     Canonical sources (backed up):
-        Journals/  attachments/  entity_graph.yaml  alfred.md  .revisions/
+        Journals/  attachments/  entity_graph.yaml  {standing_docs}  .revisions/
     Rebuildable derived cache (NOT backed up):
         .index/ is excluded; rebuild it after a restore with
         `life-index index --rebuild`.

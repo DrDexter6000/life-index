@@ -24,6 +24,7 @@ from fnmatch import fnmatch
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional, cast
 
+from ..lib.c8_documents import C8_DOCUMENTS
 from ..lib.paths import get_journals_dir, get_by_topic_dir, get_attachments_dir, get_user_data_dir
 from ..lib.journal_files import JournalFileKind, classify_journal_path
 from ..lib.logger import get_logger
@@ -347,7 +348,7 @@ def _artifact_path_policy(raw_path: Any) -> ArtifactPathPolicy:
     first = parts[0]
     if path == "entity_graph.yaml":
         return ArtifactPathPolicy(path, CANONICAL_SOURCE, True, True)
-    if path == "alfred.md":
+    if any(path == spec.filename for spec in C8_DOCUMENTS.values()):
         # The user-owned standing document (C8) and the stored revisions of
         # its previous versions under the data-root .revisions/ directory.
         return ArtifactPathPolicy(path, CANONICAL_SOURCE, True, True)
@@ -480,9 +481,10 @@ def _canonical_source_inventory(data_root: Path) -> Dict[str, Path]:
     entity_graph = data_root / "entity_graph.yaml"
     if entity_graph.is_file() and _artifact_path_policy("entity_graph.yaml").canonical_required:
         inventory["entity_graph.yaml"] = entity_graph
-    steward = data_root / "alfred.md"
-    if steward.is_file() and _artifact_path_policy("alfred.md").canonical_required:
-        inventory["alfred.md"] = steward
+    for spec in C8_DOCUMENTS.values():
+        document = data_root / spec.filename
+        if document.is_file():
+            inventory[spec.filename] = document
     revisions_root = data_root / ".revisions"
     if revisions_root.is_dir():
         # Staging temps are never canonical: a dot-named entry (a mid-backup
@@ -635,7 +637,7 @@ def _validate_recovery_manifest(
     return restore_files
 
 
-def _backup_steward_artifacts(
+def _backup_standing_documents(
     *,
     data_root: Path,
     backup_subdir: Path,
@@ -655,34 +657,33 @@ def _backup_steward_artifacts(
     mid-backup staging race would break the full-backup inventory-equality
     check.
     """
-    steward_file = data_root / "alfred.md"
-    if steward_file.is_file():
-        if _is_excluded_relative_path(Path("alfred.md"), caller_exclude_patterns):
+    for spec in C8_DOCUMENTS.values():
+        document = data_root / spec.filename
+        if not document.is_file():
+            continue
+        if _is_excluded_relative_path(Path(spec.filename), caller_exclude_patterns):
             result["files_excluded"] += 1
-        else:
-            try:
-                _assert_contained_without_reparse(data_root, steward_file)
-                destination = backup_subdir / "alfred.md"
-                if not dry_run:
-                    shutil.copy2(steward_file, destination)
-                    recovery_artifacts.append(
-                        _artifact_record(
-                            path="alfred.md",
-                            file_path=destination,
-                        )
-                    )
-                result["files_backed_up"] += 1
-                file_entry = {
-                    "hash": calculate_file_hash(steward_file),
-                    "mtime": steward_file.stat().st_mtime,
-                    "size": steward_file.stat().st_size,
-                }
-                manifest["files"]["alfred.md"] = file_entry
-                pending_file_entries["alfred.md"] = file_entry
-            except (IOError, OSError, ValueError) as e:
-                error_msg = f"备份失败 {steward_file}: {e}"
-                logger.error(error_msg)
-                result["errors"].append(error_msg)
+            continue
+        try:
+            _assert_contained_without_reparse(data_root, document)
+            destination = backup_subdir / spec.filename
+            if not dry_run:
+                shutil.copy2(document, destination)
+                recovery_artifacts.append(
+                    _artifact_record(path=spec.filename, file_path=destination)
+                )
+            result["files_backed_up"] += 1
+            file_entry = {
+                "hash": calculate_file_hash(document),
+                "mtime": document.stat().st_mtime,
+                "size": document.stat().st_size,
+            }
+            manifest["files"][spec.filename] = file_entry
+            pending_file_entries[spec.filename] = file_entry
+        except (OSError, ValueError) as e:
+            error_msg = f"备份失败 {document}: {e}"
+            logger.error(error_msg)
+            result["errors"].append(error_msg)
 
     revisions_root = data_root / ".revisions"
     if not revisions_root.is_dir():
@@ -913,7 +914,7 @@ def create_backup(
                     logger.error(error_msg)
                     result["errors"].append(error_msg)
 
-        _backup_steward_artifacts(
+        _backup_standing_documents(
             data_root=data_root,
             backup_subdir=backup_subdir,
             caller_exclude_patterns=caller_exclude_patterns,

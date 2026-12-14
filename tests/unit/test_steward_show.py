@@ -298,3 +298,24 @@ def test_show_skips_the_fragment_scan_without_cited_ids(
     fragment_opens = [path for path in opened if "Journals" in str(path)]
     assert fragment_opens == []
     assert shown["sources_complete"] is True
+
+
+def test_session_view_skips_fragment_and_revision_scans(isolated_data_dir, monkeypatch):
+    from tools.steward import show
+    from tests.unit.steward_test_support import fragment_line, ITEM_A, steward_text
+
+    def forbidden(*args):
+        raise AssertionError("session invoked an archive scan")
+
+    monkeypatch.setattr(show, "read_steward_revisions", forbidden)
+    monkeypatch.setattr(show, "resolve_fragments", forbidden)
+    assert show.show_steward("session")["persona"] == ""
+    body = steward_text(persona="calm", about=(fragment_line(item_id=ITEM_A),))
+    from tools.steward.files import render_steward, steward_body_region, steward_metadata
+
+    metadata = steward_metadata(revision=1, written_at="now", body_region=steward_body_region(body))
+    (isolated_data_dir / "alfred.md").write_bytes(render_steward(metadata, body))
+    shown = show.show_steward("session")
+    assert shown["persona"] == "calm"
+    assert set(shown["items"][0]) == {"id", "section", "text", "source_kind"}
+    assert not {"text", "file_sha256", "revisions"} & shown.keys()

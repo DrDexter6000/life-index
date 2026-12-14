@@ -27,10 +27,12 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+from datetime import date as calendar_date
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
 
+from ..lib.c8_documents import DocumentSpec, STEWARD
 from ..lib.errors import ErrorCode, LifeIndexError
 from ..lib.frontmatter import (
     format_frontmatter,
@@ -47,26 +49,21 @@ from ..lib.staging import fsync_directory, stage_bytes, unlink_quietly
 from ..lib.workflow_signals import SideEffectExecutionStatus
 from . import STEWARD_ENVELOPE_SCHEMA_VERSION, STEWARD_SCHEMA_VERSION
 
-STEWARD_FILENAME = "alfred.md"
-STEWARD_REL_PATH = "alfred.md"
+STEWARD_FILENAME = STEWARD_REL_PATH = STEWARD.filename
 REVISIONS_DIRNAME = ".revisions"
-REVISION_GLOB = "alfred.rev*.md"
-# The one stored-revision name pattern (primary and sha-suffixed forms):
-# ``alfred.rev<N>.md`` and ``alfred.rev<N>.<12 hex>.md``. Every consumer of
-# stored revision names (show's listing, the Data Doctor exclusion) matches
-# through this one pattern; the ``<N>`` group is the name's claimed revision.
-STEWARD_REVISION_NAME_RE = re.compile(r"^alfred\.rev(\d+)(?:\.[0-9a-f]{12})?\.md$")
+REVISION_GLOB = f"{STEWARD.revision_prefix}.rev*.md"
+STEWARD_REVISION_NAME_RE = STEWARD.revision_name_re
 
 # The one separator: space + U+2937 + space. Chosen rare, like the digest
 # marker pair 〔〕 (U+3014/U+3015), so ordinary prose never trips over it.
 SEPARATOR = " \u2937 "
 SEPARATOR_CHAR = "\u2937"
 
-SECTION_ORDER = ("persona", "about", "watch", "rules", "open")
-ITEM_SECTIONS = frozenset({"about", "watch", "rules", "open"})
+SECTION_ORDER = STEWARD.sections
+ITEM_SECTIONS = frozenset(SECTION_ORDER) - STEWARD.prose_sections
 PERSONA_SECTION = "persona"
 
-_HEADING_RE = re.compile(r"^## (persona|about|watch|rules|open)$")
+_DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 ITEM_ID_RE = re.compile(r"^[0-9a-f]{8}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _ITEM_HEAD_RE = re.compile(r"^([0-9a-f]{8})( |$)")
@@ -86,7 +83,7 @@ _SEARCH_EXCLUSION_REASON = (
 )
 
 # ``show`` reports ``long: true`` past this reference line count (not a limit).
-LONG_REFERENCE_LINES = 200
+LONG_REFERENCE_LINES = STEWARD.long_reference
 
 
 class StewardFileReadError(OSError):
@@ -110,9 +107,9 @@ class InvalidStewardInput(ValueError):
 # ---------------------------------------------------------------------------
 
 
-def steward_path() -> Path:
+def steward_path(spec: DocumentSpec = STEWARD) -> Path:
     """The absolute path of the one steward file."""
-    return get_user_data_dir() / STEWARD_FILENAME
+    return get_user_data_dir() / spec.filename
 
 
 def steward_revisions_dir() -> Path:
@@ -120,14 +117,14 @@ def steward_revisions_dir() -> Path:
     return get_user_data_dir() / REVISIONS_DIRNAME
 
 
-def steward_revision_path(revision: int) -> Path:
+def steward_revision_path(revision: int, spec: DocumentSpec = STEWARD) -> Path:
     """The path holding steward revision ``revision``.
 
     ``<data-root>/.revisions/alfred.rev<N>.md``. The name exists only to give
     create-only publication a target; discovery is by the ``revision`` the
     file's own frontmatter carries (:func:`read_steward_revisions`).
     """
-    return steward_revisions_dir() / f"alfred.rev{revision}.md"
+    return steward_revisions_dir() / f"{spec.revision_prefix}.rev{revision}.md"
 
 
 # ---------------------------------------------------------------------------
@@ -144,6 +141,7 @@ class StewardItem:
     text: str
     line: int
     source: Mapping[str, Any]
+    date: str | None = None
 
 
 @dataclass(frozen=True)
@@ -232,7 +230,7 @@ def parse_source(source_part: str) -> tuple[dict[str, Any] | None, str | None]:
 
 
 def parse_item_line(
-    line: str, section: str, line_no: int
+    line: str, section: str, line_no: int, spec: DocumentSpec = STEWARD, *, stored: bool = True
 ) -> StewardItem | BareLine | dict[str, Any]:
     """Parse one already right-stripped list line of an item section.
 
@@ -261,10 +259,24 @@ def parse_item_line(
                 "kind": "separator_in_text",
                 "detail": "the text zone carries the ⤷ character",
             }
+        date = None
+        if spec.has_date_slot:
+            date, delimiter, source_part = source_part.partition(SEPARATOR)
+            try:
+                if not delimiter:
+                    raise ValueError
+                if date != "-" or stored:
+                    if not _DATE_RE.fullmatch(date):
+                        raise ValueError
+                    calendar_date.fromisoformat(date)
+            except ValueError:
+                return {"line": line_no, "kind": "bad_date", "detail": date}
         source, problem = parse_source(source_part)
         if source is None:
             return {"line": line_no, "kind": problem, "detail": source_part}
-        return StewardItem(id=item_id, section=section, text=text, line=line_no, source=source)
+        return StewardItem(
+            id=item_id, section=section, text=text, line=line_no, source=source, date=date
+        )
     if sep != -1:
         # The line imitates the sourced grammar but its head is not a valid
         # id: a named problem, never silently read as prose.
@@ -277,7 +289,9 @@ def parse_item_line(
     return BareLine(section=section, line=line_no, text=rest)
 
 
-def parse_body(body_text: str, *, first_line: int, stored: bool = True) -> StewardBody:
+def parse_body(
+    body_text: str, *, first_line: int, stored: bool = True, spec: DocumentSpec = STEWARD
+) -> StewardBody:
     """Parse one body region (already BOM-stripped and LF-normalized).
 
     ``first_line`` is the 1-based whole-file line number of the body's first
@@ -302,9 +316,9 @@ def parse_body(body_text: str, *, first_line: int, stored: bool = True) -> Stewa
     for offset, raw_line in enumerate(normalize_lf(body_text).split("\n")):
         line_no = first_line + offset
         line = raw_line.rstrip()
-        if _HEADING_RE.fullmatch(line) is not None:
+        if line.startswith("## ") and line[3:] in spec.sections:
             name = line[3:]
-            expected = SECTION_ORDER[len(seen)] if len(seen) < len(SECTION_ORDER) else None
+            expected = spec.sections[len(seen)] if len(seen) < len(spec.sections) else None
             if name in seen:
                 problems.append(
                     {
@@ -332,13 +346,13 @@ def parse_body(body_text: str, *, first_line: int, stored: bool = True) -> Stewa
                 {"line": line_no, "kind": "stray_line", "detail": "a line before the first heading"}
             )
             continue
-        if current == PERSONA_SECTION:
+        if current in spec.prose_sections:
             persona_lines.append(line)
             continue
         if not line.startswith("- "):
             problems.append({"line": line_no, "kind": "stray_line", "detail": line[:80]})
             continue
-        parsed = parse_item_line(line, current, line_no)
+        parsed = parse_item_line(line, current, line_no, spec, stored=stored)
         if isinstance(parsed, StewardItem):
             items.append(parsed)
             if stored and parsed.source["kind"] == "pending":
@@ -356,7 +370,7 @@ def parse_body(body_text: str, *, first_line: int, stored: bool = True) -> Stewa
         else:
             problems.append(parsed)
 
-    for name in SECTION_ORDER:
+    for name in spec.sections:
         if name not in seen:
             problems.append({"line": first_line, "kind": "missing_section", "detail": name})
 
@@ -478,7 +492,9 @@ def _frontmatter_problems(metadata: Mapping[str, Any]) -> list[dict[str, Any]]:
     return problems
 
 
-def read_steward_bytes(raw: bytes, path: Path, *, rel_path: str = STEWARD_REL_PATH) -> StewardFile:
+def read_steward_bytes(
+    raw: bytes, path: Path, *, rel_path: str | None = None, spec: DocumentSpec = STEWARD
+) -> StewardFile:
     """Report what one steward file's already-read bytes are (no I/O).
 
     A leading BOM and CRLF line endings are tolerated *for parsing* and
@@ -494,7 +510,7 @@ def read_steward_bytes(raw: bytes, path: Path, *, rel_path: str = STEWARD_REL_PA
     def _unreadable(kind: str) -> StewardFile:
         return StewardFile(
             path=path,
-            rel_path=rel_path,
+            rel_path=rel_path or spec.filename,
             raw=raw,
             file_sha256=file_sha256,
             has_bom=has_bom,
@@ -525,7 +541,7 @@ def read_steward_bytes(raw: bytes, path: Path, *, rel_path: str = STEWARD_REL_PA
     metadata, _body_text = parse_frontmatter(content)
     problems = _frontmatter_problems(metadata)
     first_body_line = block.count(b"\n") + 1
-    body = parse_body(body_region.decode("utf-8"), first_line=first_body_line)
+    body = parse_body(body_region.decode("utf-8"), first_line=first_body_line, spec=spec)
     problems.extend(dict(problem) for problem in body.problems)
 
     body_sha256 = metadata.get("body_sha256")
@@ -538,7 +554,7 @@ def read_steward_bytes(raw: bytes, path: Path, *, rel_path: str = STEWARD_REL_PA
 
     return StewardFile(
         path=path,
-        rel_path=rel_path,
+        rel_path=rel_path or spec.filename,
         raw=raw,
         file_sha256=file_sha256,
         has_bom=has_bom,
@@ -556,16 +572,16 @@ def read_steward_bytes(raw: bytes, path: Path, *, rel_path: str = STEWARD_REL_PA
     )
 
 
-def read_steward_file() -> StewardFile | None:
+def read_steward_file(spec: DocumentSpec = STEWARD) -> StewardFile | None:
     """Read the steward file once; ``None`` when it does not exist."""
-    path = steward_path()
-    if not path.is_file():
-        return None
+    path = steward_path(spec)
     try:
         raw = path.read_bytes()
+    except FileNotFoundError:
+        return None
     except OSError as exc:
         raise StewardFileReadError(str(exc)) from exc
-    return read_steward_bytes(raw, path)
+    return read_steward_bytes(raw, path, spec=spec)
 
 
 # ---------------------------------------------------------------------------
@@ -615,7 +631,9 @@ def render_steward(metadata: Mapping[str, Any], body_text: str) -> bytes:
     return (format_frontmatter(dict(metadata)) + "\n\n" + body + "\n").encode("utf-8")
 
 
-def verify_rendered_steward(new_bytes: bytes, metadata: Mapping[str, Any]) -> str | None:
+def verify_rendered_steward(
+    new_bytes: bytes, metadata: Mapping[str, Any], spec: DocumentSpec = STEWARD
+) -> str | None:
     """Read the outgoing bytes back; ``None`` when they are the intended file.
 
     Otherwise a reason for ``E0202``: the block must split, be byte-identical
@@ -639,7 +657,7 @@ def verify_rendered_steward(new_bytes: bytes, metadata: Mapping[str, Any]) -> st
     expected_sha = metadata.get("body_sha256")
     if hashlib.sha256(body_region).hexdigest() != expected_sha:
         return "not_round_trippable"
-    body = parse_body(body_region.decode("utf-8"), first_line=block.count(b"\n") + 1)
+    body = parse_body(body_region.decode("utf-8"), first_line=block.count(b"\n") + 1, spec=spec)
     if body.problems:
         return "not_round_trippable"
     return None
@@ -666,7 +684,9 @@ class StewardRevisionConflict(RuntimeError):
         self.revision = revision
 
 
-def publish_steward_revision(previous_bytes: bytes, previous_revision: int) -> Path:
+def publish_steward_revision(
+    previous_bytes: bytes, previous_revision: int, spec: DocumentSpec = STEWARD
+) -> Path:
     """Publish ``previous_bytes`` as revision ``previous_revision``, create-only.
 
     A revision-name collision never blocks a write (ruling L1): when the
@@ -678,29 +698,33 @@ def publish_steward_revision(previous_bytes: bytes, previous_revision: int) -> P
     collision). Neither file is ever overwritten, and the live file is never
     touched here.
     """
-    revision_path = steward_revision_path(previous_revision)
+    revision_path = steward_revision_path(previous_revision, spec)
     revision_path.parent.mkdir(parents=True, exist_ok=True)
     if revision_path.exists():
         if revision_path.read_bytes() == previous_bytes:
             return revision_path
-        return _publish_suffixed_revision(previous_bytes, previous_revision, revision_path)
+        return _publish_suffixed_revision(previous_bytes, previous_revision, revision_path, spec)
 
-    return _link_create_only(previous_bytes, previous_revision, revision_path)
+    return _link_create_only(previous_bytes, previous_revision, revision_path, spec)
 
 
 def _publish_suffixed_revision(
-    previous_bytes: bytes, previous_revision: int, primary_path: Path
+    previous_bytes: bytes, previous_revision: int, primary_path: Path, spec: DocumentSpec = STEWARD
 ) -> Path:
     """The collision branch: publish under the sha-suffixed name, create-only.
 
     The primary file at ``primary_path`` is never touched.
     """
     digest = hashlib.sha256(previous_bytes).hexdigest()
-    suffixed_path = primary_path.parent / f"alfred.rev{previous_revision}.{digest[:12]}.md"
-    return _link_create_only(previous_bytes, previous_revision, suffixed_path)
+    suffixed_path = (
+        primary_path.parent / f"{spec.revision_prefix}.rev{previous_revision}.{digest[:12]}.md"
+    )
+    return _link_create_only(previous_bytes, previous_revision, suffixed_path, spec)
 
 
-def _link_create_only(previous_bytes: bytes, previous_revision: int, target: Path) -> Path:
+def _link_create_only(
+    previous_bytes: bytes, previous_revision: int, target: Path, spec: DocumentSpec = STEWARD
+) -> Path:
     """Stage and ``os.link`` ``previous_bytes`` onto ``target``, create-only.
 
     A byte-identical existing target (a crash after the publish but before
@@ -712,7 +736,7 @@ def _link_create_only(previous_bytes: bytes, previous_revision: int, target: Pat
             return target
         raise StewardRevisionConflict(target, previous_revision)
 
-    temp_path = stage_bytes(target.parent, previous_bytes, prefix=".steward-revision-")
+    temp_path = stage_bytes(target.parent, previous_bytes, prefix=f"{spec.temp_prefix}revision-")
     try:
         try:
             os.link(temp_path, target)
@@ -738,7 +762,7 @@ class StoredStewardRevision:
     problems: tuple[dict[str, Any], ...] = field(default=())
 
 
-def read_steward_revisions() -> list[StoredStewardRevision]:
+def read_steward_revisions(spec: DocumentSpec = STEWARD) -> list[StoredStewardRevision]:
     """Every stored steward revision, each file read once.
 
     Only ``alfred.rev*.md`` files (primary and sha-suffixed collision names
@@ -754,7 +778,7 @@ def read_steward_revisions() -> list[StoredStewardRevision]:
     if not revision_dir.is_dir():
         return []
     try:
-        candidates = sorted(revision_dir.glob(REVISION_GLOB))
+        candidates = sorted(revision_dir.glob(f"{spec.revision_prefix}.rev*.md"))
     except OSError:
         return []
     found: list[StoredStewardRevision] = []
@@ -763,8 +787,10 @@ def read_steward_revisions() -> list[StoredStewardRevision]:
             raw = candidate.read_bytes()
         except OSError:
             continue
-        name_match = STEWARD_REVISION_NAME_RE.fullmatch(candidate.name)
-        file = read_steward_bytes(raw, candidate, rel_path=f"{REVISIONS_DIRNAME}/{candidate.name}")
+        name_match = spec.revision_name_re.fullmatch(candidate.name)
+        file = read_steward_bytes(
+            raw, candidate, rel_path=f"{REVISIONS_DIRNAME}/{candidate.name}", spec=spec
+        )
         revision = file.revision
         if type(revision) is not int or revision < 1:
             continue

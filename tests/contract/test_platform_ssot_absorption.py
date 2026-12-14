@@ -720,7 +720,8 @@ def test_admission_block_records_single_source_pointers_gate_record() -> None:
 
     architecture = AUTHORITY_PATHS["architecture"].read_text(encoding="utf-8")
     assert "`user_profile.md`" in architecture
-    assert "已批准，待实现" in architecture
+    row = next(line for line in architecture.splitlines() if line.startswith("| `user_profile.md`"))
+    assert "已实现" in row
 
 
 def test_charter_protected_clauses_and_amendment_register_are_verbatim_and_ordered() -> None:

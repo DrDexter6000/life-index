@@ -13,10 +13,12 @@ sha precondition. The stored form is owned by ``docs/ARCHITECTURE.md``
 (*Steward stored form*); the command contract is owned by ``docs/API.md``.
 """
 
+from ..lib.c8_documents import STEWARD
+
 STEWARD_SCHEMA_VERSION = 1
 """The steward front-matter ``schema_version`` (not the journal one)."""
 
-STEWARD_ENVELOPE_SCHEMA_VERSION = "m16.steward.v1"
+STEWARD_ENVELOPE_SCHEMA_VERSION = STEWARD.schema_version
 """The envelope schema version of every steward command response."""
 
 __all__ = [

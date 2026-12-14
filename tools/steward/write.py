@@ -26,6 +26,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from ..lib.c8_documents import DocumentSpec, STEWARD
 from ..lib.config import ensure_dirs
 from ..lib.errors import ErrorCode
 from ..lib.file_lock import FileLock, LockTimeoutError, get_journals_lock_path
@@ -76,14 +77,14 @@ STEWARD_WRITE_FIELDS: tuple[FieldHelp, ...] = (
         "text",
         "string",
         "required",
-        "the whole steward file as steward show served it, or just the five "
+        "the whole standing document from full show, or just its "
         "sections; frontmatter inside is ignored, never stored",
     ),
     FieldHelp(
         "expected_sha256",
         "string or null",
         "required",
-        "the file_sha256 of the caller's last steward show; "
+        "the file_sha256 of the caller's last full show; "
         "null exactly when the file does not exist (first write)",
     ),
     FieldHelp(
@@ -126,7 +127,9 @@ def _is_item_id(value: Any) -> bool:
 def validate_request(data: Any) -> WriteRequest:
     """Validate one ``steward write`` payload; raises :class:`InvalidStewardInput`."""
     if not isinstance(data, dict):
-        raise InvalidStewardInput("steward write input must be a JSON object", {"field": "payload"})
+        raise InvalidStewardInput(
+            "standing document input must be a JSON object", {"field": "payload"}
+        )
     unknown = sorted(str(key) for key in data if str(key) not in _ALLOWED_TOP_LEVEL)
     if unknown:
         raise InvalidStewardInput(
@@ -136,8 +139,8 @@ def validate_request(data: Any) -> WriteRequest:
     text = data.get("text")
     if "text" not in data or not isinstance(text, str) or not text.strip():
         raise InvalidStewardInput(
-            "text is required and must be a non-empty string (the whole steward"
-            " file as steward show serves it, or just the five sections)",
+            "text is required and must be a non-empty string (the whole standing"
+            " document from full show, or just its sections)",
             {"field": "text"},
         )
     if "expected_sha256" not in data:
@@ -211,10 +214,10 @@ def _source_refusal(
         details.update(extra)
     return error_envelope(
         ErrorCode.STEWARD_ITEM_INVALID,
-        f"a new or changed steward item failed its {reason} check;" " nothing was written",
+        f"a new or changed item failed its {reason} check;" " nothing was written",
         details,
         "Re-read the cited fragment and quote its own words verbatim"
-        " (or re-run `steward show`); nothing was written",
+        " (or re-run full show); nothing was written",
     )
 
 
@@ -330,19 +333,19 @@ def _is_changed(stored_item: StewardItem, item: StewardItem) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def write_steward(data: Any) -> dict[str, Any]:
-    """``steward write``: publish the steward file or replay the stored one."""
+def write_steward(data: Any, spec: DocumentSpec = STEWARD) -> dict[str, Any]:
+    """``steward write``: publish the standing document or replay the stored one."""
     timer = Timer().start()
     try:
         request = validate_request(data)
     except InvalidStewardInput as exc:
-        return invalid_request_envelope(exc)
+        return {**invalid_request_envelope(exc), "schema_version": spec.schema_version}
     ensure_dirs()
     try:
         with FileLock(get_journals_lock_path(), timeout=FILE_LOCK_TIMEOUT_DEFAULT):
-            result = _write_locked(request, timer)
+            result = _write_locked(request, timer, spec)
     except LockTimeoutError as exc:
-        return error_envelope(
+        result = error_envelope(
             ErrorCode.LOCK_TIMEOUT,
             f"无法获取写入锁，请稍后重试：{exc}",
             {
@@ -351,31 +354,32 @@ def write_steward(data: Any) -> dict[str, Any]:
             },
             "等待几秒后重试，或检查是否有其他进程正在写入",
         )
+    result["schema_version"] = spec.schema_version
     timer.stop()
     result["metrics"] = timer.to_dict()
     return result
 
 
-def _write_locked(request: WriteRequest, timer: Timer) -> dict[str, Any]:
+def _write_locked(request: WriteRequest, timer: Timer, spec: DocumentSpec) -> dict[str, Any]:
     """The whole steward transaction, inside the journals lock."""
-    target = steward_path()
-    rel_path = "alfred.md"
+    target = steward_path(spec)
+    rel_path = spec.filename
 
     # 1. The stored file, read once. A file the tool cannot parse is never
     #    rewritten and never repaired.
     try:
-        stored = read_steward_file()
+        stored = read_steward_file(spec)
     except StewardFileReadError as exc:
         return error_envelope(
             ErrorCode.WRITE_FAILED,
-            "the existing steward file could not be read; nothing was written",
+            "the existing standing document could not be read; nothing was written",
             {"path": rel_path, "os_error": str(exc)},
             "Report the unreadable file to the user; do not retry automatically",
         )
     if stored is not None and stored.problems:
         return error_envelope(
             ErrorCode.STEWARD_FILE_INVALID,
-            "the existing steward file breaks the stored grammar;" " it will not be rewritten",
+            "the existing standing document breaks the stored grammar;" " it will not be rewritten",
             {
                 "path": rel_path,
                 "problems": [dict(problem) for problem in stored.problems],
@@ -392,7 +396,7 @@ def _write_locked(request: WriteRequest, timer: Timer) -> dict[str, Any]:
     # 3. The request body grammar. A request may not carry a bare line (L2):
     #    the steward adopts it (fresh id, ``hand`` source) or leaves it out.
     body_text, first_line = request_body(request.text)
-    request_parsed = parse_body(body_text, first_line=first_line, stored=False)
+    request_parsed = parse_body(body_text, first_line=first_line, stored=False, spec=spec)
     request_problems: list[dict[str, Any]] = [dict(problem) for problem in request_parsed.problems]
     request_problems.extend(
         {"line": bare.line, "kind": "bare_line", "detail": bare.text}
@@ -401,7 +405,7 @@ def _write_locked(request: WriteRequest, timer: Timer) -> dict[str, Any]:
     if request_problems:
         return error_envelope(
             ErrorCode.STEWARD_FILE_INVALID,
-            "the request body breaks the steward stored grammar; nothing was written",
+            "the request body breaks the standing document grammar; nothing was written",
             {"field": "text", "problems": request_problems},
             "Fix the named line(s) and retry; nothing was written",
         )
@@ -444,6 +448,24 @@ def _write_locked(request: WriteRequest, timer: Timer) -> dict[str, Any]:
             "Remove the unknown id(s) from `withdrawn`; nothing was written",
         )
 
+    written_at = datetime.now().astimezone().isoformat(timespec="seconds")
+    today = written_at[:10]
+    if spec.has_date_slot:
+        for item in request_items:
+            previous = stored_items.get(item.id)
+            if item.date != "-" and (
+                previous is None
+                or previous.date != item.date
+                or previous.section != item.section
+                or _is_changed(previous, item)
+            ):
+                return error_envelope(
+                    ErrorCode.STEWARD_ITEM_INVALID,
+                    "A new or changed item requires a pending date",
+                    {"reason": "date_must_be_pending", "item_id": item.id},
+                    "Pass - in the date slot",
+                )
+
     # 5b. Every pointer in the request must name an id the request keeps (no
     #     I/O): withdrawing an item an unchanged pointer still names is a
     #     dangling pointer, exactly like a changed one.
@@ -459,7 +481,11 @@ def _write_locked(request: WriteRequest, timer: Timer) -> dict[str, Any]:
     changed_ids = {
         item.id
         for item in request_items
-        if item.id in stored_item_ids and _is_changed(stored_items[item.id], item)
+        if item.id in stored_item_ids
+        and (
+            _is_changed(stored_items[item.id], item)
+            or (spec.has_date_slot and stored_items[item.id].section != item.section)
+        )
     }
 
     # 7. Source verification, new + changed items only; pending quotes come
@@ -472,6 +498,21 @@ def _write_locked(request: WriteRequest, timer: Timer) -> dict[str, Any]:
     )
     if refusal is not None:
         return refusal
+    if spec.has_date_slot:
+        lines = body_text.split("\n")
+        for item in request_items:
+            if item.date != "-":
+                continue
+            original = lines[item.line - first_line]
+            head, _, tail = original.partition(SEPARATOR)
+            # A verified pending fragment already has a fully rendered source.
+            if item.line in stamps:
+                source = stamps[item.line].partition(SEPARATOR)[2]
+            else:
+                source = tail.partition(SEPARATOR)[2]
+            stamps[item.line] = SEPARATOR.join((head, today, source))
+            if item.id in stored_items and stored_items[item.id].date != today:
+                changed_ids.add(item.id)
     if stamps:
         lines = body_text.split("\n")
         for line_no, stamped in stamps.items():
@@ -489,28 +530,28 @@ def _write_locked(request: WriteRequest, timer: Timer) -> dict[str, Any]:
 
     # 9. Render + self-check. The revision is max(live, highest stored) + 1
     #    (L1: a lost or hand-edited revision number never blocks a write).
-    highest_stored = max((record.revision for record in read_steward_revisions()), default=0)
+    highest_stored = max((record.revision for record in read_steward_revisions(spec)), default=0)
     stored_revision = stored.revision if stored is not None else None
     base_revision = max(
         highest_stored,
         stored_revision if type(stored_revision) is int else 0,
     )
     revision = base_revision + 1
-    written_at = datetime.now().astimezone().isoformat(timespec="seconds")
     body_region = steward_body_region(body_text)
     metadata = steward_metadata(revision=revision, written_at=written_at, body_region=body_region)
     new_bytes = render_steward(metadata, body_text)
-    reason = verify_rendered_steward(new_bytes, metadata)
+    reason = verify_rendered_steward(new_bytes, metadata, spec)
     if reason is not None:
         return error_envelope(
             ErrorCode.FRONTMATTER_INVALID,
-            f"the rendered steward file did not read back as intended: {reason}",
+            f"the rendered document did not read back as intended: {reason}",
             {"path": rel_path, "reason": reason},
             "Report the failure to the user; nothing was written",
         )
 
     # 10. Publish: stage, store the previous bytes create-only, replace.
     return _publish(
+        spec=spec,
         stored=stored,
         stored_item_ids=stored_item_ids,
         added_ids=added_ids,
@@ -567,18 +608,17 @@ def _conflict_envelope(
 ) -> dict[str, Any]:
     return error_envelope(
         ErrorCode.STEWARD_WRITE_CONFLICT,
-        "the steward file is not the version this request expected"
-        f" ({reason}); it was changed outside this session — re-run `steward show`",
+        "the standing document is not the version this request expected"
+        f" ({reason}); it was changed outside this session — re-run full show",
         {"path": rel_path, "reason": reason, "expected": expected, "actual": actual},
-        "Re-run `steward show` and write from what it serves; nothing was written",
+        "Re-run full show and write from what it serves; nothing was written",
     )
 
 
 def _item_refusal(reason: str, item_id: str) -> dict[str, Any]:
     return error_envelope(
         ErrorCode.STEWARD_ITEM_INVALID,
-        f"a steward item id failed its integrity check ({reason}): {item_id};"
-        " nothing was written",
+        f"an item id failed its integrity check ({reason}): {item_id};" " nothing was written",
         {"reason": reason, "item_id": item_id},
         "An id may not appear twice in one request, and an id named in"
         " `withdrawn` may not appear in the same request; nothing was written",
@@ -587,6 +627,7 @@ def _item_refusal(reason: str, item_id: str) -> dict[str, Any]:
 
 def _publish(
     *,
+    spec: DocumentSpec,
     stored: StewardFile | None,
     stored_item_ids: set[str],
     added_ids: set[str],
@@ -603,12 +644,12 @@ def _publish(
 ) -> dict[str, Any]:
     """Stage, publish the previous revision create-only, replace, report."""
     data_root = get_user_data_dir()
-    rel_path = "alfred.md"
+    rel_path = spec.filename
     request_texts = {item.text for item in request_items}
     side_effects: list[dict[str, Any]] = []
     try:
         with timer.measure("stage"):
-            temp_path = stage_bytes(data_root, new_bytes, prefix=".steward-")
+            temp_path = stage_bytes(data_root, new_bytes, prefix=spec.temp_prefix)
         revision_published_path: Path | None = None
         try:
             if stored is None:
@@ -625,12 +666,12 @@ def _publish(
                     try:
                         os.link(temp_path, target)
                     except FileExistsError:
-                        return _publish_collision_envelope()
+                        return _publish_collision_envelope(rel_path)
             else:
                 with timer.measure("publish"):
                     try:
                         revision_published_path = publish_steward_revision(
-                            stored.raw, int(stored.revision)
+                            stored.raw, int(stored.revision), spec
                         )
                     except StewardRevisionConflict as exc:
                         return _sidecar_conflict_envelope(rel_path, exc)
@@ -668,7 +709,7 @@ def _publish(
     except OSError as exc:
         return error_envelope(
             ErrorCode.WRITE_FAILED,
-            "the steward file could not be published; nothing was replaced",
+            "the standing document could not be published; nothing was replaced",
             {"path": rel_path, "os_error": str(exc)},
             "Resolve the filesystem error and retry the same request;"
             " a stored revision is reused, never overwritten",
@@ -705,16 +746,16 @@ def _publish(
     )
 
 
-def _publish_collision_envelope() -> dict[str, Any]:
+def _publish_collision_envelope(rel_path: str) -> dict[str, Any]:
     """A steward file appeared between the precondition and the create-only link."""
     return error_envelope(
         ErrorCode.STEWARD_WRITE_CONFLICT,
-        "a steward file appeared while publishing; nothing was overwritten",
+        "a standing document appeared while publishing; nothing was overwritten",
         {
-            "path": "alfred.md",
+            "path": rel_path,
             "reason": "publish_collision",
         },
-        "Re-run `steward show` and write from what it serves",
+        "Re-run full show and write from what it serves",
     )
 
 
@@ -722,7 +763,7 @@ def _sidecar_conflict_envelope(rel_path: str, exc: StewardRevisionConflict) -> d
     return error_envelope(
         ErrorCode.STEWARD_WRITE_CONFLICT,
         "a stored steward revision already exists with different bytes;"
-        " the steward file was not replaced",
+        " the standing document was not replaced",
         {
             "path": rel_path,
             "reason": "revision_sidecar_conflict",

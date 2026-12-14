@@ -62,6 +62,7 @@ EXPECTED_CORE_REFS = {
     "search": ("C3",),
     "smart-search": ("C3",),
     "steward": ("C2", "C8"),
+    "user-profile": ("C2", "C8"),
     "timeline": ("C3",),
     "trajectory": ("C4",),
     "verify": ("C6",),

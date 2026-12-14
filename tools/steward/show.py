@@ -28,7 +28,6 @@ from datetime import datetime
 from typing import Any, Mapping
 
 from .files import (
-    LONG_REFERENCE_LINES,
     FragmentResolution,
     StewardFile,
     StewardFileReadError,
@@ -40,6 +39,7 @@ from .files import (
     steward_path,
     success_envelope,
 )
+from ..lib.c8_documents import DocumentSpec, STEWARD
 from ..lib.errors import ErrorCode
 
 
@@ -137,6 +137,8 @@ def _item_entries(
             "source_state": None,
             "source_path": None,
         }
+        if item.date is not None:
+            entry["date"] = item.date
         kind = str(source.get("kind"))
         if kind in ("fragment", "pending") and resolution is not None:
             state = _fragment_state(
@@ -154,9 +156,9 @@ def _item_entries(
     return items, problems
 
 
-def _revision_entries() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def _revision_entries(spec: DocumentSpec) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """``(revisions, problems)`` of the stored revision files."""
-    stored = read_steward_revisions()
+    stored = read_steward_revisions(spec)
     entries: list[dict[str, Any]] = []
     problems: list[dict[str, Any]] = []
     by_revision: dict[int, list[StoredStewardRevision]] = {}
@@ -190,13 +192,13 @@ def _revision_entries() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     return entries, problems
 
 
-def show_steward() -> dict[str, Any]:
+def show_steward(view: str = "full", spec: DocumentSpec = STEWARD) -> dict[str, Any]:
     """``steward show``: serve the steward file (never a write)."""
-    path = steward_path()
+    path = steward_path(spec)
     payload: dict[str, Any] = {
         "exists": False,
         "current_time": _current_time(),
-        "rel_path": "alfred.md",
+        "rel_path": spec.filename,
         "path": str(path),
         "file_sha256": None,
         "text": None,
@@ -207,7 +209,7 @@ def show_steward() -> dict[str, Any]:
         "revision": None,
         "written_at": None,
         "long": False,
-        "long_reference": LONG_REFERENCE_LINES,
+        "long_reference": spec.long_reference,
         "written_bytes_verified": None,
         "structure_valid": True,
         "problems": [],
@@ -218,45 +220,90 @@ def show_steward() -> dict[str, Any]:
         "unreadable_paths": [],
     }
     try:
-        file = read_steward_file()
+        file = read_steward_file(spec)
     except StewardFileReadError as exc:
         return error_envelope(
             ErrorCode.WRITE_FAILED,
-            "the steward file could not be read",
-            {"path": "alfred.md", "os_error": str(exc)},
+            "the standing document could not be read",
+            {"path": spec.filename, "os_error": str(exc)},
             "Report the unreadable file to the user; do not retry automatically",
         )
+    if file is not None:
+        count = (
+            len(file.body.items) + len(file.body.bare_lines)
+            if spec.has_date_slot
+            else file.line_count
+        )
+        payload.update(
+            {
+                "exists": True,
+                "revision": file.revision,
+                "written_at": file.written_at,
+                "long": count is not None and count > spec.long_reference,
+                "structure_valid": file.structure_valid,
+                "problems": [*file.problems, *file.duplicate_ids],
+                "items_total": len(file.body.items),
+                "bare_lines": [
+                    {"section": bare.section, "line": bare.line, "text": bare.text}
+                    for bare in file.body.bare_lines
+                ],
+            }
+        )
+    if view == "session":
+        session = {
+            key: payload[key]
+            for key in (
+                "exists",
+                "current_time",
+                "rel_path",
+                "path",
+                "revision",
+                "written_at",
+                "items_total",
+                "long",
+                "long_reference",
+                "structure_valid",
+                "problems",
+                "bare_lines",
+            )
+        }
+        session["view"] = view
+        session["items"] = [
+            {
+                "id": item.id,
+                "section": item.section,
+                "text": item.text,
+                "source_kind": item.source["kind"],
+                **(
+                    {"target_id": item.source["target_id"]}
+                    if item.source["kind"] == "pointer"
+                    else {}
+                ),
+                **({"date": item.date} if spec.has_date_slot else {}),
+            }
+            for item in (file.body.items if file else ())
+        ]
+        if "persona" in spec.prose_sections:
+            session["persona"] = "\n".join(file.body.persona_lines) if file else ""
+        return success_envelope(session)
     if file is None:
-        revisions, revision_problems = _revision_entries()
+        revisions, revision_problems = _revision_entries(spec)
         payload["revisions"] = revisions
         payload["problems"] = revision_problems
         payload["structure_valid"] = not revision_problems
         return success_envelope(payload)
-
-    problems = [dict(problem) for problem in file.problems]
+    problems = list(file.problems)
     payload.update(
         {
-            "exists": True,
             "file_sha256": file.file_sha256,
             "text": file.text,
             "has_bom": file.has_bom,
             "crlf": file.crlf,
             "line_count": file.line_count,
-            "long": bool(file.line_count is not None and file.line_count > LONG_REFERENCE_LINES),
             "byte_count": len(file.raw),
-            "revision": file.revision,
-            "written_at": file.written_at,
             "written_bytes_verified": file.written_bytes_verified,
-            "structure_valid": file.structure_valid,
-            "problems": problems,
-            "items_total": len(file.body.items),
-            "bare_lines": [
-                {"section": bare.section, "line": bare.line, "text": bare.text}
-                for bare in file.body.bare_lines
-            ],
         }
     )
-
     resolution: FragmentResolution | None = None
     cited = {
         str(item.source.get("fragment_id"))
@@ -277,7 +324,7 @@ def show_steward() -> dict[str, Any]:
     payload["problems"] = list(problems) + list(file.duplicate_ids) + item_problems
     payload["structure_valid"] = _grammar_ok(payload["problems"])
 
-    revisions, revision_problems = _revision_entries()
+    revisions, revision_problems = _revision_entries(spec)
     payload["revisions"] = revisions
     payload["problems"] = list(payload["problems"]) + revision_problems
     payload["structure_valid"] = _grammar_ok(payload["problems"])

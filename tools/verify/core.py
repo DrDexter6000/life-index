@@ -23,6 +23,7 @@ from ..lib.journal_files import (
 from ..lib.path_contract import build_journal_path_fields
 from ..lib.paths import get_by_topic_dir, get_journals_dir, get_user_data_dir
 from ..digest.files import DigestFileReadError, read_digest_file
+from ..lib.c8_documents import C8_DOCUMENTS, DocumentSpec
 from ..steward.files import StewardFileReadError, read_steward_file
 
 
@@ -248,7 +249,7 @@ def _digest_problem_text(problems: Any) -> List[str]:
     return text
 
 
-def _steward_check() -> tuple[Dict[str, Any], int]:
+def _document_check(name: str, spec: DocumentSpec) -> tuple[Dict[str, Any], int]:
     """The steward-file structural check (rules: ARCHITECTURE, *Steward stored form*).
 
     A missing ``alfred.md`` is the normal pre-first-write state and never an
@@ -257,13 +258,13 @@ def _steward_check() -> tuple[Dict[str, Any], int]:
     hand edit is the user's right: only a line the stored grammar cannot
     read (or unreadable bytes) is a warning here.
     """
-    check = CheckResult(name="steward_file", status="ok", count=0)
+    check = CheckResult(name=f"{name}_file", status="ok", count=0)
     try:
-        file = read_steward_file()
+        file = read_steward_file(spec)
     except StewardFileReadError:
         check.status = "warning"
         check.count = 1
-        check.issues.append("alfred.md: unreadable steward file")
+        check.issues.append(f"{spec.filename}: unreadable standing document")
         return asdict(check), 1
     if file is None:
         return asdict(check), 0
@@ -277,7 +278,7 @@ def _steward_check() -> tuple[Dict[str, Any], int]:
         line = problem.get("line")
         suffix = f" (line {line})" if isinstance(line, int) and line > 1 else ""
         extra = f": {detail}" if detail else ""
-        check.issues.append(f"alfred.md: {kind}{suffix}{extra}")
+        check.issues.append(f"{spec.filename}: {kind}{suffix}{extra}")
     return asdict(check), 1
 
 
@@ -459,9 +460,10 @@ def run_verify() -> Dict[str, Any]:
 
     # Check 7: the steward document (structure only; a hand edit is never an
     # issue, a missing file is the normal pre-first-write state)
-    steward_check, total_steward = _steward_check()
-    result["checks"].append(steward_check)
-    result["total_steward_files"] = total_steward
+    for name, spec in C8_DOCUMENTS.items():
+        check, total = _document_check(name, spec)
+        result["checks"].append(check)
+        result[f"total_{name}_files"] = total
 
     # Count total issues
     total_issues = sum(len(c.get("issues", [])) for c in result["checks"])

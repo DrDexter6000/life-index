@@ -369,15 +369,16 @@ ERROR_DESCRIPTIONS = {
     ),
     # Steward
     ErrorCode.STEWARD_WRITE_CONFLICT: (
-        "The steward file is not the version (or the state) this request expected;"
+        "The standing document is not the version (or the state) this request expected;"
         " nothing was written"
     ),
     ErrorCode.STEWARD_FILE_INVALID: (
-        "An existing steward file (or a steward write request body) breaks the"
+        "An existing standing document (or a standing document write request body) breaks the"
         " stored grammar and will not be rewritten"
     ),
     ErrorCode.STEWARD_ITEM_INVALID: (
-        "A new or changed steward item failed its source or identity check;" " nothing was written"
+        "A new or changed standing document item failed its source or identity check;"
+        " nothing was written"
     ),
     ErrorCode.STEWARD_WITHDRAWN_INCOMPLETE: (
         "The request's withdrawn list does not exactly match the removed items;"

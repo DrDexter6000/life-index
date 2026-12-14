@@ -966,3 +966,26 @@ def test_backup_after_digest_rewrite_copies_digest_and_stored_revision(isolated_
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+def test_user_profile_backup_and_recovery(isolated_data_dir, tmp_path):
+    dest = tmp_path / "backups"
+    revisions = isolated_data_dir / ".revisions"
+    revisions.mkdir()
+    paths = ["user_profile.md", ".revisions/user_profile.rev1.abc123def456.md"]
+    for path in paths:
+        (isolated_data_dir / path).write_bytes(path.encode())
+    for path in paths:
+        denied = create_backup(str(dest), full=True, exclude_patterns=[path])
+        assert not denied["success"]
+    backup = create_backup(str(dest), full=True)
+    assert backup["success"], backup["errors"]
+    restored = tmp_path / "restored"
+    result = restore_backup(backup["backup_path"], str(restored))
+    assert result["restore_mode"] == "manifest_verified" and result["success"]
+    for path in paths:
+        assert (restored / path).read_bytes() == path.encode()
+    (isolated_data_dir / "user_profile.md").write_bytes(b"changed")
+    incremental = create_backup(str(dest))
+    assert incremental["success"]
+    assert (Path(incremental["backup_path"]) / "user_profile.md").read_bytes() == b"changed"

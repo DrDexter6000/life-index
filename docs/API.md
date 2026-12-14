@@ -1756,6 +1756,11 @@ envelope 都带 `schema_version: "m16.steward.v1"`。控制台编码无法表示
 `show` 是**只读**命令：不取锁、不写文件、不创建任何目录——文件缺失是正常的
 首写前状态，`show` 如实报告 `exists: false`，什么都不创建。
 
+会话开头运行 `life-index steward show --view session`。此视图仅读取当前文档，
+返回 persona、精简条目、手写行及结构问题。写入前运行默认的完整 `steward show`，
+取得原文与文件指纹。about 记录管家服务背景，watch 记录管家要留意的触发条件；
+用户本人的事实、偏好、状态与关注点写入 user_profile.md。
+
 ### `steward show`
 
 ```json
@@ -1945,6 +1950,25 @@ already stored）。按字节判定意味着：把一条条目挪到另一段、
   note 区的文字永远不能被引用。
 
 ---
+
+## user-profile
+
+`life-index user-profile show [--view full|session]` 读取用户数据目录根的 `user_profile.md`。
+响应版本为 `m16.user_profile.v1`。会话开头用 session：返回当前时间、路径、修订与写入时间、
+条目总数、long、long_reference、结构状态、problems、bare_lines 以及精简条目
+（id、section、text、date、source_kind，指针另有 target_id）。它跳过碎片与旧版扫描。
+两种视图都从 entity_graph.yaml 读取 self_entity_id 并给出 entity_graph_hint；
+缺失、旧格式或读不出的图返回 null。实体关系可通过 `life-index entity profile` 查询。
+
+`life-index user-profile write (--data DATA | --data-file DATA_FILE)` 使用与 steward 相同的整档替换契约。
+写入前用默认 full show 读取 text、file_sha256。提交 text、expected_sha256
+（首写 null，否则用 file_sha256）与 withdrawn（精确列出删除的 id）。四段依次为
+identity、preferences、wellbeing、focus。每条文本后插入日期槽，再接碎片引用、
+inferred、指针或 hand 来源（存储语法见 ARCHITECTURE §4.1）。新条目、移动或改动条目
+必须用 `-` 请求工具盖本地当天日期，具体日期仅可原样回传，否则 E1002，原因 date_must_be_pending。
+以 `-` 回传既有条目可刷新日期；采用手写行用新 id、`-` 和 hand。写入不读取实体图或管家档案。
+手工修改的合法日期按原样读取，非法日期列入 problems。超过 80 个条目与手写行仅提示 long。
+画像及其 .revisions/user_profile.rev* 旧版参与备份和清单恢复。
 
 ## attachment
 

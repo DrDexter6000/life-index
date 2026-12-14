@@ -17,6 +17,7 @@ from typing import Any, Callable
 import yaml
 
 from tools.lib.attachment import attachment_reference_paths, normalize_attachment_entries
+from tools.lib.c8_documents import C8_DOCUMENTS, is_document_revision
 from tools.lib.fragment_notes import boundary_of, find_notes_region
 from tools.lib.journal_files import classify_journal_path, has_journal_files, iter_journal_files
 from tools.lib.schema import get_required_fields
@@ -560,7 +561,9 @@ def _detect_revisions(data_dir: Path) -> list[Issue]:
 
     # A steward write stages its bytes at the data root; a leftover
     # `.steward-*.tmp` there is a crash orphan, reported the same way.
-    for path in sorted(data_dir.glob(".steward-*.tmp")):
+    for path in sorted(
+        path for spec in C8_DOCUMENTS.values() for path in data_dir.glob(f"{spec.temp_prefix}*.tmp")
+    ):
         if path.is_file():
             issues.append(
                 _issue(
@@ -569,7 +572,7 @@ def _detect_revisions(data_dir: Path) -> list[Issue]:
                     evidence_path=_rel_path(data_dir, path),
                     evidence_kind="orphan_candidate",
                     message=(
-                        "Steward staging temp left by an interrupted write;"
+                        "Standing document staging temp left by an interrupted write;"
                         " review before deleting."
                     ),
                     risk="medium",
@@ -585,7 +588,6 @@ def _detect_revisions(data_dir: Path) -> list[Issue]:
     # published there create-only, so they are not loose junk and stay out of
     # this advisory detector — matched through the one shared pattern.
     # Crash-orphaned staging temps (.steward-*.tmp) keep being reported.
-    from tools.steward.files import STEWARD_REVISION_NAME_RE
 
     issues.extend(
         [
@@ -600,7 +602,7 @@ def _detect_revisions(data_dir: Path) -> list[Issue]:
                 repairable=False,
             )
             for path in sorted(p for p in revisions_root.rglob("*") if p.is_file())
-            if STEWARD_REVISION_NAME_RE.fullmatch(path.name) is None
+            if path.parent != revisions_root or not is_document_revision(path.name)
         ]
     )
 

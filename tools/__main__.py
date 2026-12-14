@@ -187,6 +187,7 @@ def main() -> None:
         "import": "tools.ingest.__main__",
         "index-tree": "tools.index_tree.__main__",
         "digest": "tools.digest.__main__",
+        "user-profile": "tools.user_profile.__main__",
         "steward": "tools.steward.__main__",
     }
 
@@ -253,6 +254,9 @@ def print_usage() -> None:
     print("  import    Import provider (plan, run, status, rollback)")
     print("  index-tree  Index Tree Evidence Navigation")
     print("  digest    Day digests: pending / prepare / write / show")
+    print(
+        "  user-profile  Standing facts about the user (entity profile shows graph relationships)"
+    )
     print("  steward   User-owned standing document alfred.md: show / write")
     print("  version   Show package and bootstrap manifest version info")
     print()

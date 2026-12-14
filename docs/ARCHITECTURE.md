@@ -155,6 +155,7 @@ surface exists.
 | search | Core | C3 |
 | smart-search | Core | C3 |
 | steward | Core | C2, C8 |
+| user-profile | Core | C2, C8 |
 | sync-skill | Non-Core — Distribution/Host Operations | Distribution/Host Operations |
 | timeline | Core | C3 |
 | trajectory | Core | C4 |
@@ -464,7 +465,7 @@ contributors no relicensing authority.
 ├── .life-index/index-b/          # canonical deterministic navigation docs
 ├── INDEX.md                      # legacy generated root index
 ├── alfred.md                     # 用户的常设文档：管家契约与待办（C8，steward 命令，见 §4.13）
-├── user_profile.md               # 用户的常设文档：个人画像（C8 修订 18 已批准，待实现）
+├── user_profile.md               # 用户的常设文档：个人画像（C8，user-profile 命令）
 ├── .revisions/                   # 数据根修订目录：C8 常设文档旧版（alfred.rev<N>[.<sha12>].md 等）
 ├── Journals/                     # 日志文件存储
 │   └── YYYY/                     # 按年分层
@@ -491,9 +492,25 @@ CHARTER §1.10 C8 管辖的文档逐份列在这里；新增一份须经 §5.2 �
 | 文件 | 内容 | 状态 |
 |---|---|---|
 | `alfred.md`（用户数据目录根） | 档案馆管理员 Alfred 的契约与工作台：人格设定、服务背景、管家留意触发、长期吩咐与待办；每条引用用户原话并指回所在碎片 | 已实现（`steward show` / `steward write`，存储形态见 §4.13） |
-| `user_profile.md`（用户数据目录根） | 用户的独立个人画像文档：四段固定条目结构（`identity` / `preferences` / `wellbeing` / `focus`）、统一工具盖章日期与来源核验、参考上限 80 条；与 `entity_graph.yaml` 通过运行时双向指针与直白提示互相感知（不在 L1 落盘跨文件指针副本） | 已批准，待实现（CHARTER 修订 18；规划命令 `user-profile show` / `user-profile write`） |
+| `user_profile.md`（用户数据目录根） | 用户的独立个人画像文档：四段固定条目结构（`identity` / `preferences` / `wellbeing` / `focus`）、统一工具盖章日期与来源核验、参考上限 80 条；与 `entity_graph.yaml` 通过运行时双向指针与直白提示互相感知（不在 L1 落盘跨文件指针副本） | 已实现（`user-profile show` / `user-profile write`） |
 
 Alfred 是档案馆管理员这个角色的名字。用户可以为它另设人格与称呼，文件名不变。两份文档按主语分工：说的是管家如何服务与当前待办，进 `alfred.md`；说的是用户本人的背景、脾性、状态与关注重心，进 `user_profile.md`。
+
+画像正文依次使用四个二级标题 identity、preferences、wellbeing、focus，每段都只含条目或手写列表行。
+条目的日期槽紧随文本、先于来源。下列为四种存储形态（尖括号表示字段）：
+
+~~~text
+- <id> <text> ⤷ <YYYY-MM-DD> ⤷ <fragment_id> ⤷ <sha256> ⤷ <quote>
+- <id> <text> ⤷ <YYYY-MM-DD> ⤷ inferred
+- <id> <text> ⤷ <YYYY-MM-DD> ⤷ →<target_id>
+- <id> <text> ⤷ <YYYY-MM-DD> ⤷ hand
+~~~
+
+共享引擎使用同一组四个 frontmatter 字段、写锁、引用核验与原子发布流程。
+画像旧版位于 .revisions/user_profile.rev<N>[.<sha12>].md。备份与恢复覆盖两份文档及旧版。
+verify 检查文档结构；Data Doctor 识别已注册的旧版名并报告两种文档的遗留临时文件。
+条目加手写行超过 80 条时返回 long 提示。管家 about 记录服务背景，watch 记录服务触发条件。
+
 
 ### 4.2 Journals/ 文件种类判定（journal file kinds）
 
@@ -1417,7 +1434,7 @@ exactly as `fragment add` does.
 A full `backup` creates a self-contained timestamped directory and an atomic
 `.life-index-recovery-manifest.json`. Its sorted SHA-256 artifact inventory marks
 journals, attachments, and `entity_graph.yaml` as `canonical_source`, along with
-the steward document `alfred.md` and its stored revisions under the data-root
+the standing documents `alfred.md` and `user_profile.md` and their stored revisions under the data-root
 `.revisions/`; discovered
 `.index/` files are `rebuildable_derived` with `included: false`. Generated journal
 indexes and `by-topic/` compatibility views may be copied for compatibility, but
