@@ -528,7 +528,11 @@ class TestWriteJournalLocationWeather:
             "title": "Auto Weather",
             "content": "Content.",
         }
-        result = _run_write(data, writable_env)
+        with patch(
+            "tools.write_journal.core.get_default_location",
+            return_value="Default City, Country",
+        ):
+            result = _run_write(data, writable_env)
 
         assert result["success"] is True
         assert result["weather_auto_filled"] is True

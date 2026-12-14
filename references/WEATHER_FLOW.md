@@ -25,15 +25,22 @@
 
 | 场景 | location 处理 | weather 处理 |
 |------|--------------|--------------|
-| 都未提供 | 按默认地点 fallback 顺序取值（见下）并写入 frontmatter | 调用天气 API 查询 |
+| 都未提供 | 按默认地点 fallback 顺序取值（见下）并写入 frontmatter；未配置则为空地点 | 有地点才调用天气 API 查询 |
 | 仅提供 location | **原样保留进 frontmatter（verbatim，不改写）**；仅天气 API 查询用规范化后的地点名 | 调用天气 API 查询 |
-| 仅提供 weather | 使用默认地点 | 直接使用用户值 |
+| 仅提供 weather | 使用配置默认地点（未配置则为空地点） | 直接使用用户值 |
 
 **location 缺省时的 fallback 顺序**（由配置与环境决定）：
 
 1. 环境变量 `LIFE_INDEX_DEFAULT_LOCATION`
 2. `config.yaml` 的 `defaults.location`
-3. 工具内置代码默认值
+3. 均未配置 → 空地点：不使用任何内置城市默认值，`location` 以空值原样写入 frontmatter
+
+**未配置默认地点（空地点）时的行为**：
+
+- `location_auto_filled: false`——没有实际施加任何默认地点，不得声称自动填充
+- 跳过天气查询（没有可查询的地点）：`weather_auto_filled: false`、`weather_used` 为空
+- 离线（`LIFE_INDEX_NO_NET=1`）或天气查询失败时的空天气结果与此一致：日志照常写入，`weather` 字段为空
+- 返回 `needs_confirmation: true`，Agent 照常展示确认信息；用户可在此补充地点，随后按"用户修改场景处理"对齐天气
 
 **地点规范化规则**（地点规范化只作用于天气 API 查询，**不改写 frontmatter 里的 location**）：
 

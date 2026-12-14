@@ -363,6 +363,40 @@ class TestSaveDefaultLocation:
         assert loaded["defaults"]["location"] == "Lagos, Nigeria"
 
 
+class TestGetDefaultLocation:
+    """Unconfigured default location is empty — no built-in city fallback."""
+
+    def test_unconfigured_returns_empty_string(self, monkeypatch):
+        """Neither env var nor config.yaml: empty, never a hardcoded city."""
+        monkeypatch.delenv("LIFE_INDEX_DEFAULT_LOCATION", raising=False)
+        monkeypatch.setattr("tools.lib.config.USER_CONFIG", {})
+
+        assert tools.lib.config.get_default_location() == ""
+
+    def test_config_yaml_location_used_when_env_absent(self, monkeypatch):
+        monkeypatch.delenv("LIFE_INDEX_DEFAULT_LOCATION", raising=False)
+        monkeypatch.setattr(
+            "tools.lib.config.USER_CONFIG", {"defaults": {"location": "Lagos, Nigeria"}}
+        )
+
+        assert tools.lib.config.get_default_location() == "Lagos, Nigeria"
+
+    def test_env_var_overrides_config_yaml(self, monkeypatch):
+        """The runtime override happens in the merge: env config wins over the file.
+
+        `load_user_config()` deep-merges `_get_env_config()` over the file
+        config, so the accessor sees the merged `USER_CONFIG`; the accessor's
+        raw env fallback only fires when the merged config has no location.
+        """
+        monkeypatch.setenv("LIFE_INDEX_DEFAULT_LOCATION", "Beijing, China")
+        monkeypatch.setattr(
+            "tools.lib.config.USER_CONFIG",
+            _deep_merge({"defaults": {"location": "Lagos, Nigeria"}}, _get_env_config()),
+        )
+
+        assert tools.lib.config.get_default_location() == "Beijing, China"
+
+
 class TestLLMConfigRetired:
     """Regression: dormant core LLM config helpers are removed; legacy config stays safe."""
 

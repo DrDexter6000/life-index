@@ -58,6 +58,9 @@ class TestHealthCheck:
         assert data_directory_check["path"] == str(data_dir)
         assert data_directory_check["journal_count"] == 1
         assert data_directory_check["last_journal_date"] == "2026-01-01"
+        # 2026-01-01 is a fixed past date: the day count is a positive int.
+        assert isinstance(data_directory_check["days_since_last_journal"], int)
+        assert data_directory_check["days_since_last_journal"] >= 1
         assert search_index_check["path"] == str(index_dir)
 
     def test_health_data_directory_reports_null_last_journal_date_without_journals(
@@ -78,6 +81,7 @@ class TestHealthCheck:
         )
         assert data_directory_check["journal_count"] == 0
         assert data_directory_check["last_journal_date"] is None
+        assert data_directory_check["days_since_last_journal"] is None
 
     def test_health_reports_semantic_index_disabled(self, tmp_path, monkeypatch, capsys):
         data_dir = tmp_path / "life-index-data"

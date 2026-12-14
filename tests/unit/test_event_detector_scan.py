@@ -164,16 +164,26 @@ class TestDetectorResultsUnchanged:
         assert _detect_all({"journals_dir": journals, "data_dir": tmp_path}) == []
 
     def test_newest_journal_ten_days_old(self, tmp_path: Path):
+        """Freshness is the filename calendar date, never the file mtime."""
+        from datetime import date, timedelta
+
+        date_text = (date.today() - timedelta(days=10)).isoformat()
+        year, month = date_text[:4], date_text[5:7]
         journals = tmp_path / "Journals"
-        journal = _current_schema_journal(journals / "2020" / "01" / "life-index_2020-01-01_001.md")
-        ten_days_ago = time.time() - 10 * 86400
-        os.utime(journal, (ten_days_ago, ten_days_ago))
+        journal = _current_schema_journal(
+            journals / year / month / f"life-index_{date_text}_001.md", date=date_text
+        )
+        # The month's index exists so only the streak detector has something to
+        # say; mtime is deliberately brand new to prove it does not matter.
+        _write(journals / year / month / f"index_{year}-{month}.md", "# index")
+        fresh = time.time()
+        os.utime(journal, (fresh, fresh))
 
         events = _detect_all({"journals_dir": journals, "data_dir": tmp_path})
 
         assert [event.type for event in events] == ["no_journal_streak"]
-        assert events[0].data["days"] == 10
-        assert events[0].message == f"已连续{events[0].data['days']}天未记日志"
+        assert events[0].data == {"days": 10, "last_journal_date": date_text}
+        assert events[0].message == f"最近一条日志日期距今已 {events[0].data['days']} 天"
 
     def test_live_fragment_missing_from_index_is_reported(self, tmp_path: Path):
         journals = tmp_path / "Journals"

@@ -45,15 +45,15 @@ class TestGenerateFilename:
 class TestNormalizeLocation:
     """Tests for normalize_location function"""
 
-    def test_empty_location_returns_default(self):
-        """Empty location should return default"""
+    def test_empty_location_returns_empty(self):
+        """Empty location has no built-in city default: normalize returns empty."""
         result = normalize_location("")
-        assert result == "Chongqing, China"
+        assert result == ""
 
-    def test_none_location_returns_default(self):
-        """None location should return default"""
+    def test_none_location_returns_empty(self):
+        """None (treated as no location) returns empty, not a city default."""
         result = normalize_location(None)  # type: ignore
-        assert result == "Chongqing, China"
+        assert result == ""
 
     def test_chinese_city_name(self):
         """Chinese city name should be converted to English"""

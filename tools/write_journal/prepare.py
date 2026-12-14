@@ -239,7 +239,10 @@ def prepare_journal_metadata(
 
     if not location:
         location = str(get_default_location() or "").strip()
-        field_sources["location"] = "auto"
+        # Only an actually-applied non-empty default counts as auto-filled:
+        # an unconfigured default leaves location empty and claims no source.
+        if location:
+            field_sources["location"] = "auto"
 
     prepared["location"] = location
 
@@ -275,7 +278,10 @@ def prepare_journal_metadata(
     field_sources.setdefault("people", "rule")
     field_sources.setdefault("links", "rule")
     field_sources.setdefault("related_entries", "rule")
-    field_sources.setdefault("location", "user")
+    # An empty location has no origin to claim: neither user nor auto wrote it,
+    # so no location source is recorded at all.
+    if location:
+        field_sources.setdefault("location", "user")
     field_sources.setdefault("date", "auto")
     if "weather" in prepared:
         field_sources.setdefault("weather", "user")

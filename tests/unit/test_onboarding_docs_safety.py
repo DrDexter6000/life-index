@@ -457,15 +457,21 @@ def test_weather_flow_fallback_order_puts_env_var_first() -> None:
     """Regression: the default-location fallback order matches the runtime.
 
     `load_user_config` deep-merges env config over the file config, so the
-    environment variable overrides `config.yaml` and both override the
-    built-in code default.
+    environment variable overrides `config.yaml`, and with both unconfigured
+    the location is simply empty — no built-in code default exists. The doc
+    must also state the empty-location consequences (no auto-fill claim,
+    weather lookup skipped).
     """
     weather = _read("references/WEATHER_FLOW.md")
 
     env_pos = weather.index("环境变量 `LIFE_INDEX_DEFAULT_LOCATION`")
     config_pos = weather.index("`config.yaml` 的 `defaults.location`")
-    code_pos = weather.index("工具内置代码默认值")
-    assert env_pos < config_pos < code_pos
+    empty_pos = weather.index("均未配置 → 空地点")
+    assert env_pos < config_pos < empty_pos
+    assert "工具内置代码默认值" not in weather
+    assert "不使用任何内置城市默认值" in weather
+    assert "`location_auto_filled: false`" in weather
+    assert "跳过天气查询" in weather
 
 
 def test_weather_flow_edit_invocations_carry_journal_flag() -> None:

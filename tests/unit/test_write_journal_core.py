@@ -325,6 +325,7 @@ class TestWriteJournalBasic:
             "date": "2026-03-14",
             "title": "Test Journal",
             "content": "This is test content.",
+            "location": "Beijing, China",
         }
 
         with patch(
@@ -1110,53 +1111,55 @@ class TestWriteJournalWeather:
             "content": "Test content",
         }
 
-        with patch("tools.write_journal.core.get_journals_dir", return_value=tmp_path / "Journals"):
-            with patch(
+        with (
+            patch("tools.write_journal.core.get_journals_dir", return_value=tmp_path / "Journals"),
+            patch(
                 "tools.write_journal.core.get_journals_lock_path",
                 return_value=tmp_path / ".cache" / "journals.lock",
-            ):
-                with patch("tools.write_journal.core.get_year_month", return_value=(2026, 3)):
-                    with patch("tools.write_journal.core.get_next_sequence", return_value=1):
-                        with patch(
-                            "tools.write_journal.core.normalize_location",
-                            return_value="Chongqing, China",
-                        ):
-                            with patch(
-                                "tools.write_journal.core.query_weather_for_location",
-                                return_value="Sunny 28°C/22°C",
-                            ):
-                                with patch(
-                                    "tools.write_journal.core.extract_file_paths_from_content",
-                                    return_value=[],
-                                ):
-                                    with patch(
-                                        "tools.write_journal.core.process_attachments",
-                                        return_value=[],
-                                    ):
-                                        with patch(
-                                            "tools.write_journal.core.update_monthly_abstract",
-                                            return_value={},
-                                        ):
-                                            with patch(
-                                                "tools.write_journal.core.update_topic_index",
-                                                return_value=[],
-                                            ):
-                                                with patch(
-                                                    "tools.write_journal.core.update_project_index",
-                                                    return_value=None,
-                                                ):
-                                                    with patch(
-                                                        "tools.write_journal.core.update_tag_indices",  # noqa: E501
-                                                        return_value=[],
-                                                    ):
-                                                        # Create lock file parent
-                                                        (tmp_path / ".cache").mkdir(
-                                                            parents=True, exist_ok=True
-                                                        )
-                                                        (
-                                                            tmp_path / ".cache" / "journals.lock"
-                                                        ).touch()
-                                                        result = write_journal(data)
+            ),
+            patch("tools.write_journal.core.get_year_month", return_value=(2026, 3)),
+            patch("tools.write_journal.core.get_next_sequence", return_value=1),
+            patch(
+                "tools.write_journal.core.get_default_location",
+                return_value="Chongqing, China",
+            ),
+            patch(
+                "tools.write_journal.core.normalize_location",
+                return_value="Chongqing, China",
+            ),
+            patch(
+                "tools.write_journal.core.query_weather_for_location",
+                return_value="Sunny 28°C/22°C",
+            ),
+            patch(
+                "tools.write_journal.core.extract_file_paths_from_content",
+                return_value=[],
+            ),
+            patch(
+                "tools.write_journal.core.process_attachments",
+                return_value=[],
+            ),
+            patch(
+                "tools.write_journal.core.update_monthly_abstract",
+                return_value={},
+            ),
+            patch(
+                "tools.write_journal.core.update_topic_index",
+                return_value=[],
+            ),
+            patch(
+                "tools.write_journal.core.update_project_index",
+                return_value=None,
+            ),
+            patch(
+                "tools.write_journal.core.update_tag_indices",  # noqa: E501
+                return_value=[],
+            ),
+        ):
+            # Create lock file parent
+            (tmp_path / ".cache").mkdir(parents=True, exist_ok=True)
+            (tmp_path / ".cache" / "journals.lock").touch()
+            result = write_journal(data)
 
         assert result["weather_used"] == "Sunny 28°C/22°C"
         assert result["weather_auto_filled"] is True

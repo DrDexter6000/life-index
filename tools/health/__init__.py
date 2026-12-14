@@ -25,7 +25,12 @@ from tools.lib.git_freshness import (
     detect_git_worktree_status,
     run_git_local,
 )
-from tools.lib.journal_files import count_journal_files, iter_journal_files
+from tools.lib.journal_files import (
+    count_journal_files,
+    days_since_journal_date,
+    iter_journal_files,
+    latest_journal_date,
+)
 from tools.lib.paths import get_journals_dir, get_user_data_dir
 from tools.lib.program_identity import get_package_version, get_program_commit
 
@@ -48,36 +53,6 @@ READ_ONLY_ENTITY_REVIEW_NOTE = (
 )
 
 BOOTSTRAP_MANIFEST_PATH = Path(__file__).resolve().parents[2] / "bootstrap-manifest.json"
-
-
-def _canonical_journal_date(filename: str) -> str | None:
-    if not filename.startswith("life-index_") or not filename.endswith(".md"):
-        return None
-    date_part = filename[len("life-index_") : len("life-index_") + 10]
-    suffix = filename[len("life-index_") + 10 : -3]
-    if (
-        len(date_part) == 10
-        and date_part[4] == "-"
-        and date_part[7] == "-"
-        and date_part[:4].isdigit()
-        and date_part[5:7].isdigit()
-        and date_part[8:10].isdigit()
-        and suffix.startswith("_")
-        and suffix[1:].isdigit()
-    ):
-        return date_part
-    return None
-
-
-def _latest_journal_date(journals_dir: Path) -> str | None:
-    latest: str | None = None
-    if not journals_dir.exists():
-        return None
-    for path in iter_journal_files(journals_dir):
-        journal_date = _canonical_journal_date(path.name)
-        if journal_date and (latest is None or journal_date > latest):
-            latest = journal_date
-    return latest
 
 
 def read_bootstrap_manifest(manifest_path: Path | None = None) -> Dict[str, Any]:
@@ -331,13 +306,15 @@ def _check_data_dir(
     journals_dir = journals_dir if journals_dir is not None else get_journals_dir()
     data_exists = data_dir.exists()
     journal_count = count_journal_files(journals_dir)
+    last_journal_date = latest_journal_date(iter_journal_files(journals_dir))
     check = {
         "name": "data_directory",
         "status": "ok" if data_exists else "info",
         "path": str(data_dir),
         "exists": data_exists,
         "journal_count": journal_count,
-        "last_journal_date": _latest_journal_date(journals_dir),
+        "last_journal_date": last_journal_date,
+        "days_since_last_journal": days_since_journal_date(last_journal_date),
     }
     if not data_exists:
         issue = (

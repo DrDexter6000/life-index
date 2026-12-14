@@ -223,7 +223,11 @@ def _resolve_location_and_weather(
     location = str(data.get("location") or "").strip()
     if not location:
         location = str(get_default_location() or "").strip()
-        result["location_auto_filled"] = True
+        # Only a actually-applied non-empty default counts as auto-filled:
+        # an unconfigured default leaves location empty, skips the weather
+        # lookup, and must not claim an auto-fill that never happened.
+        if location:
+            result["location_auto_filled"] = True
     result["location_used"] = location
     data["location"] = location
 

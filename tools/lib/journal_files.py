@@ -6,6 +6,7 @@ import os
 import re
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
+from datetime import date
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -94,6 +95,55 @@ def digest_date_from_filename(path: Path) -> str | None:
     """
     match = DIGEST_FILENAME_RE.match(Path(path).name)
     return match.group(1) if match else None
+
+
+def canonical_journal_date_from_filename(path: Path) -> date | None:
+    """Return the calendar-validated date a fragment filename carries, else None.
+
+    The one canonical calendar-date freshness rule: the filename must match
+    ``JOURNAL_FILENAME_RE`` *and* its ``YYYY-MM-DD`` must be a real calendar
+    date (``date.fromisoformat``), so ``life-index_2026-02-30_001.md`` is not
+    a fresh journal. Freshness consumers (``health``'s
+    ``days_since_last_journal``, ``no_journal_streak``) share this rule so a
+    filename that spells a non-existent day can never count as the newest
+    journal.
+    """
+    date_text = fragment_date_from_filename(path)
+    if date_text is None:
+        return None
+    try:
+        return date.fromisoformat(date_text)
+    except ValueError:
+        return None
+
+
+def latest_journal_date(paths: Iterable[Path]) -> str | None:
+    """Return the newest canonical calendar-date fragment filename, else None.
+
+    ``paths`` are candidate fragment paths (typically from one
+    ``scan_journal_files`` pass). Only calendar-valid canonical filenames
+    count (see :func:`canonical_journal_date_from_filename`); the result is
+    the maximum ``YYYY-MM-DD`` string, or ``None`` when there is none.
+    """
+    latest: date | None = None
+    for path in paths:
+        journal_date = canonical_journal_date_from_filename(path)
+        if journal_date is not None and (latest is None or journal_date > latest):
+            latest = journal_date
+    return latest.isoformat() if latest is not None else None
+
+
+def days_since_journal_date(latest_date: str | None, *, as_of: date | None = None) -> int | None:
+    """Full days between ``latest_date`` and the local today (or ``as_of``).
+
+    ``None`` in, ``None`` out: an empty or digest-only archive has no
+    measurable staleness. A future journal date (clock skew, deliberate
+    backdating) clamps to ``0`` so it never reads as negative staleness.
+    """
+    if latest_date is None:
+        return None
+    reference = as_of if as_of is not None else date.today()
+    return max((reference - date.fromisoformat(latest_date)).days, 0)
 
 
 def is_live_fragment_path(path: Path, journals_dir: Path) -> bool:

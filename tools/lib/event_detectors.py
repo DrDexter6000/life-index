@@ -10,7 +10,12 @@ from typing import cast
 
 from tools.lib.events import Event, EventSeverity, register_detector
 from tools.lib.frontmatter import parse_frontmatter
-from tools.lib.journal_files import JournalFileScan, scan_journal_files
+from tools.lib.journal_files import (
+    JournalFileScan,
+    days_since_journal_date,
+    latest_journal_date,
+    scan_journal_files,
+)
 
 logger = __import__("logging").getLogger(__name__)
 
@@ -52,28 +57,26 @@ def _has_fragment_under(context: dict, directory: Path) -> bool:
 
 
 def check_no_journal_streak(context: dict) -> list[Event]:
-    """Detect consecutive days without a journal entry."""
-    journals_dir = context.get("journals_dir")
-    if not journals_dir:
-        return []
-    journals_dir = Path(journals_dir)
-    if not journals_dir.exists():
-        return []
+    """Detect consecutive days without a journal entry.
 
-    # Find the most recent fragment journal by mtime
-    newest_mtime = max((item.mtime for item in _fragment_stats(context).stats), default=0.0)
-
-    if newest_mtime == 0.0:
+    Freshness is the canonical calendar date in the fragment filename (the
+    one ``tools.lib.journal_files`` freshness rule), never the file ``mtime``:
+    ``edit``, ``fragment note``, ``migrate``, or a backup/restore that touches
+    files must not reset the streak. The date comes from this call's shared
+    scan, so the Journals tree is not walked a second time.
+    """
+    if not context.get("journals_dir"):
         return []
 
-    days_since = (time.time() - newest_mtime) / 86400
-    if days_since >= NO_JOURNAL_THRESHOLD_DAYS:
+    latest_date = latest_journal_date(item.path for item in _fragment_stats(context).stats)
+    days_since = days_since_journal_date(latest_date)
+    if days_since is not None and days_since >= NO_JOURNAL_THRESHOLD_DAYS:
         return [
             Event(
                 type="no_journal_streak",
                 severity=EventSeverity.INFO,
-                message=f"已连续{int(days_since)}天未记日志",
-                data={"days": int(days_since)},
+                message=f"最近一条日志日期距今已 {days_since} 天",
+                data={"days": days_since, "last_journal_date": latest_date},
             )
         ]
     return []

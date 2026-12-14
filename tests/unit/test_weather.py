@@ -24,15 +24,15 @@ def _allow_mocked_online(monkeypatch):
 class TestNormalizeLocation:
     """Tests for normalize_location function"""
 
-    def test_empty_string_returns_default(self):
-        """Empty string should return default 'Chongqing, China'"""
+    def test_empty_string_returns_empty(self):
+        """Empty string has no configured default: normalize returns empty."""
         result = normalize_location("")
-        assert result == "Chongqing, China"
+        assert result == ""
 
-    def test_none_returns_default(self):
-        """None should return default 'Chongqing, China'"""
+    def test_none_returns_empty(self):
+        """None (treated as no location) returns empty, not a city default."""
         result = normalize_location(None)  # type: ignore
-        assert result == "Chongqing, China"
+        assert result == ""
 
     def test_whitespace_only_returns_default(self):
         """Whitespace-only string should return empty after strip"""

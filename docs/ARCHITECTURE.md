@@ -1132,12 +1132,21 @@ digest **不记录**"我是不是还新鲜"：没有任何字段、缓存或后�
 ### 5.2 搭便车事件通知
 
 - 在 CLI 响应中增加 `events` 字段（零 cron、零进程、零外部依赖）
-- 5 个内置事件：`no_journal_streak`、`monthly_review_due`、`entity_audit_due`、`schema_migration_available`、`index_stale`
+- 6 个内置事件：`no_journal_streak`、`monthly_review_due`、`entity_audit_due`、
+  `entity_profiles_stale`、`schema_migration_available`、`index_stale`
 - 检测总耗时 < 50ms（只做文件 stat，不读内容）
 - 一次 `detect_events` 调用内，Journals 树最多遍历一次：首个需要 fragment stat 的
   detector 通过 `tools/lib/journal_files.py` 的 `scan_journal_files()` 取得扫描结果，
   按调用 context 共享给后续 detector；扫描不进入模块级缓存，调用结束即丢弃。
-  `schema_migration_available` 从同一次扫描取最新十个 fragment。
+  `schema_migration_available` 从同一次扫描取最新十个 fragment，
+  `no_journal_streak` 的最新日志日期也从同一次扫描的路径读出。
+- `no_journal_streak` 的新鲜度语义是**规范文件名日历日期**：只认经日历校验的
+  `life-index_YYYY-MM-DD_NNN.md` 文件名日期（`tools/lib/journal_files.py` 的
+  `latest_journal_date()` / `days_since_journal_date()`，拼出不存在的日期如
+  `2026-02-30` 的文件名不算新鲜日志），绝不使用文件 mtime——`edit`、
+  `fragment note`、`migrate` 或备份/恢复触碰 mtime 都不会重置该事件。
+  `health` 的 `data_directory` 检查共用同一规则，并暴露同源的
+  `days_since_last_journal` 字段（空/仅 digest 档案为 `null`，今天或未来日期为 `0`）。
 
 ### 5.3 Entity 质量审计
 

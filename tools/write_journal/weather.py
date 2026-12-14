@@ -15,11 +15,16 @@ def normalize_location(location: str) -> str:
     """
     规范化地点名称，处理城市级别输入
     例如："重庆" -> "Chongqing, China"（返回英文格式以便天气查询）
+
+    空 / 纯空白输入返回空字符串：没有配置默认地点就没有可查询的地点，
+    不再回退到任何内置城市默认值。
     """
     if not location:
-        return "Chongqing, China"
+        return ""
 
     location = location.strip()
+    if not location:
+        return ""
 
     # 中文城市名到英文的映射（用于天气查询）
     chinese_to_english = {

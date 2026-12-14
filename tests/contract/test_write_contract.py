@@ -385,9 +385,13 @@ class TestWriteJournalConfirmationContract:
             "abstract": "No location.",
             "mood": [],
             "tags": [],
-            # Note: no 'location' field → auto-fill triggers
+            # Note: no 'location' field → the configured default auto-fills
         }
-        result = _run_write(data, writable_env)
+        with patch(
+            "tools.write_journal.core.get_default_location",
+            return_value="Default City, Country",
+        ):
+            result = _run_write(data, writable_env)
 
         assert result["success"] is True
         assert result["location_auto_filled"] is True
@@ -614,6 +618,47 @@ class TestConfirmWorkflowContract:
 
 
 class TestWriteJournalGoldenSnapshots:
+    def test_write_with_unconfigured_default_location_skips_weather_and_auto_fill(
+        self, writable_env
+    ):
+        """No configured default location: empty location, no weather, no auto claim.
+
+        With neither `LIFE_INDEX_DEFAULT_LOCATION` nor `config.yaml`
+        `defaults.location`, there is no built-in city fallback: the journal
+        saves cleanly with an empty location, the weather lookup is skipped,
+        and `location_auto_filled` stays False (nothing was auto-filled).
+        """
+        data = {
+            "date": "2026-03-14",
+            "title": "No Default City",
+            "content": "Body without a location.",
+            "topic": ["work"],
+            "abstract": "Abstract.",
+            "mood": [],
+            "tags": [],
+        }
+
+        with (
+            patch("tools.write_journal.core.get_default_location", return_value=""),
+            patch("tools.write_journal.core.suggest_related_entries", return_value=[]),
+            patch("tools.write_journal.core.load_entity_graph", return_value=[]),
+        ):
+            # `_run_write` stubs query_weather_for_location to "Sunny 25°C";
+            # `weather_used == ""` below proves the lookup was skipped entirely
+            # (a lookup would have recorded the stub's non-empty weather).
+            result = _run_write(data, writable_env, dry_run=False)
+
+        assert result["success"] is True
+        assert result["write_outcome"] == "success_pending_confirmation"
+        assert result["location_used"] == ""
+        assert result["location_auto_filled"] is False
+        assert result["weather_used"] == ""
+        assert result["weather_auto_filled"] is False
+        committed = Path(result["journal_path"])
+        assert committed.is_file()
+        # The location is stored empty, not substituted with any city.
+        assert 'location: ""' in committed.read_text(encoding="utf-8")
+
     def test_write_result_matches_golden_snapshot(self, writable_env):
         data = {
             "date": "2026-03-14",

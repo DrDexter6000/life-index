@@ -5,7 +5,7 @@ import json
 import subprocess
 import sys
 import time
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from tools.lib.entity_graph import save_entity_graph
@@ -13,36 +13,91 @@ from tools.lib.entity_graph import save_entity_graph
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
+def _fragment_days_ago(days_ago: int) -> str:
+    """A canonical fragment filename date relative to local today."""
+    return (date.today() - timedelta(days=days_ago)).isoformat()
+
+
 class TestNoJournalStreakDetector:
+    @staticmethod
+    def _write_fragment(journals_dir: Path, date_text: str) -> Path:
+        month_dir = journals_dir / date_text[:4] / date_text[5:7]
+        month_dir.mkdir(parents=True, exist_ok=True)
+        journal = month_dir / f"life-index_{date_text}_001.md"
+        journal.write_text("---\ntitle: t\n---\n", encoding="utf-8")
+        return journal
+
     def test_detects_7_day_gap(self, tmp_path: Path):
-        """7+ days without a journal should trigger an event."""
+        """A newest filename date 10 days back should trigger an event."""
         from tools.lib.event_detectors import check_no_journal_streak
 
         journals_dir = tmp_path / "Journals"
-        old_month = journals_dir / "2026" / "03"
-        old_month.mkdir(parents=True)
-        old_file = old_month / "life-index_2026-03-28_001.md"
-        old_file.write_text("---\ntitle: old\n---\n", encoding="utf-8")
-        # Set mtime to 10 days ago
-        old_time = time.time() - 10 * 86400
-        os.utime(old_file, (old_time, old_time))
+        self._write_fragment(journals_dir, _fragment_days_ago(10))
 
         events = check_no_journal_streak({"journals_dir": journals_dir})
         assert len(events) == 1
         assert events[0].type == "no_journal_streak"
 
-    def test_no_event_if_recent_journal(self, tmp_path: Path):
-        """Recent journal should not trigger streak event."""
+    def test_no_event_if_journal_today(self, tmp_path: Path):
+        """A journal filename dated today must not trigger the streak event."""
         from tools.lib.event_detectors import check_no_journal_streak
 
-        journals_dir = tmp_path / "Journals" / "2026" / "04"
-        journals_dir.mkdir(parents=True)
-        (journals_dir / "life-index_2026-04-08_001.md").write_text(
-            "---\ntitle: today\n---\n", encoding="utf-8"
-        )
+        journals_dir = tmp_path / "Journals"
+        self._write_fragment(journals_dir, _fragment_days_ago(0))
 
         events = check_no_journal_streak({"journals_dir": journals_dir})
-        assert len(events) == 0
+        assert events == []
+
+    def test_future_journal_date_clamps_to_zero_and_emits_nothing(self, tmp_path: Path):
+        """A future filename date clamps to 0 days, so no streak event fires."""
+        from tools.lib.event_detectors import check_no_journal_streak
+
+        journals_dir = tmp_path / "Journals"
+        self._write_fragment(journals_dir, _fragment_days_ago(-3))
+
+        events = check_no_journal_streak({"journals_dir": journals_dir})
+        assert events == []
+
+    def test_fresh_mtime_never_resets_stale_filename_date(self, tmp_path: Path):
+        """Fresh mtime on an old filename date still emits, with the filename date.
+
+        edit / fragment note / migrate / backup-restore touch mtime; the streak
+        only ever reads the canonical calendar date in the filename.
+        """
+        from tools.lib.event_detectors import check_no_journal_streak
+
+        journals_dir = tmp_path / "Journals"
+        date_text = _fragment_days_ago(10)
+        journal = self._write_fragment(journals_dir, date_text)
+        now = time.time()
+        os.utime(journal, (now, now))
+
+        events = check_no_journal_streak({"journals_dir": journals_dir})
+
+        assert len(events) == 1
+        assert events[0].type == "no_journal_streak"
+        assert events[0].data["days"] == 10
+        assert events[0].data["last_journal_date"] == date_text
+
+    def test_digest_only_archive_emits_nothing(self, tmp_path: Path):
+        """Digest files are not fragments: a digest-only archive has no freshness."""
+        from tools.lib.event_detectors import check_no_journal_streak
+
+        journals_dir = tmp_path / "Journals"
+        month_dir = journals_dir / "2026" / "01"
+        month_dir.mkdir(parents=True)
+        (month_dir / "digest_2026-01-01.md").write_text("---\ntitle: d\n---\n", encoding="utf-8")
+
+        assert check_no_journal_streak({"journals_dir": journals_dir}) == []
+
+    def test_impossible_filename_date_is_ignored(self, tmp_path: Path):
+        """A filename spelling a non-existent day is not a fresh journal."""
+        from tools.lib.event_detectors import check_no_journal_streak
+
+        journals_dir = tmp_path / "Journals"
+        self._write_fragment(journals_dir, "2026-02-30")
+
+        assert check_no_journal_streak({"journals_dir": journals_dir}) == []
 
     def test_no_crash_if_no_journals_dir(self):
         """Missing journals_dir should return empty list."""

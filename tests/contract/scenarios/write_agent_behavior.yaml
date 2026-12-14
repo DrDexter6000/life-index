@@ -54,6 +54,7 @@ scenarios:
       content: "没有提供地点的日志"
       topic: "test"
     mocks:
+      default_location: "Lagos, Nigeria"
       weather_return: "Cloudy 20°C"
       index_return: []
       vector_return: false
@@ -129,6 +130,7 @@ scenarios:
       content: "天气API不可用时的日志"
       topic: "test"
     mocks:
+      default_location: "Lagos, Nigeria"
       weather_return: null
       index_return: []
       vector_return: false
@@ -154,6 +156,7 @@ scenarios:
       content: ""
       topic: "test"
     mocks:
+      default_location: "Lagos, Nigeria"
       weather_return: "Sunny 25°C"
       index_return: []
       vector_return: false
@@ -175,6 +178,7 @@ scenarios:
       content: "没有提供日期"
       topic: "test"
     mocks:
+      default_location: "Lagos, Nigeria"
       weather_return: "Sunny 25°C"
       index_return: []
       vector_return: false
@@ -202,6 +206,7 @@ scenarios:
     options:
       dry_run: true
     mocks:
+      default_location: "Lagos, Nigeria"
       weather_return: "Sunny 25°C"
       index_return: []
       vector_return: false

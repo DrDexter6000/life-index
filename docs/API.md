@@ -655,8 +655,8 @@ python -m tools.write_journal --data '<json>'
 | title | string | ❌ | 自动生成/调用方补齐 | 日志标题（≤20字） |
 | content | string | ⚠️ workflow 通常要求 | - | 日志正文（原样保留） |
 | date | string | ❌ | today | 日期（ISO 8601: YYYY-MM-DD）；省略时使用本地今天日期并记录 `field_sources.date="auto"`。校验（形状检查）也接受带时间与时区的写法，接受的形状见 `docs/ARCHITECTURE.md` 的*每种类的必需字段*一节 |
-| location | string | ❌ | 默认地点兜底 | 结构化地点；trim 后非空即为权威值，仅空白或缺失时使用配置默认地点 |
-| weather | string | ❌ | 自动查询/手动兜底 | 结构化天气；trim 后非空即为权威值，仅空白或缺失时按已解析地点自动查询 |
+| location | string | ❌ | 默认地点兜底 | 结构化地点；trim 后非空即为权威值，仅空白或缺失时使用配置默认地点（未配置则为空，无内置城市默认值） |
+| weather | string | ❌ | 自动查询/手动兜底 | 结构化天气；trim 后非空即为权威值，仅空白或缺失且地点非空时按已解析地点自动查询（空地点跳过查询） |
 | mood | array | ❌ | [] | 心情标签 |
 | people | array | ❌ | [] | 相关人物 |
 | topic | array | ❌ | 调用方补齐 | 主题分类（7类之一）；LLM 提炼需显式 opt-in |
@@ -836,6 +836,7 @@ day digest）。会成为 frontmatter 键的 payload 键（除 `content` 与 `_`
 
 - Host Agent 必须把自然语言意图翻译成结构化 CLI 参数；GUI 的设备采集值与用户编辑值也必须通过同一组结构化参数传给 Core
 - trim 后非空的结构化 `location` / `weather` 是权威值；只有空字符串、纯空白或缺失字段才分别允许配置地点默认值或基于已解析地点的天气查询
+- 配置默认地点（优先级 `LIFE_INDEX_DEFAULT_LOCATION` > `config.yaml` 的 `defaults.location`）均未配置时不存在兜底城市：`location` 以空值写入、跳过天气查询、`location_auto_filled: false`，`prepare_journal_metadata()` 的 `field_sources` 也不标记 `location` 来源；工具没有内置城市默认值
 - Core 不解析正文中的 `地点` / `位置` / `location` / `天气` / `weather` marker 行来覆盖或补充字段；这些行始终作为普通正文逐字保留
 
 ### 写入与确认语义
@@ -6185,7 +6186,7 @@ python -m tools.query_weather --location "<location>" [options]
 
 | 名称 | 类型 | 必填 | 默认值 | 说明 |
 |------|------|------|--------|------|
-| location | string | ❌ | "Chongqing, China" | 地点名称 |
+| location | string | ❌ | - | 地点名称；无内置默认城市。`--location` 与 `--lat`/`--lon` 至少提供其一，否则 `E0001` |
 | lat | float | ❌ | - | 纬度 |
 | lon | float | ❌ | - | 经度 |
 | date | string | ❌ | "today" | 日期 (YYYY-MM-DD) |
@@ -6587,7 +6588,15 @@ reconcile 处理，不触发全量重建。`stored_source_hash` 为 `entity_grap
 - `data.checks[name="data_directory"].journal_count`: counts only canonical journal filenames matching `life-index_YYYY-MM-DD_NNN.md`; this is the same journal enumeration used by `bootstrap` and `migrate --dry-run`.
 - `data.checks[name="data_directory"].last_journal_date`: newest canonical
   journal filename date (`YYYY-MM-DD`) or `null` when no canonical journals
-  exist.
+  exist. The date is calendar-validated: a filename that spells a
+  non-existent day (for example `2026-02-30`) is never counted as the newest
+  journal.
+- `data.checks[name="data_directory"].days_since_last_journal`: full days
+  between `last_journal_date` and the local today; `null` when
+  `last_journal_date` is `null` (empty or digest-only archive), `0` for a
+  today or future journal date (future dates clamp to `0` instead of going
+  negative). This is the same canonical calendar-date freshness rule the
+  `no_journal_streak` event uses.
 - `data.checks[name="entity_graph"].has_self_anchor` / `self_entity_id`:
   additive lightweight self-anchor visibility (`true` + entity id when an
   entity has `attributes.self: true`; `false` + `null` when missing/unanchored;
@@ -8876,7 +8885,7 @@ python -m tools trajectory --field weight --range 2025-01..2025-12
 
 | 事件类型 | 触发条件 | 严重级 |
 |---------|---------|--------|
-| `no_journal_streak` | 连续 7+ 天未记日志 | info |
+| `no_journal_streak` | 最新 fragment 文件名中的日历日期（`life-index_YYYY-MM-DD_NNN.md`，经日历校验）距今 7+ 天。新鲜度只看文件名日期，不看文件 mtime：`edit`、`fragment note`、`migrate` 或备份/恢复改动 mtime 都不会重置该事件。事件 `data` 携带 `days` 与 `last_journal_date` | info |
 | `monthly_review_due` | 有日志月份缺少生成的 `index_YYYY-MM.md`；事件给出 `life-index abstract --month YYYY-MM` | info |
 | `entity_audit_due` | entity_graph.yaml 30+ 天未修改 | low |
 | `entity_profiles_stale` | `Entities/index.md` 缺失或其 `source_hash` 与当前 `entity_graph.yaml` 不一致；事件给出 `life-index abstract --entities` | info |

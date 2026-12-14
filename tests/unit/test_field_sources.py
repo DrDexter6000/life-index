@@ -52,8 +52,13 @@ def test_user_date_is_preserved_with_user_source(monkeypatch):
 def test_field_sources_default_location():
     """默认填充的字段应标记为 'auto'"""
     raw = {"title": "Test", "content": "内容", "topic": "life"}
-    result = prepare_journal_metadata(raw)
+    with patch(
+        "tools.write_journal.prepare.get_default_location",
+        return_value="Default City, Country",
+    ):
+        result = prepare_journal_metadata(raw)
     assert "location" in result["field_sources"]
+    assert result["field_sources"]["location"] == "auto"
 
 
 def test_field_sources_completeness():
@@ -275,3 +280,43 @@ def test_legacy_use_llm_parameter_is_ignored():
     assert result.get("project", "") == ""
     assert result["field_sources"]["title"] == "rule"
     assert result["llm_status"]["state"] == "disabled"
+
+
+def test_prepare_unconfigured_default_location_stays_empty_without_auto_source():
+    """No configured default: location stays empty and claims no source.
+
+    With neither the env var nor `config.yaml` `defaults.location` set, there
+    is no built-in city fallback: `location` is stored empty, the weather
+    lookup is skipped, and `field_sources` records no `location` origin at
+    all — neither "auto" (nothing was auto-filled) nor "user" (nobody
+    provided one).
+    """
+    raw = {"content": "今天复盘 facet 进料闭环。", "date": "2026-03-14", "topic": "work"}
+
+    with (
+        patch("tools.write_journal.prepare.get_default_location", return_value=""),
+        patch("tools.write_journal.prepare.query_weather_for_location") as mock_weather,
+    ):
+        result = prepare_journal_metadata(raw)
+
+    assert result["location"] == ""
+    assert "location" not in result["field_sources"]
+    assert "weather" not in result
+    mock_weather.assert_not_called()
+
+
+def test_prepare_nonempty_default_location_is_marked_auto():
+    """A non-empty configured default still records `field_sources.location="auto"`."""
+    raw = {"content": "今天复盘 facet 进料闭环。", "date": "2026-03-14", "topic": "work"}
+
+    with (
+        patch(
+            "tools.write_journal.prepare.get_default_location",
+            return_value="Configured City, Country",
+        ),
+        patch("tools.write_journal.prepare.query_weather_for_location", return_value=""),
+    ):
+        result = prepare_journal_metadata(raw)
+
+    assert result["location"] == "Configured City, Country"
+    assert result["field_sources"]["location"] == "auto"

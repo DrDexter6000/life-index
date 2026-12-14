@@ -138,11 +138,18 @@ USER_CONFIG = load_user_config()
 
 
 def get_default_location() -> str:
-    """Get default location from config or use code default."""
+    """Get the configured default location; empty string when unconfigured.
+
+    Priority: ``config.yaml`` ``defaults.location`` (which the env var
+    ``LIFE_INDEX_DEFAULT_LOCATION`` overrides via the merged env config),
+    then the env var fallback, then no location at all — there is no
+    hardcoded city default, and an empty default means ``write`` stores an
+    empty location and skips the weather lookup.
+    """
     return (
         USER_CONFIG.get("defaults", {}).get("location")
         or os.environ.get("LIFE_INDEX_DEFAULT_LOCATION")
-        or "Chongqing, China"
+        or ""
     )
 
 
