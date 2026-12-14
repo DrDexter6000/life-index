@@ -829,3 +829,14 @@ def test_skill_and_steward_playbook_route_user_profile_session_view() -> None:
         assert token in steward, f"STEWARD_PLAYBOOK.md missing onboarding token: {token}"
     assert "life-index entity profile --id <self_entity_id> --json" in steward
     assert "冷启动" in steward
+    assert "entity_graph.self_entity_id" in steward
+    assert "返回里的 `self_entity_id` 供下一项使用" not in steward
+
+    # Regression for friction 2026-12-14_1625: PROFILE_PLAYBOOK index-tree flags
+    # must match the real CLI (--from/--to), never non-existent --level/--range.
+    profile = _read("references/PROFILE_PLAYBOOK.md")
+    assert "life-index index-tree ensure --from YYYY-MM --to YYYY-MM --json" in profile
+    assert "life-index index-tree discover --from YYYY-MM --to YYYY-MM --json" in profile
+    assert "life-index index-tree navigate --from YYYY-MM --to YYYY-MM --json" in profile
+    assert "--level month" not in profile
+    assert "discover --range" not in profile

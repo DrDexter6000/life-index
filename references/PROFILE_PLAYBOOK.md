@@ -152,9 +152,9 @@
    - `life-index health --json`：拿篇数、最近日期、数据目录路径与 `entity_graph.self_entity_id`；
    - 若 `self_entity_id` 非空，再运行 `life-index entity profile --id <self_entity_id> --json`
      认出本人锚点与既有关系；若为 `null` 则跳过这一步，不强行传空 `--id`；
-   - 年度/近 2–3 月的索引视图：用 `life-index index-tree ensure --level month`（注意：
-     索引过期时会刷新派生 Index B，不修改任何日志原文）→ `discover --range <近 3 个月范围>`
-     → `navigate` 有界圈定候选篇目；
+   - 年度/近 2–3 月的索引视图：用 `life-index index-tree ensure --from YYYY-MM --to YYYY-MM --json`（注意：
+     索引过期时会刷新派生 Index B，不修改任何日志原文）→ `life-index index-tree discover --from YYYY-MM --to YYYY-MM --json`
+     → `life-index index-tree navigate --from YYYY-MM --to YYYY-MM --json` 有界圈定候选篇目；
    - `life-index journal batch-get` 精选 10–15 篇原文细读。
 2. **出草案**：归纳 **≤12 条** 初始画像条目，按四段分组，每条标注证据来源
    （逐字引文或 `inferred`）。

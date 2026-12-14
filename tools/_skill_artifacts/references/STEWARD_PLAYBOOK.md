@@ -60,11 +60,12 @@
 
 开口前先静默做五项只读自检：
 1. `life-index health --json`：看 `data_directory.journal_count`（老库还是新库）、
-   `data_directory.path`、以及 `entity_graph.has_self_anchor`（已为 `true` 则**不再**
-   重复询问是否锚定本人，无需再跑 `entity --list` 全量拉图谱）。
-2. `life-index user-profile show --view session`：轻读用户画像会话视图（不扫碎片
-   与修订目录）。返回 `exists: false` 且为老库时，记下"老库冷启动画像草案"待办；
-   返回里的 `self_entity_id` 供下一项使用。
+   `data_directory.path`、`entity_graph.has_self_anchor`（已为 `true` 则**不再**
+   重复询问是否锚定本人，无需再跑 `entity --list` 全量拉图谱）以及
+   `entity_graph.self_entity_id`（供第 3 项使用）。
+2. `life-index user-profile show --view session`：轻读用户画像会话视图（严格单文件
+   O(1)，不扫碎片与修订目录，也不打开实体图）。返回 `exists: false` 且为老库时，
+   记下"老库冷启动画像草案"待办。
 3. 若 `has_self_anchor` 为 `true` 且拿到了 `self_entity_id`：运行
    `life-index entity profile --id <self_entity_id> --json` 认出既有用户是谁，开场
    自然带出既有称呼与关系网入口，**不要当陌生人重新认识一遍**。
