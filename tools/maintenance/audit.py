@@ -559,12 +559,15 @@ def _detect_revisions(data_dir: Path) -> list[Issue]:
             }
         )
 
-    # A steward write stages its bytes at the data root; a leftover
-    # `.steward-*.tmp` there is a crash orphan, reported the same way.
-    for path in sorted(
-        path for spec in C8_DOCUMENTS.values() for path in data_dir.glob(f"{spec.temp_prefix}*.tmp")
-    ):
-        if path.is_file():
+    # A standing-document write stages its bytes at the data root; a leftover
+    # temp matching any registered C8 temp_prefix is a crash orphan.
+    temp_prefixes = tuple(spec.temp_prefix for spec in C8_DOCUMENTS.values())
+    try:
+        root_entries = sorted(data_dir.iterdir())
+    except OSError:
+        root_entries = []
+    for path in root_entries:
+        if path.is_file() and path.name.endswith(".tmp") and path.name.startswith(temp_prefixes):
             issues.append(
                 _issue(
                     domain="revisions",

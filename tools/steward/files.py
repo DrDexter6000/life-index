@@ -779,8 +779,13 @@ def read_steward_revisions(spec: DocumentSpec = STEWARD) -> list[StoredStewardRe
     revision_dir = steward_revisions_dir()
     if not revision_dir.is_dir():
         return []
+    rev_prefix = f"{spec.revision_prefix}.rev"
     try:
-        candidates = sorted(revision_dir.glob(f"{spec.revision_prefix}.rev*.md"))
+        candidates = sorted(
+            entry
+            for entry in revision_dir.iterdir()
+            if entry.is_file() and entry.name.startswith(rev_prefix) and entry.name.endswith(".md")
+        )
     except OSError:
         return []
     found: list[StoredStewardRevision] = []
