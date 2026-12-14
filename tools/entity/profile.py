@@ -12,6 +12,12 @@ from tools.lib.search_index import search_fts
 MENTION_LIMIT = 20
 MENTION_SCAN_LIMIT = 200
 
+USER_PROFILE_REL_PATH = "user_profile.md"
+USER_PROFILE_HINT = (
+    "如需了解用户的个人画像与长期背景，"
+    "可运行 life-index user-profile show --view session（文件：user_profile.md）。"
+)
+
 
 def _names_for_entity(entity: dict[str, Any]) -> list[str]:
     names = [entity["primary_name"], *entity.get("aliases", [])]
@@ -84,6 +90,12 @@ def _dedupe_evidence(relationships: list[dict[str, Any]]) -> list[str]:
 
 
 def _mentions_for_terms(terms: list[str]) -> list[dict[str, Any]]:
+    """Return every deduplicated FTS match (newest first), up to the scan limit.
+
+    Callers compute stats over the full list and cap it to ``MENTION_LIMIT``
+    only for display, so counts and first/latest dates are never truncated.
+    """
+
     by_path: dict[str, dict[str, Any]] = {}
     for term in terms:
         phrase_query = '"' + term.replace('"', '""') + '"'
@@ -100,20 +112,38 @@ def _mentions_for_terms(terms: list[str]) -> list[dict[str, Any]]:
     mentions.sort(
         key=lambda item: (str(item.get("date") or ""), str(item["rel_path"])), reverse=True
     )
-    return mentions[:MENTION_LIMIT]
+    return mentions
 
 
 def _stats(
     *,
-    mentions: list[dict[str, Any]],
+    all_mentions: list[dict[str, Any]],
+    displayed_mentions: list[dict[str, Any]],
     relationships: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    dates = [str(mention.get("date") or "") for mention in mentions if mention.get("date")]
+    dates = [str(mention.get("date") or "") for mention in all_mentions if mention.get("date")]
     return {
         "first_mention": min(dates) if dates else None,
         "latest_mention": max(dates) if dates else None,
-        "mention_count": len(mentions),
+        "mention_count": len(all_mentions),
         "relationship_count": len(relationships),
+        "mentions_shown": len(displayed_mentions),
+        "mentions_truncated": len(all_mentions) > len(displayed_mentions),
+        "mentions_omitted": max(0, len(all_mentions) - len(displayed_mentions)),
+    }
+
+
+def _user_profile_pointer(graph_path: Path) -> dict[str, Any]:
+    """Derive the ``user_profile.md`` signpost at read time (zero storage, read-only)."""
+
+    try:
+        exists = (graph_path.parent / USER_PROFILE_REL_PATH).is_file()
+    except OSError:
+        exists = False
+    return {
+        "rel_path": USER_PROFILE_REL_PATH,
+        "exists": exists,
+        "hint": USER_PROFILE_HINT,
     }
 
 
@@ -134,13 +164,19 @@ def _schema_error_payload(exc: EntityGraphValidationError) -> dict[str, Any]:
     }
 
 
-def _profile_payload(entity: dict[str, Any], entities: list[dict[str, Any]]) -> dict[str, Any]:
+def _profile_payload(
+    entity: dict[str, Any],
+    entities: list[dict[str, Any]],
+    graph_path: Path,
+) -> dict[str, Any]:
     confirmed_entities_by_id = {
         item["id"]: item for item in entities if item.get("status", "confirmed") == "confirmed"
     }
     relationships = _confirmed_relationships(entity, confirmed_entities_by_id)
-    mentions = _mentions_for_terms(_names_for_entity(entity))
-    return {
+    all_mentions = _mentions_for_terms(_names_for_entity(entity))
+    displayed_mentions = all_mentions[:MENTION_LIMIT]
+    is_self = (entity.get("attributes") or {}).get("self") is True
+    payload: dict[str, Any] = {
         "identity": {
             "entity_id": entity["id"],
             "primary_name": entity["primary_name"],
@@ -148,13 +184,20 @@ def _profile_payload(entity: dict[str, Any], entities: list[dict[str, Any]]) -> 
             "type": entity["type"],
             "kind": (entity.get("attributes") or {}).get("kind"),
             "status": entity.get("status", "confirmed"),
-            "is_self": (entity.get("attributes") or {}).get("self") is True,
+            "is_self": is_self,
         },
         "relationships": relationships,
-        "mentions": mentions,
+        "mentions": displayed_mentions,
         "evidence": _dedupe_evidence(relationships),
-        "stats": _stats(mentions=mentions, relationships=relationships),
+        "stats": _stats(
+            all_mentions=all_mentions,
+            displayed_mentions=displayed_mentions,
+            relationships=relationships,
+        ),
     }
+    if is_self:
+        payload["user_profile"] = _user_profile_pointer(graph_path)
+    return payload
 
 
 def build_entity_profile(
@@ -234,6 +277,6 @@ def build_entity_profile(
 
     return {
         "success": True,
-        "data": _profile_payload(entity, entities),
+        "data": _profile_payload(entity, entities, graph_path),
         "error": None,
     }

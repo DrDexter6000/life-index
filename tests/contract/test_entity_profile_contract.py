@@ -16,7 +16,14 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _run_entity_profile(data_dir: Path, *args: str) -> dict:
-    env = {**os.environ, "LIFE_INDEX_DATA_DIR": str(data_dir)}
+    env = {
+        **os.environ,
+        "LIFE_INDEX_DATA_DIR": str(data_dir),
+        # Self profiles carry a CJK hint; force UTF-8 so the piped JSON decodes on
+        # hosts whose locale codepage is not UTF-8 (e.g. cp936 on Windows).
+        "PYTHONUTF8": "1",
+        "PYTHONIOENCODING": "utf-8",
+    }
     proc = subprocess.run(
         [sys.executable, "-m", "tools.entity", "profile", *args, "--json"],
         cwd=REPO_ROOT,
@@ -137,7 +144,14 @@ def test_profile_by_id_returns_identity_relationships_mentions_and_stats(
     assert result["provenance"]["generator"] == "entity"
     assert result["error"] is None
     data = result["data"]
-    assert set(data) == {"identity", "relationships", "mentions", "evidence", "stats"}
+    assert set(data) == {
+        "identity",
+        "relationships",
+        "mentions",
+        "evidence",
+        "stats",
+        "user_profile",
+    }
     assert data["identity"] == {
         "entity_id": "actor-alice",
         "primary_name": "Alice",
@@ -178,7 +192,92 @@ def test_profile_by_id_returns_identity_relationships_mentions_and_stats(
         "latest_mention": "2026-03-15",
         "mention_count": 2,
         "relationship_count": 1,
+        "mentions_shown": 2,
+        "mentions_truncated": False,
+        "mentions_omitted": 0,
     }
+
+
+def _orbit_graph() -> list[dict]:
+    return [
+        {
+            "id": "project-orbit",
+            "type": "project",
+            "primary_name": "Orbit",
+            "aliases": [],
+            "attributes": {},
+            "relationships": [],
+            "source": "user",
+            "status": "confirmed",
+        }
+    ]
+
+
+def test_profile_stats_cover_all_mentions_beyond_display_limit(
+    isolated_data_dir: Path,
+) -> None:
+    from tools.lib.search_index import update_index
+
+    save_entity_graph(_orbit_graph(), isolated_data_dir / "entity_graph.yaml")
+    for day in range(1, 26):
+        _write_journal(
+            isolated_data_dir,
+            filename=f"life-index_2026-03-{day:02d}_001.md",
+            title=f"Orbit note {day:02d}",
+            date=f"2026-03-{day:02d}",
+            body="Orbit milestone review.",
+        )
+    assert update_index(incremental=False)["success"] is True
+
+    result = _run_entity_profile(isolated_data_dir, "--id", "project-orbit")
+
+    assert result["success"] is True
+    data = result["data"]
+    assert "user_profile" not in data
+    stats = data["stats"]
+    assert stats["mention_count"] == 25
+    assert stats["first_mention"] == "2026-03-01"
+    assert stats["latest_mention"] == "2026-03-25"
+    assert stats["mentions_shown"] == 20
+    assert stats["mentions_truncated"] is True
+    assert stats["mentions_omitted"] == 5
+    assert len(data["mentions"]) == 20
+    assert data["mentions"][0]["date"] == "2026-03-25"
+    assert data["mentions"][-1]["date"] == "2026-03-06"
+
+
+def test_self_profile_exposes_runtime_derived_user_profile_pointer(
+    isolated_data_dir: Path,
+) -> None:
+    _setup_profile_fixture(isolated_data_dir)
+    user_profile_path = isolated_data_dir / "user_profile.md"
+
+    before = _run_entity_profile(isolated_data_dir, "--id", "actor-alice")["data"]["user_profile"]
+
+    assert before["rel_path"] == "user_profile.md"
+    assert before["exists"] is False
+    assert "life-index user-profile show --view session" in before["hint"]
+    # Read-only signpost: building the profile must not create the file.
+    assert not user_profile_path.exists()
+
+    user_profile_path.write_text("# User Profile\n", encoding="utf-8")
+    after = _run_entity_profile(isolated_data_dir, "--id", "actor-alice")["data"]["user_profile"]
+
+    assert after["rel_path"] == "user_profile.md"
+    assert after["exists"] is True
+    assert after["hint"] == before["hint"]
+    assert user_profile_path.read_text(encoding="utf-8") == "# User Profile\n"
+
+
+def test_non_self_profile_has_no_user_profile_pointer(isolated_data_dir: Path) -> None:
+    _setup_profile_fixture(isolated_data_dir)
+    (isolated_data_dir / "user_profile.md").write_text("# User Profile\n", encoding="utf-8")
+
+    result = _run_entity_profile(isolated_data_dir, "--id", "actor-bob")
+
+    assert result["success"] is True
+    assert result["data"]["identity"]["is_self"] is False
+    assert set(result["data"]) == {"identity", "relationships", "mentions", "evidence", "stats"}
 
 
 def test_profile_by_unique_name_resolves_alias(isolated_data_dir: Path) -> None:

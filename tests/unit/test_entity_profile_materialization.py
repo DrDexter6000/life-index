@@ -12,6 +12,11 @@ from tools.lib.entity_graph import save_entity_graph
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
+USER_PROFILE_POINTER = (
+    "- User Profile: `user_profile.md` — "
+    "如需了解用户的个人画像与长期背景，可运行 `life-index user-profile show --view session`。"
+)
+
 
 def _run_abstract_entities(data_dir: Path, *args: str) -> list[dict]:
     env = {**os.environ, "LIFE_INDEX_DATA_DIR": str(data_dir)}
@@ -184,6 +189,9 @@ def test_abstract_entities_materializes_profiles_idempotently_and_readonly(
     assert "# Alice" in profile
     assert "friend_of" in profile
     assert "Journals/2026/03/life-index_2026-03-14_001.md" in profile
+    assert USER_PROFILE_POINTER in profile
+    assert "- Mentions shown:" not in profile
+    assert "User Profile" not in first_bytes["Entities/actor-bob.md"].decode("utf-8")
     assert not (isolated_data_dir / "Entities" / "Alice.md").exists()
     assert not (isolated_data_dir / "Entities" / "actor-morgan.md").exists()
 
@@ -191,6 +199,77 @@ def test_abstract_entities_materializes_profiles_idempotently_and_readonly(
 
     assert _generated_bytes(isolated_data_dir) == first_bytes
     assert (isolated_data_dir / "entity_graph.yaml").read_bytes() == graph_before
+
+
+def test_self_profile_signpost_is_static_and_does_not_create_user_profile(
+    isolated_data_dir: Path,
+) -> None:
+    _setup_fixture(isolated_data_dir)
+    user_profile_path = isolated_data_dir / "user_profile.md"
+
+    _run_abstract_entities(isolated_data_dir)
+
+    first_bytes = _generated_bytes(isolated_data_dir)
+    assert USER_PROFILE_POINTER in first_bytes["Entities/actor-alice.md"].decode("utf-8")
+    assert not user_profile_path.exists()
+
+    # The signpost must not depend on whether user_profile.md exists yet.
+    user_profile_path.write_text("# User Profile\n", encoding="utf-8")
+    _run_abstract_entities(isolated_data_dir)
+
+    assert _generated_bytes(isolated_data_dir) == first_bytes
+    assert user_profile_path.read_text(encoding="utf-8") == "# User Profile\n"
+
+
+def test_abstract_entities_reports_full_mention_stats_when_display_is_truncated(
+    isolated_data_dir: Path,
+) -> None:
+    from tools.lib.search_index import update_index
+
+    save_entity_graph(
+        [
+            {
+                "id": "project-orbit",
+                "type": "project",
+                "primary_name": "Orbit",
+                "aliases": [],
+                "attributes": {},
+                "relationships": [],
+                "source": "user",
+                "status": "confirmed",
+            }
+        ],
+        isolated_data_dir / "entity_graph.yaml",
+    )
+    for day in range(1, 26):
+        _write_journal(
+            isolated_data_dir,
+            name=f"life-index_2026-03-{day:02d}_001.md",
+            title=f"Orbit note {day:02d}",
+            date=f"2026-03-{day:02d}",
+            body="Orbit milestone review.",
+        )
+    assert update_index(incremental=False)["success"] is True
+
+    payload = _run_abstract_entities(isolated_data_dir)
+
+    assert payload[0]["success"] is True
+    profile_path = isolated_data_dir / "Entities" / "project-orbit.md"
+    profile = profile_path.read_text(encoding="utf-8")
+    assert "- Mention count: `25`" in profile
+    assert "- First mention: `2026-03-01`" in profile
+    assert "- Latest mention: `2026-03-25`" in profile
+    assert "- Mentions shown: `20/25` (5 older mentions omitted)" in profile
+    assert "User Profile" not in profile
+    # Display stays capped at 20 rows: newest 20 journals (03-06 .. 03-25).
+    assert "life-index_2026-03-06_001.md" in profile
+    assert "life-index_2026-03-05_001.md" not in profile
+    entity_index = (isolated_data_dir / "Entities" / "index.md").read_text(encoding="utf-8")
+    assert "| 25 |" in entity_index
+
+    first_bytes = profile_path.read_bytes()
+    _run_abstract_entities(isolated_data_dir)
+    assert profile_path.read_bytes() == first_bytes
 
 
 def test_abstract_entities_id_materializes_single_profile(isolated_data_dir: Path) -> None:

@@ -17,6 +17,10 @@ ENTITIES_DIR_NAME = "Entities"
 ENTITY_PROFILE_GENERATOR = "life-index abstract --entities"
 ROOT_ENTITIES_START = "<!-- LIFE_INDEX_ENTITIES_START -->"
 ROOT_ENTITIES_END = "<!-- LIFE_INDEX_ENTITIES_END -->"
+USER_PROFILE_POINTER_LINE = (
+    "- User Profile: `user_profile.md` — "
+    "如需了解用户的个人画像与长期背景，可运行 `life-index user-profile show --view session`。"
+)
 
 
 def _safe_rel(path: Path, data_dir: Path) -> str:
@@ -109,12 +113,18 @@ def _render_profile_doc(profile: dict[str, Any], *, source_hash: str, path: Path
         f"- Kind: `{identity.get('kind') or 'unknown'}`",
         f"- Status: `{identity['status']}`",
         f"- Self: `{'true' if identity.get('is_self') else 'false'}`",
-        "",
-        "## Relationships",
-        "",
-        "| relation | target_id | source | status | evidence |",
-        "|---|---|---|---|---|",
     ]
+    if identity.get("is_self") is True:
+        lines.append(USER_PROFILE_POINTER_LINE)
+    lines.extend(
+        [
+            "",
+            "## Relationships",
+            "",
+            "| relation | target_id | source | status | evidence |",
+            "|---|---|---|---|---|",
+        ]
+    )
     relationships = profile.get("relationships", [])
     if relationships:
         for relationship in relationships:
@@ -149,6 +159,15 @@ def _render_profile_doc(profile: dict[str, Any], *, source_hash: str, path: Path
             f"- First mention: `{stats.get('first_mention') or 'none'}`",
             f"- Latest mention: `{stats.get('latest_mention') or 'none'}`",
             f"- Mention count: `{stats.get('mention_count', 0)}`",
+        ]
+    )
+    if stats.get("mentions_truncated") is True:
+        lines.append(
+            f"- Mentions shown: `{stats.get('mentions_shown', 0)}/{stats.get('mention_count', 0)}` "
+            f"({stats.get('mentions_omitted', 0)} older mentions omitted)"
+        )
+    lines.extend(
+        [
             f"- Relationship count: `{stats.get('relationship_count', 0)}`",
             "",
         ]
