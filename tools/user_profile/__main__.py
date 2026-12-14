@@ -3,10 +3,9 @@
 import argparse
 import sys
 
-from ..lib.c8_documents import USER_PROFILE
+from ..lib.c8_documents import USER_PROFILE, c8_payload_error, load_c8_payload
 from ..lib.help_fields import render_field_help
 from ..lib.json_output import emit_json
-from ..steward.__main__ import _load_payload, _payload_error
 from ..steward.write import STEWARD_WRITE_FIELDS
 from .show import show_user_profile
 from .write import write_user_profile
@@ -46,10 +45,9 @@ def main() -> None:
         result = show_user_profile(args.view)
     else:
         try:
-            payload = _load_payload(args)
+            payload = load_c8_payload(args)
         except (ValueError, OSError) as exc:
-            result = _payload_error(args, exc)
-            result["schema_version"] = USER_PROFILE.schema_version
+            result = c8_payload_error(args, exc, USER_PROFILE.schema_version)
         else:
             result = write_user_profile(payload)
     emit_json(result)

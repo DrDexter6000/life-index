@@ -18,10 +18,11 @@
 什么"进 `alfred.md`，"和谁是什么关系"进实体图。画像条目不复制整张关系网，图谱
 也不承担归纳画像。
 
-`user-profile show` 返回的 `self_entity_id` 与 `entity_graph_hint` 是**运行时动态
-派生**的指路提示（每次现读 `entity_graph.yaml`，图谱缺失/旧格式/读不出时为
-`null`）——它们不是画像文件的一部分：不要在 `user_profile.md` 里手写跨文件指针，
-也不要把提示文本抄进条目。
+`user-profile show --view session` 严格只读单个现役文件（不打开实体图），并附带
+静态的 `entity_graph_hint` 指路提示；完整 `life-index user-profile show` 会额外在
+运行时派生 `self_entity_id` 与精准提示（图谱缺失/旧格式/读不出时为 `null`）——它们
+都不是画像文件的一部分：不要在 `user_profile.md` 里手写跨文件指针，也不要把提示文本
+抄进条目。
 
 ## 会话开头加载协议（L0 极轻开场）
 
@@ -148,11 +149,12 @@
 `user-profile show` 返回 `exists: false` 时，不要凭一场对话硬写完整画像：
 
 1. **轻读**（全部有界，不整库扫描）：
-   - `life-index health --json`：篇数与数据目录基本盘；
-   - `life-index entity profile --id <self_entity_id> --json`：认出本人锚点是谁
-     （`self_entity_id` 来自 `user-profile show --view session` 的返回）；
-   - 年度/近 2–3 月的索引视图：用 `index-tree` 的 `ensure` → `discover` →
-     `navigate` 有界圈定候选篇目；
+   - `life-index health --json`：拿篇数、最近日期、数据目录路径与 `entity_graph.self_entity_id`；
+   - 若 `self_entity_id` 非空，再运行 `life-index entity profile --id <self_entity_id> --json`
+     认出本人锚点与既有关系；若为 `null` 则跳过这一步，不强行传空 `--id`；
+   - 年度/近 2–3 月的索引视图：用 `life-index index-tree ensure --level month`（注意：
+     索引过期时会刷新派生 Index B，不修改任何日志原文）→ `discover --range <近 3 个月范围>`
+     → `navigate` 有界圈定候选篇目；
    - `life-index journal batch-get` 精选 10–15 篇原文细读。
 2. **出草案**：归纳 **≤12 条** 初始画像条目，按四段分组，每条标注证据来源
    （逐字引文或 `inferred`）。

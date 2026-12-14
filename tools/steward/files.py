@@ -575,6 +575,8 @@ def read_steward_bytes(
 def read_steward_file(spec: DocumentSpec = STEWARD) -> StewardFile | None:
     """Read the steward file once; ``None`` when it does not exist."""
     path = steward_path(spec)
+    if not path.is_file():
+        return None
     try:
         raw = path.read_bytes()
     except FileNotFoundError:

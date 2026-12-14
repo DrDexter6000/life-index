@@ -14,61 +14,13 @@ the console encoding cannot represent the payload (the shared emitter of
 import argparse
 import json
 import sys
-from typing import Any, Dict
 
+from ..lib.c8_documents import STEWARD, c8_payload_error, load_c8_payload
 from ..lib.config import ensure_dirs
-from ..lib.errors import ErrorCode
 from ..lib.help_fields import render_field_help
 from ..lib.json_output import emit_json
-from ..lib.stdin_text import read_stdin_utf8
-from .files import error_envelope
 from .show import show_steward
 from .write import STEWARD_WRITE_FIELDS, write_steward
-
-
-def _load_payload(args: argparse.Namespace) -> Dict[str, Any]:
-    """Read the JSON payload from --data ('-' = stdin, '@file' = file) or --data-file."""
-    payload: Dict[str, Any]
-    if args.data is not None:
-        if args.data == "-":
-            # Piped input is UTF-8; the text-mode stream would decode it with
-            # the console code page (GBK) and store mojibake.
-            payload = json.loads(read_stdin_utf8())
-        elif args.data.startswith("@"):
-            with open(args.data[1:], "r", encoding="utf-8") as handle:
-                payload = json.load(handle)
-        else:
-            payload = json.loads(args.data)
-    else:
-        with open(args.data_file, "r", encoding="utf-8") as handle:
-            payload = json.load(handle)
-    return payload
-
-
-def _payload_error(args: argparse.Namespace, exc: Exception) -> Dict[str, Any]:
-    """The E0001 (bad JSON / bad bytes) / E0100 (missing file) envelope of one load."""
-    if isinstance(exc, FileNotFoundError):
-        path = args.data_file or (args.data or "")[1:]
-        return error_envelope(
-            ErrorCode.FILE_NOT_FOUND,
-            f"文件未找到: {path}",
-            {"path": path},
-            "check the payload path and retry; nothing was written",
-        )
-    if isinstance(exc, UnicodeDecodeError):
-        return error_envelope(
-            ErrorCode.INVALID_INPUT,
-            f"stdin 不是合法 UTF-8：{exc}",
-            {"field": "data"},
-            "pipe the payload as UTF-8 JSON; nothing was written",
-        )
-    details: Dict[str, Any] = {"raw_input": (args.data or "")[:200]}
-    return error_envelope(
-        ErrorCode.INVALID_INPUT,
-        f"JSON解析错误: {exc}",
-        details,
-        "send one JSON object as the payload; nothing was written",
-    )
 
 
 def _cmd_show(_args: argparse.Namespace) -> int:
@@ -82,10 +34,10 @@ def _cmd_write(args: argparse.Namespace) -> int:
     """Execute steward write."""
     ensure_dirs()
     try:
-        data = _load_payload(args)
+        data = load_c8_payload(args)
     except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
         # FileNotFoundError is an OSError; the shared helper reports it as E0100.
-        emit_json(_payload_error(args, exc))
+        emit_json(c8_payload_error(args, exc, STEWARD.schema_version))
         return 1
     result = write_steward(data)
     emit_json(result)

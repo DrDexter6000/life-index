@@ -246,6 +246,39 @@ def test_profile_stats_cover_all_mentions_beyond_display_limit(
     assert data["mentions"][-1]["date"] == "2026-03-06"
 
 
+def test_profile_stats_not_capped_at_200_mentions(isolated_data_dir: Path, monkeypatch) -> None:
+    from tools.entity import profile as entity_profile
+
+    graph_path = isolated_data_dir / "entity_graph.yaml"
+    save_entity_graph(_orbit_graph(), graph_path)
+
+    captured_limits: list[int] = []
+    synthetic_rows = [
+        {
+            "rel_path": f"Journals/2025/01/life-index_2025-01-01_{i:03d}.md",
+            "date": "2025-01-01" if i == 1 else f"2026-01-{(i % 28) + 1:02d}",
+            "title": f"Orbit {i}",
+        }
+        for i in range(1, 206)
+    ]
+
+    def fake_search_fts(query: str, *, limit: int = 20, min_relevance: int = 0):
+        captured_limits.append(limit)
+        return synthetic_rows if limit <= 0 else synthetic_rows[:limit]
+
+    monkeypatch.setattr(entity_profile, "search_fts", fake_search_fts)
+    result = entity_profile.build_entity_profile(graph_path=graph_path, entity_id="project-orbit")
+
+    assert result["success"] is True
+    assert captured_limits == [0]
+    stats = result["data"]["stats"]
+    assert stats["mention_count"] == 205
+    assert stats["first_mention"] == "2025-01-01"
+    assert stats["mentions_shown"] == 20
+    assert stats["mentions_truncated"] is True
+    assert stats["mentions_omitted"] == 185
+
+
 def test_self_profile_exposes_runtime_derived_user_profile_pointer(
     isolated_data_dir: Path,
 ) -> None:

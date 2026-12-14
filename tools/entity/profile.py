@@ -10,7 +10,6 @@ from tools.lib.entity_schema import EntityGraphValidationError
 from tools.lib.search_index import search_fts
 
 MENTION_LIMIT = 20
-MENTION_SCAN_LIMIT = 200
 
 USER_PROFILE_REL_PATH = "user_profile.md"
 USER_PROFILE_HINT = (
@@ -90,7 +89,7 @@ def _dedupe_evidence(relationships: list[dict[str, Any]]) -> list[str]:
 
 
 def _mentions_for_terms(terms: list[str]) -> list[dict[str, Any]]:
-    """Return every deduplicated FTS match (newest first), up to the scan limit.
+    """Return every deduplicated FTS match (newest first) without truncation.
 
     Callers compute stats over the full list and cap it to ``MENTION_LIMIT``
     only for display, so counts and first/latest dates are never truncated.
@@ -99,7 +98,7 @@ def _mentions_for_terms(terms: list[str]) -> list[dict[str, Any]]:
     by_path: dict[str, dict[str, Any]] = {}
     for term in terms:
         phrase_query = '"' + term.replace('"', '""') + '"'
-        for item in search_fts(phrase_query, limit=MENTION_SCAN_LIMIT, min_relevance=0):
+        for item in search_fts(phrase_query, limit=0, min_relevance=0):
             rel_path = str(item.get("rel_path") or item.get("path") or "")
             if not rel_path or rel_path in by_path:
                 continue

@@ -263,10 +263,10 @@ def show_steward(view: str = "full", spec: DocumentSpec = STEWARD) -> dict[str, 
                 "long",
                 "long_reference",
                 "structure_valid",
-                "problems",
                 "bare_lines",
             )
         }
+        session["problems"] = [{"line": p["line"], "kind": p["kind"]} for p in payload["problems"]]
         session["view"] = view
         session["items"] = [
             {

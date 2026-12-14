@@ -6734,10 +6734,11 @@ python -m tools.backup [options]
   `schema_version: "life-index.backup-manifest.v1"`、`hash_algorithm: "sha256"`
   和按相对路径排序的 `artifacts[]`。每项包含 `path`、`classification`、
   `included`、`sha256`、`size`。
-- journals、attachments 与 `entity_graph.yaml` 分类为 `canonical_source`；常设
-  文档 `alfred.md` 与数据根 `.revisions/` 下的存储修订（`alfred.rev<N>.md`）同样
-  是 `canonical_source`。staging 临时文件（`.` 开头）不进 canonical 清单也不进拷贝；
-  B3 之前的 legacy 备份不可能含有 `alfred.md`，legacy 恢复路径不扩宽。
+- journals、attachments 与 `entity_graph.yaml` 分类为 `canonical_source`；C8 常设
+  文档（`alfred.md`、`user_profile.md`）与数据根 `.revisions/` 下的存储修订
+  （`alfred.rev<N>.md`、`user_profile.rev<N>.md`）同样是 `canonical_source`。staging
+  临时文件（`.` 开头）不进 canonical 清单也不进拷贝；B3 之前的 legacy 备份不可能含有
+  C8 常设文档，legacy 恢复路径不扩宽。
   已发现的 `.index/` 文件分类为 `rebuildable_derived` 且 `included: false`；
   restore 后用 `life-index index --rebuild` 重建，不把旧机器缓存恢复为真相源。
 - full backup 不允许 caller exclusion 移除任何 canonical source；这种
@@ -7266,7 +7267,7 @@ python -m tools recall --mode {default|recall|deep} --query "..."
 - `--audit` data contains: `audit_date`, `total_entities`, `issues[]`, `summary{}`, and neutral `facts{}`.
 - `build --from-journals --preview --json` previews journal-frontmatter seed candidates without mutating `entity_graph.yaml`; `data` contains `preview`, `source`, `new_entities`, `added[]`, `skipped_existing[]`, and `skipped_low_frequency[]`.
 - `build --from-batch FILE --preview/--apply --json` delegates to `--apply-batch` and preserves its `data` shape: `preview`, `new_entities`, `new_relationships`, `conflicts`, `duplicates_skipped`, and `conflict_items`.
-- `profile --id ENTITY_ID --json` and `profile --name NAME --json` assemble a confirmed entity profile from `entity_graph.yaml` plus the FTS index; `data` contains `identity`, `relationships`, `mentions`, `evidence`, and `stats`. Candidate entities fail closed and point to `entity --review`.
+- `profile --id ENTITY_ID --json` and `profile --name NAME --json` assemble a confirmed entity profile from `entity_graph.yaml` plus the FTS index; `data` contains `identity`, `relationships`, `mentions`, `evidence`, `stats` (computed over the full deduplicated FTS match set before the 20-item display cap, with `mentions_shown`/`mentions_truncated`/`mentions_omitted`), and for `is_self: true` entities a live runtime-derived `user_profile` signpost (`{rel_path, exists, hint}`). Candidate entities fail closed and point to `entity --review`.
 - `audit --json` data is a read-only workflow facade containing `workflow: "audit"`, `traffic_light`, `pending_count`, `structural_issue_count`, `quality_issue_count`, `duplicate_count`, `next_step{}`, and `components{check,audit,stats}`.
 - `maintain --normalize --preview/--apply --backup --json` data contains `workflow: "maintain.normalize"`, `preview`, `applied`, `summary{entity_count,change_count,review_question_count}`, `changes[]`, `review_questions[]`, and `backup_path`.
 - `maintain --delete --id ENTITY_ID --preview/--apply --backup --json` data contains `workflow: "maintain.delete"`, `preview`, `applied`, `backup_path`, `deleted_id`, `deleted_name`, and `cleaned_refs[]`.
@@ -7431,17 +7432,29 @@ life-index abstract --entities --json
       "first_mention": "2026-03-15",
       "latest_mention": "2026-03-15",
       "mention_count": 1,
-      "relationship_count": 1
+      "relationship_count": 1,
+      "mentions_shown": 1,
+      "mentions_truncated": false,
+      "mentions_omitted": 0
+    },
+    "user_profile": {
+      "rel_path": "user_profile.md",
+      "exists": false,
+      "hint": "如需了解用户的个人画像与长期背景，可运行 life-index user-profile show --view session（文件：user_profile.md）。"
     }
   },
   "error": null
 }
 ```
 
-`mentions` scans the FTS index for the entity primary name and aliases, returns
-at most 20 journal pointers, and sorts newest first. `relationships` includes
-confirmed outgoing edges whose target entity is also confirmed; candidate
-entities or candidate edges are excluded.
+`mentions` scans the full FTS match set for the entity primary name and aliases
+without a 200-entry truncation cap, computes `stats` (`mention_count`,
+`first_mention`, `latest_mention`, `mentions_shown`, `mentions_truncated`,
+`mentions_omitted`) over all deduplicated matches, and slices `mentions` to at
+most 20 newest-first journal pointers for display. `user_profile` is included
+only when `identity.is_self` is `true` (runtime-derived, zero L1 storage).
+`relationships` includes confirmed outgoing edges whose target entity is also
+confirmed; candidate entities or candidate edges are excluded.
 
 #### `entity audit --json`
 
