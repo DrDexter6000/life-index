@@ -22,6 +22,7 @@ from tests.unit.digest_test_support import (
     write_fragment,
     write_payload,
 )
+from tools.digest.files import digest_metadata, digest_path, render_digest
 from tools.digest.pending import pending_digests
 from tools.digest.prepare import prepare_day
 from tools.digest.write import write_digest
@@ -753,3 +754,278 @@ def test_pending_is_deterministic(isolated_data_dir: Path):
     second = pending_digests()
     assert first["pending"] == second["pending"]
     assert first["current_day"] == second["current_day"]
+
+
+# ---------------------------------------------------------------------------
+# sol audit 1: strict legacy coverage — path AND id, re-attributed under the
+# digest's own stored boundary
+# ---------------------------------------------------------------------------
+
+
+def _write_legacy_digest(
+    data_dir: Path, *, day: str, fragment: Path, fragment_id: str
+) -> Path:
+    """A valid legacy ``04:00`` digest for ``day`` naming exactly one fragment."""
+    target = digest_path(day)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(
+        render_digest(
+            digest_metadata(
+                day=day,
+                digest_id="4444555566667777888899aaaabbbbcc",
+                revision=1,
+                day_boundary="04:00",
+                inputs=[
+                    {
+                        "id": fragment_id,
+                        "path": rel_path(data_dir, fragment),
+                        "sha256": hashlib.sha256(fragment.read_bytes()).hexdigest(),
+                    }
+                ],
+                written_by=None,
+                written_at=f"{day}T10:00:00+08:00",
+            ),
+            "Night notes.\n",
+        )
+    )
+    return target
+
+
+def test_a_legacy_covered_fragment_with_a_new_id_pends_again(isolated_data_dir: Path):
+    """Coverage names the fragment by path AND id: a new id is a new record."""
+    from tools.digest.files import digest_path
+
+    fragment = write_fragment(
+        isolated_data_dir,
+        wall_day="2026-04-01",
+        seq=1,
+        content=fragment_content(
+            fragment_id=FRAGMENT_C_ID, wall="2026-04-01T02:00:00", text=FRAGMENT_TEXT
+        ),
+    )
+    _write_legacy_digest(
+        isolated_data_dir, day="2026-03-31", fragment=fragment, fragment_id=FRAGMENT_C_ID
+    )
+    assert pending_digests()["pending"] == []
+
+    # Same path, same time — but a different stored id.
+    fragment.write_text(
+        fragment_content(
+            fragment_id=FRAGMENT_B_ID, wall="2026-04-01T02:00:00", text=FRAGMENT_TEXT
+        ),
+        encoding="utf-8",
+        newline="",
+    )
+    assert digest_path("2026-03-31").exists()
+
+    result = pending_digests()
+    assert [entry["date"] for entry in result["pending"]] == ["2026-04-01"]
+    assert result["misfiled"] == []
+
+
+def test_a_legacy_covered_fragment_moved_out_of_the_legacy_day_pends_again(
+    isolated_data_dir: Path,
+):
+    """The 02:00 fragment edited to 08:00 leaves the legacy digest's own day."""
+    fragment = write_fragment(
+        isolated_data_dir,
+        wall_day="2026-04-01",
+        seq=1,
+        content=fragment_content(
+            fragment_id=FRAGMENT_C_ID, wall="2026-04-01T02:00:00", text=FRAGMENT_TEXT
+        ),
+    )
+    _write_legacy_digest(
+        isolated_data_dir, day="2026-03-31", fragment=fragment, fragment_id=FRAGMENT_C_ID
+    )
+    assert pending_digests()["pending"] == []
+
+    # Same path and id, but 08:00 now: re-attributed under 04:00 it lands on
+    # 2026-04-01, not on the legacy digest's day.
+    fragment.write_text(
+        fragment_content(
+            fragment_id=FRAGMENT_C_ID, wall="2026-04-01T08:00:00", text=FRAGMENT_TEXT
+        ),
+        encoding="utf-8",
+        newline="",
+    )
+
+    result = pending_digests()
+    assert [entry["date"] for entry in result["pending"]] == ["2026-04-01"]
+    # The legacy digest no longer sees its named source under its own
+    # boundary either: it turns stale (missing) instead of silently keeping
+    # the moved fragment, and the fragment pends on its natural day.
+    assert [entry["date"] for entry in result["stale"]] == ["2026-03-31"]
+    assert [reason["kind"] for reason in result["stale"][0]["reasons"]] == ["missing"]
+    assert result["misfiled"] == []
+
+
+def test_an_orphaned_fragment_of_a_legacy_boundary_day_is_reported(isolated_data_dir: Path):
+    """A new 02:00 fragment on a legacy-04:00 day is named, never silent.
+
+    The day has a digest (so no pending entry) and the digest's own 04:00
+    window excludes the 02:00 fragment (so no stale reason) — exactly the
+    shape that used to vanish. It is reported in ``scan.problems`` and the
+    scan answers ``complete: false``.
+    """
+    day = "2026-03-31"
+    covered = write_fragment(
+        isolated_data_dir,
+        wall_day=day,
+        seq=1,
+        content=fragment_content(
+            fragment_id=FRAGMENT_C_ID, wall=f"{day}T09:00:00", text=FRAGMENT_TEXT
+        ),
+    )
+    _write_legacy_digest(isolated_data_dir, day=day, fragment=covered, fragment_id=FRAGMENT_C_ID)
+    clean = pending_digests()
+    assert clean["scan"]["complete"] is True
+    assert clean["scan"]["problems"] == []
+    assert clean["up_to_date_count"] == 1
+
+    orphan = write_fragment(
+        isolated_data_dir,
+        wall_day=day,
+        seq=2,
+        content=fragment_content(
+            fragment_id=FRAGMENT_B_ID, wall=f"{day}T02:00:00", text=FRAGMENT_TEXT
+        ),
+    )
+
+    result = pending_digests()
+    assert result["pending"] == []  # the day has a digest
+    problems = result["scan"]["problems"]
+    assert [problem["kind"] for problem in problems] == ["orphaned_by_legacy_boundary"]
+    assert problems[0]["path"] == rel_path(isolated_data_dir, orphan)
+    assert problems[0]["date"] == day
+    assert problems[0]["legacy_digest_date"] == day
+    assert result["scan"]["complete"] is False
+    # The day still evaluates under its own boundary; the orphan is the
+    # scan-level report that keeps the fragment from disappearing silently.
+    assert result["stale"] == []
+    assert result["up_to_date_count"] == 1
+
+
+# ---------------------------------------------------------------------------
+# sol audit 4: a digest filename with an impossible calendar date
+# ---------------------------------------------------------------------------
+
+
+def test_a_digest_with_an_impossible_filename_date_is_reported(isolated_data_dir: Path):
+    """``digest_2026-02-30.md`` is a digest problem, not a crash."""
+    bad = isolated_data_dir / "Journals" / "2026" / "02" / "digest_2026-02-30.md"
+    bad.parent.mkdir(parents=True, exist_ok=True)
+    bad.write_text(
+        "---\n"
+        "schema_version: 3\n"
+        "date: 2026-02-30\n"
+        'kind: "digest"\n'
+        'level: "day"\n'
+        f'id: "{FRAGMENT_C_ID}"\n'
+        "revision: 1\n"
+        'day_boundary: "00:00"\n'
+        "inputs: []\n"
+        'written_at: "2026-03-01T10:00:00+08:00"\n'
+        "---\n\n"
+        "body\n",
+        encoding="utf-8",
+        newline="",
+    )
+    _fragment(isolated_data_dir, day=DAY)
+
+    result = pending_digests()
+    assert result["success"] is True, result
+    assert result["digest_problem_count"] == 1
+    entry = result["digest_problems"][0]
+    assert entry["date"] == "2026-02-30"
+    assert entry["path"] == "Journals/2026/02/digest_2026-02-30.md"
+    assert entry["problems"] == [
+        {
+            "kind": "invalid_digest_filename_date",
+            "path": "Journals/2026/02/digest_2026-02-30.md",
+            "filename_date": "2026-02-30",
+        }
+    ]
+    # Every other day is still scanned cleanly.
+    assert [item["date"] for item in result["pending"]] == [DAY]
+    assert result["misfiled"] == []
+    assert result["stale"] == []
+    assert result["scan"]["digest_files_seen"] == 1
+
+
+# ---------------------------------------------------------------------------
+# sol audit 5: a fragment in a nested subfolder of the month folder is
+# excluded by prepare AND reported misfiled by pending — both agree
+# ---------------------------------------------------------------------------
+
+
+def test_a_nested_fragment_is_excluded_and_reported_misfiled(isolated_data_dir: Path):
+    """``Journals/2026/03/import/`` is not the day's canonical month folder."""
+    nested = write_fragment(
+        isolated_data_dir,
+        wall_day=DAY,
+        seq=1,
+        content=fragment_content(
+            fragment_id=FRAGMENT_A_ID, wall=f"{DAY}T09:15:00", text=FRAGMENT_TEXT
+        ),
+        folder_month=f"{DAY[:7].replace('-', '/')}/import",
+    )
+    prepared = prepare_day(DAY)
+    assert prepared["fragments"] == []
+    assert prepared["inputs_total"] == 0
+    assert prepared["snapshot"]["inputs"] == []
+
+    result = pending_digests()
+    assert result["misfiled_count"] == 1
+    entry = result["misfiled"][0]
+    assert entry["path"] == rel_path(isolated_data_dir, nested)
+    assert entry["attributed_day"] == DAY
+    assert result["pending"] == []
+    assert result["scan"]["fragment_files_seen"] == 1
+
+
+# ---------------------------------------------------------------------------
+# sol audit 6: a kind: fragment file without a usable id is never silent
+# ---------------------------------------------------------------------------
+
+
+def test_an_idless_kind_fragment_is_a_reported_scan_problem(isolated_data_dir: Path):
+    """A ``kind: fragment`` file without an ``id`` is named in scan.problems."""
+    broken = write_fragment(
+        isolated_data_dir,
+        wall_day=DAY,
+        seq=1,
+        content=f'---\nschema_version: 3\nkind: "fragment"\ndate: {DAY}\n---\n\nno id\n',
+    )
+    result = pending_digests()
+    assert result["pending"] == []
+    assert result["scan"]["problems"] == [
+        {
+            "kind": "raw_fragment_invalid_id",
+            "path": rel_path(isolated_data_dir, broken),
+            "reason": "missing",
+        }
+    ]
+    assert result["scan"]["complete"] is False
+
+
+def test_a_malformed_id_kind_fragment_is_a_reported_scan_problem(isolated_data_dir: Path):
+    """A blank or malformed id on a ``kind: fragment`` file is named too."""
+    broken = write_fragment(
+        isolated_data_dir,
+        wall_day=DAY,
+        seq=1,
+        content=(
+            "---\nschema_version: 3\nkind: \"fragment\"\nid: \"   \"\n"
+            f"date: {DAY}\n---\n\nblank id\n"
+        ),
+    )
+    result = pending_digests()
+    assert result["scan"]["problems"] == [
+        {
+            "kind": "raw_fragment_invalid_id",
+            "path": rel_path(isolated_data_dir, broken),
+            "reason": "missing",
+        }
+    ]
+    assert result["scan"]["complete"] is False

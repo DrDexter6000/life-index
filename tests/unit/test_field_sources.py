@@ -320,3 +320,57 @@ def test_prepare_nonempty_default_location_is_marked_auto():
 
     assert result["location"] == "Configured City, Country"
     assert result["field_sources"]["location"] == "auto"
+
+
+def test_null_location_is_not_marked_user_and_leaves_no_none_value():
+    """`location: null` means "not provided": no "None" value, no user source.
+
+    Regression (sol audit 7): stringifying ``None`` used to record
+    ``field_sources["location"] = "user"`` (and would have stored the string
+    ``"None"``). ``None`` / whitespace-only is exactly "not provided".
+    """
+    raw = {
+        "content": "今天复盘 facet 进料闭环。",
+        "date": "2026-03-14",
+        "topic": "work",
+        "location": None,
+        "weather": None,
+    }
+
+    with (
+        patch("tools.write_journal.prepare.get_default_location", return_value=""),
+        patch("tools.write_journal.prepare.query_weather_for_location") as mock_weather,
+    ):
+        result = prepare_journal_metadata(raw)
+
+    assert result["location"] == ""
+    assert "location" not in result["field_sources"]
+    assert "weather" not in result
+    # No stringified-None value anywhere, and no user-claimed location.
+    assert "None" not in result["field_sources"].values()
+    assert result["field_sources"].get("location") != "user"
+    mock_weather.assert_not_called()
+
+
+def test_null_location_with_a_configured_default_is_auto_not_user():
+    """A null location filled from the default records "auto", never "user"."""
+    raw = {
+        "content": "今天复盘 facet 进料闭环。",
+        "date": "2026-03-14",
+        "topic": "work",
+        "location": None,
+    }
+
+    with (
+        patch(
+            "tools.write_journal.prepare.get_default_location",
+            return_value="Configured City, Country",
+        ),
+        patch("tools.write_journal.prepare.query_weather_for_location", return_value="Sunny"),
+    ):
+        result = prepare_journal_metadata(raw)
+
+    assert result["location"] == "Configured City, Country"
+    assert result["weather"] == "Sunny"
+    assert result["field_sources"]["location"] == "auto"
+    assert result["field_sources"]["weather"] == "auto"

@@ -230,6 +230,15 @@ def _resolve_location_and_weather(
             result["location_auto_filled"] = True
     result["location_used"] = location
     data["location"] = location
+    if not location:
+        # An empty final location has no origin: a stale `field_sources`
+        # entry (e.g. from a `location: null` payload) is dropped on a copy,
+        # so the caller's own dict is never mutated.
+        sources = data.get("field_sources")
+        if isinstance(sources, dict) and "location" in sources:
+            copied_sources = dict(sources)
+            copied_sources.pop("location", None)
+            data["field_sources"] = copied_sources
 
     weather = str(data.get("weather") or "").strip()
     if not weather and location:

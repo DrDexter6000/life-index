@@ -2906,3 +2906,59 @@ class TestWriteJournalLockTimeoutDetails:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+class TestResolveLocationDropsStaleFieldSource:
+    """sol audit 7: an empty final location leaves no stale ``location`` source.
+
+    ``_resolve_location_and_weather`` drops the key from the dict the write
+    path sees — on a copy, so the caller's own ``field_sources`` dict is
+    never mutated.
+    """
+
+    def test_empty_final_location_drops_stale_location_source_on_a_copy(self):
+        from tools.lib.timing import Timer
+        from tools.write_journal.core import _resolve_location_and_weather
+
+        field_sources = {"location": "user", "date": "user"}
+        data = {
+            "location": None,
+            "weather": "Sunny",
+            "date": "2026-03-14",
+            "field_sources": field_sources,
+        }
+        result: dict = {}
+
+        with patch("tools.write_journal.core.get_default_location", return_value=""):
+            location, weather = _resolve_location_and_weather(data, result, Timer())
+
+        assert location == ""
+        assert data["location"] == ""
+        # The write path sees a copy without the stale location source.
+        assert "location" not in data["field_sources"]
+        assert data["field_sources"]["date"] == "user"
+        # ...while the caller's own dict is untouched.
+        assert data["field_sources"] is not field_sources
+        assert field_sources == {"location": "user", "date": "user"}
+        assert weather == "Sunny"
+
+    def test_nonempty_location_keeps_the_callers_field_sources_untouched(self):
+        from tools.lib.timing import Timer
+        from tools.write_journal.core import _resolve_location_and_weather
+
+        field_sources = {"location": "user"}
+        data = {
+            "location": "  Lagos, Nigeria  ",
+            "weather": "Sunny",
+            "date": "2026-03-14",
+            "field_sources": field_sources,
+        }
+        result: dict = {}
+
+        location, _weather = _resolve_location_and_weather(data, result, Timer())
+
+        assert location == "Lagos, Nigeria"
+        assert data["field_sources"] is field_sources
+        assert field_sources == {"location": "user"}
+        assert result["location_used"] == "Lagos, Nigeria"
+        assert not result.get("location_auto_filled", False)

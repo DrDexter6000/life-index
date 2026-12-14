@@ -298,24 +298,18 @@ def _not_round_trippable_refusal(journal_path: Path) -> Dict[str, Any]:
     )
 
 
-# A new-form fragment's stored identity: a correction is added as a note
-# (`fragment note`), these fields and the body are never edited in place.
-# `notes_boundary` belongs to the notes machinery, never to a caller's edit.
-_FRAGMENT_IDENTITY_FIELDS = (
-    "id",
-    "kind",
-    "notes_boundary",
-    "content",
-    "expressed_at",
-    "ingested_at",
-    "source",
-    "reply_to",
-    "schema_version",
-)
+# A new-form fragment's editable surface is a **closed allowlist**: exactly the
+# factual fields the CLI exposes for it. Everything else — identity, words,
+# interpretation, weather, or any unknown key — is refused with ``E0505``:
+# a correction is added as a note (`fragment note`), and interpretation or the
+# day's weather belongs to the digest, never to an in-place edit of the user's
+# own words. Keeping this closed (not a blocklist) means CLI and Python
+# callers cannot drift apart and a malformed value cannot sneak in under a
+# key the blocklist never anticipated.
+_NEW_FORM_FRAGMENT_ALLOWED_EDIT_FIELDS = frozenset({"location", "date", "links", "attachments"})
 
-# Interpretation is the digest's job, never an in-place edit of a raw
-# fragment: these fields would attach the host agent's reading to the user's
-# own words. `weather` is the same backfill for the day.
+# Disallowed keys that spell one of these names get the refusal that names
+# their proper route (the digest) instead of the generic allowlist refusal.
 _FRAGMENT_INTERPRETIVE_FIELDS = (
     "title",
     "topic",
@@ -324,6 +318,7 @@ _FRAGMENT_INTERPRETIVE_FIELDS = (
     "abstract",
     "project",
     "people",
+    "weather",
 )
 
 _FRAGMENT_NOTE_HINT = "a fragment's words are not edited; add a correction with `fragment note`"
@@ -380,28 +375,30 @@ def _locked_request_refusal(  # noqa: C901 - flat refusal ladder, one branch per
     keep the no-content-smuggle rule and the coupled location/weather rule.
     ``kind`` is frozen on every journal file: setting, replacing, clearing or
     removing it through ``frontmatter_updates`` fails closed.
+
+    A new-form fragment accepts a **closed allowlist** of factual fields
+    (``location`` / ``date`` / ``links`` / ``attachments``) and refuses every
+    other key with ``E0505`` — identity, interpretation, weather, or any key
+    the blocklists never anticipated (so a malformed value cannot sneak in
+    under an unknown name either).
     """
     if journal_is_new_form_fragment:
         if replace_content is not None or append_content is not None:
             return _fragment_words_refusal(
                 journal_path, "A fragment's own words cannot be replaced or appended"
             )
-        blocked_field = next(
-            (key for key in _FRAGMENT_IDENTITY_FIELDS if key in frontmatter_updates), None
+        disallowed_field = next(
+            (
+                key
+                for key in frontmatter_updates
+                if key not in _NEW_FORM_FRAGMENT_ALLOWED_EDIT_FIELDS
+            ),
+            None,
         )
-        if blocked_field is not None:
-            return _fragment_words_refusal(
-                journal_path,
-                f"The '{blocked_field}' field of a fragment cannot be updated",
-                field=blocked_field,
-            )
-        interpretive_field = next(
-            (key for key in _FRAGMENT_INTERPRETIVE_FIELDS if key in frontmatter_updates), None
-        )
-        if interpretive_field is not None:
-            return _fragment_interpretation_refusal(journal_path, interpretive_field)
-        if "weather" in frontmatter_updates:
-            return _fragment_interpretation_refusal(journal_path, "weather")
+        if disallowed_field is not None:
+            if disallowed_field in _FRAGMENT_INTERPRETIVE_FIELDS:
+                return _fragment_interpretation_refusal(journal_path, disallowed_field)
+            return _fragment_field_refusal(journal_path, disallowed_field)
         # 新形态 fragment 的 location 修改不再强制同步 weather。
         return None
 
@@ -444,6 +441,28 @@ def _fragment_words_refusal(
         details,
         "Leave the fragment's words unchanged; add the correction as a note"
         " with `fragment note`",
+    )
+
+
+def _fragment_field_refusal(journal_path: Path, field: Any) -> Dict[str, Any]:
+    """The E0505 envelope for any key outside a raw fragment's editable allowlist.
+
+    The allowlist is closed (``location`` / ``date`` / ``links`` /
+    ``attachments``), so this catches identity fields, stored bookkeeping the
+    tools own, and any unknown key alike: a raw fragment keeps its original
+    words and facts, corrections are notes, and interpretation belongs in the
+    digest.
+    """
+    logger.warning(f"拒绝编辑原始 fragment 的不可编辑字段：{field!r}")
+    return create_error_response(
+        ErrorCode.FRAGMENT_WORDS_IMMUTABLE,
+        f"The '{field}' field of a raw fragment cannot be edited: a raw fragment"
+        " accepts only its factual fields (location, date, links, attachments);"
+        f" {_FRAGMENT_NOTE_HINT}, and interpretation and the day's weather belong"
+        " in the day's `digest`",
+        {"path": str(journal_path), "field": field},
+        "Edit only the fragment's factual fields; add corrections with"
+        " `fragment note` and interpretation with `digest write`",
     )
 
 

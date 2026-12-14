@@ -64,11 +64,19 @@ def check_no_journal_streak(context: dict) -> list[Event]:
     ``edit``, ``fragment note``, ``migrate``, or a backup/restore that touches
     files must not reset the streak. The date comes from this call's shared
     scan, so the Journals tree is not walked a second time.
+
+    An incomplete scan emits nothing: unreadable paths may hold the real
+    newest journal, so a streak computed from the readable remainder would be
+    a confident event built on unknown data.
     """
     if not context.get("journals_dir"):
         return []
 
-    latest_date = latest_journal_date(item.path for item in _fragment_stats(context).stats)
+    scan = _fragment_stats(context)
+    if scan.unreadable_paths:
+        return []
+
+    latest_date = latest_journal_date(item.path for item in scan.stats)
     days_since = days_since_journal_date(latest_date)
     if days_since is not None and days_since >= NO_JOURNAL_THRESHOLD_DAYS:
         return [

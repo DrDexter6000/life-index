@@ -98,3 +98,58 @@ class TestDataDirectoryJournalFreshness:
         assert check["journal_count"] == 1
         assert check["last_journal_date"] is None
         assert check["days_since_last_journal"] is None
+
+
+class TestDataDirectoryScanCompleteness:
+    """sol audit 8: the freshness answer says when its scan was incomplete."""
+
+    def test_complete_scan_reports_scan_complete_true(self, tmp_path):
+        data_dir, journals_dir = _make_archive(tmp_path, [_fragment_path("2026-01-01")])
+
+        check, issue = _check_data_dir(data_dir=data_dir, journals_dir=journals_dir)
+
+        assert check["scan_complete"] is True
+        assert check["status"] == "ok"
+        assert "unreadable_paths" not in check
+        assert check["days_since_last_journal"] is not None
+        assert issue == ""
+
+    def test_incomplete_scan_warns_and_hides_freshness(self, tmp_path, monkeypatch):
+        """Unreadable paths may hold the newest journal: warning, days unknown."""
+        import tools.health as health_module
+        from tools.lib.journal_files import JournalFileScan, JournalFileStat
+
+        data_dir, journals_dir = _make_archive(tmp_path, [])
+        data_dir.mkdir(parents=True, exist_ok=True)
+        blocked = journals_dir / "2026" / "03"
+        kept = journals_dir / "2026" / "01" / "life-index_2026-01-01_001.md"
+
+        def fake_scan(_journals_dir):
+            return JournalFileScan(
+                stats=(JournalFileStat(path=kept, mtime=0.0, size=10),),
+                unreadable_paths=(blocked,),
+            )
+
+        monkeypatch.setattr(health_module, "scan_journal_files", fake_scan)
+        check, issue = _check_data_dir(data_dir=data_dir, journals_dir=journals_dir)
+
+        assert check["scan_complete"] is False
+        assert check["status"] == "warning"
+        # Counts and date come from the same scan's readable remainder...
+        assert check["journal_count"] == 1
+        assert check["last_journal_date"] == "2026-01-01"
+        # ...but the staleness number is explicitly unknown, not stale.
+        assert check["days_since_last_journal"] is None
+        assert check["unreadable_paths"] == [str(blocked)]
+        assert "could not be read" in issue
+        assert str(journals_dir) in issue
+
+    def test_empty_scan_is_complete_not_incomplete(self, tmp_path):
+        data_dir, journals_dir = _make_archive(tmp_path, [])
+
+        check, _issue = _check_data_dir(data_dir=data_dir, journals_dir=journals_dir)
+
+        assert check["scan_complete"] is True
+        assert check["journal_count"] == 0
+        assert check["last_journal_date"] is None
+        assert check["days_since_last_journal"] is None

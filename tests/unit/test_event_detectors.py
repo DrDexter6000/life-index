@@ -523,3 +523,46 @@ class TestIndexStaleDetector:
 
         events = check_index_stale({"data_dir": tmp_path, "journals_dir": tmp_path / "Journals"})
         assert not any(e.type == "index_stale" for e in events)
+
+
+class TestNoJournalStreakScanCompleteness:
+    """sol audit 8: an incomplete scan never emits a confident streak event."""
+
+    def test_incomplete_scan_emits_no_streak_event(self, tmp_path: Path, monkeypatch):
+        """Unreadable paths may hide the real newest journal: emit nothing."""
+        import tools.lib.event_detectors as event_detectors
+        from tools.lib.event_detectors import check_no_journal_streak
+        from tools.lib.journal_files import JournalFileScan, JournalFileStat
+
+        journals_dir = tmp_path / "Journals"
+        date_text = _fragment_days_ago(10)
+        TestNoJournalStreakDetector._write_fragment(journals_dir, date_text)
+
+        def fake_scan(_journals_dir):
+            return JournalFileScan(
+                stats=(
+                    JournalFileStat(
+                        path=journals_dir / "2026" / "03" / "life-index_2026-03-01_001.md",
+                        mtime=0.0,
+                        size=1,
+                    ),
+                ),
+                unreadable_paths=(journals_dir / "2026" / "03",),
+            )
+
+        monkeypatch.setattr(event_detectors, "scan_journal_files", fake_scan)
+
+        assert check_no_journal_streak({"journals_dir": journals_dir}) == []
+
+    def test_complete_scan_still_emits_the_streak_event(self, tmp_path: Path):
+        """Same archive without unreadable paths: the event fires as before."""
+        from tools.lib.event_detectors import check_no_journal_streak
+
+        journals_dir = tmp_path / "Journals"
+        date_text = _fragment_days_ago(10)
+        TestNoJournalStreakDetector._write_fragment(journals_dir, date_text)
+
+        events = check_no_journal_streak({"journals_dir": journals_dir})
+
+        assert len(events) == 1
+        assert events[0].data == {"days": 10, "last_journal_date": date_text}

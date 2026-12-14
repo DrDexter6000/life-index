@@ -33,7 +33,11 @@ from ..lib.entry_id import classify_stored_entry_id
 from ..lib.errors import ErrorCode
 from ..lib.fragment_notes import split_fragment_notes
 from ..lib.frontmatter import parse_frontmatter
-from ..lib.journal_files import JournalFileKind, iter_journal_files_of_kind
+from ..lib.journal_files import (
+    JournalFileKind,
+    digest_date_from_filename,
+    iter_journal_files_of_kind,
+)
 from ..lib.paths import get_journals_dir
 from ..lib.revisions import list_digest_revisions
 from .attribution import Attribution, attribute_fragment, parse_day_boundary
@@ -239,11 +243,14 @@ def _parent_folder(entry: Mapping[str, Any]) -> str:
 def is_misfiled(record: FragmentInput, day_boundary: str = DEFAULT_DAY_BOUNDARY) -> bool:
     """Whether a fragment sits outside its attributed day's own folder window.
 
-    Such a fragment is invisible to ``scan_day``, so it is never part of the
-    day for a write, a staleness report or a pending entry; ``pending`` lists it
-    in ``misfiled`` instead. ``day_boundary`` must be the same boundary the
-    record's attribution was computed under (the boundary of the scan that
-    produced it).
+    The folder rule is the immediate parent: a fragment filed in a nested
+    subdirectory of a month folder (``Journals/YYYY/MM/import/``) is as
+    invisible to ``scan_day`` as one in a foreign month — its physical
+    ``folder_month`` is not the day's canonical folder key — so it is never
+    part of the day for a write, a staleness report or a pending entry;
+    ``pending`` lists it in ``misfiled`` instead. ``day_boundary`` must be the
+    same boundary the record's attribution was computed under (the boundary of
+    the scan that produced it).
     """
     day = record.attribution.day
     folder_month = record.attribution.folder_month
@@ -277,6 +284,13 @@ def scan_day(day: str, day_boundary: str) -> DaySnapshot:
         for path in iter_journal_files_of_kind(
             folder, (JournalFileKind.FRAGMENT,), walk_unreadable
         ):
+            if path.parent != folder:
+                # The day's fragments sit directly in the month folder. The
+                # shared walk recurses, so a fragment in a nested
+                # subdirectory (``Journals/YYYY/MM/import/``) is skipped
+                # here — and reported as ``misfiled`` by ``digest pending``
+                # — so the two commands agree about the day.
+                continue
             item = _read_day_candidate(path, day, day_boundary, problems)
             if item is not None:
                 inputs.append(item)
@@ -600,16 +614,89 @@ def _read_archive_candidate(
 # ---------------------------------------------------------------------------
 
 
-def existing_digest_report(day: str) -> dict[str, Any] | None:
+def day_digest_placement_problems(
+    day: str, rel_paths: Sequence[str]
+) -> list[dict[str, Any]]:
+    """The placement / duplicate problems of one day's digest rel_paths.
+
+    The one decision rule behind :func:`find_day_digest_conflicts`, kept pure
+    so a reader that already walked the archive (``digest pending``) reaches
+    the same verdict from its own walk without a second one:
+
+    - ``misplaced_digest``: a ``digest_<day>.md`` outside its canonical month
+      folder — the day has a digest, just not where the tools read or write;
+    - ``duplicate_day_digest``: several ``digest_<day>.md`` files claim the
+      day — none is silently picked.
+    """
+    canonical = rel_path_of(digest_path(day))
+    problems: list[dict[str, Any]] = []
+    misplaced = sorted(path for path in rel_paths if path != canonical)
+    if misplaced:
+        problems.append(
+            {"kind": "misplaced_digest", "paths": misplaced, "expected": canonical}
+        )
+    if len(rel_paths) > 1:
+        problems.append({"kind": "duplicate_day_digest", "paths": sorted(rel_paths)})
+    return problems
+
+
+def find_day_digest_conflicts(day: str) -> list[dict[str, Any]]:
+    """Placement / duplicate problems of ``day``'s digest files, from one walk.
+
+    The one shared guard for "does this day already have a digest file, and is
+    it exactly one file in its canonical ``Journals/YYYY/MM/`` folder":
+    ``digest prepare`` (through :func:`existing_digest_report`),
+    ``digest write`` and ``digest pending`` all report the same two problems
+    instead of each re-deriving them. Both are reported, never resolved. The
+    check is path-only: a misplaced or duplicated file is named even when its
+    bytes cannot be read. A file whose filename date is not a real calendar
+    date is never ``day``'s digest.
+    """
+    found: list[str] = []
+    walk_unreadable: list[Path] = []
+    for path in iter_journal_files_of_kind(
+        get_journals_dir(), (JournalFileKind.DIGEST,), walk_unreadable
+    ):
+        filename_date = digest_date_from_filename(path)
+        if filename_date is None or filename_date != day:
+            continue
+        found.append(rel_path_of(path))
+    return day_digest_placement_problems(day, found)
+
+
+def existing_digest_report(
+    day: str, *, conflicts: Sequence[Mapping[str, Any]] | None = None
+) -> dict[str, Any] | None:
     """The ``existing`` object of the prepare envelope, or ``None``.
 
     Information only, never a precondition by itself: it carries the current
     revision's identity, its body (so a rewrite needs no second read) and
-    whatever structural problems the file carries.
+    whatever structural problems the file carries. A misplaced or duplicated
+    day digest is reported here too (``find_day_digest_conflicts``): the day
+    then has digest files, so ``existing`` is never ``null`` as if the day
+    were free to write. A caller that already computed the conflicts passes
+    them in ``conflicts`` so the archive is walked once, not twice.
     """
+    if conflicts is None:
+        conflicts = find_day_digest_conflicts(day)
     path = digest_path(day)
     if not path.exists():
-        return None
+        if not conflicts:
+            return None
+        # The day has digest files, but none at the canonical path: report
+        # them instead of pretending the day has no digest at all.
+        return {
+            "id": None,
+            "revision": None,
+            "day_boundary": None,
+            "revisions_available": [],
+            "rel_path": rel_path_of(path),
+            "file_sha256": None,
+            "written_at": None,
+            "written_by": None,
+            "body": "",
+            "problems": conflicts,
+        }
     try:
         existing = read_digest_file(path)
     except DigestFileReadError as exc:
@@ -626,8 +713,15 @@ def existing_digest_report(day: str) -> dict[str, Any] | None:
             "written_at": None,
             "written_by": None,
             "body": "",
-            "problems": [{"kind": "unreadable_file", "detail": str(exc)}],
+            "problems": [
+                {"kind": "unreadable_file", "detail": str(exc)},
+                *conflicts,
+            ],
         }
+    existing_problems: list[dict[str, Any]] = [
+        dict(problem) for problem in existing.problems
+    ]
+    existing_problems.extend(dict(conflict) for conflict in conflicts)
     return {
         "id": existing.id,
         "revision": existing.revision,
@@ -641,7 +735,7 @@ def existing_digest_report(day: str) -> dict[str, Any] | None:
         "written_at": existing.written_at,
         "written_by": existing.written_by,
         "body": existing.body,
-        "problems": [dict(problem) for problem in existing.problems],
+        "problems": existing_problems,
     }
 
 
@@ -703,7 +797,11 @@ def prepare_day(day_text: Any) -> dict[str, Any]:
             "pass --date as a calendar date in YYYY-MM-DD form",
         )
 
-    existing = existing_digest_report(day)
+    # A misplaced or duplicated day digest is a day problem in its own right:
+    # the envelope names it (and `existing` carries it too), so the day is
+    # never reported as cleanly writable while its digest files conflict.
+    conflicts = find_day_digest_conflicts(day)
+    existing = existing_digest_report(day, conflicts=conflicts)
     if existing is not None and not existing["problems"]:
         day_boundary = canonical_day_boundary(existing["day_boundary"])
     else:
@@ -716,7 +814,7 @@ def prepare_day(day_text: Any) -> dict[str, Any]:
             "day_boundary": day_boundary,
             "snapshot": snapshot.to_write_snapshot(write_snapshot_existing(existing)),
             "fragments": snapshot.to_fragments(),
-            "problems": snapshot.to_problems(),
+            "problems": [*snapshot.to_problems(), *conflicts],
             "inputs_total": len(snapshot.inputs),
             "existing": existing,
             "scan": snapshot.to_scan_dict(),
@@ -729,10 +827,12 @@ __all__ = [
     "DaySnapshot",
     "FragmentInput",
     "day_differences",
+    "day_digest_placement_problems",
     "day_month_keys",
     "day_month_folders",
     "day_records_for_boundary",
     "existing_digest_report",
+    "find_day_digest_conflicts",
     "fragment_problems",
     "prepare_day",
     "scan_archive",

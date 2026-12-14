@@ -26,10 +26,9 @@ from tools.lib.git_freshness import (
     run_git_local,
 )
 from tools.lib.journal_files import (
-    count_journal_files,
     days_since_journal_date,
-    iter_journal_files,
     latest_journal_date,
+    scan_journal_files,
 )
 from tools.lib.paths import get_journals_dir, get_user_data_dir
 from tools.lib.program_identity import get_package_version, get_program_commit
@@ -301,13 +300,21 @@ def _check_data_dir(
 
     ``data_dir`` / ``journals_dir`` are injectable so the CLI composition root
     can keep honoring its own legacy path-resolution seam.
+
+    One ``scan_journal_files`` walk supplies the journal count, the newest
+    journal date **and** the scan's completeness: when any path could not be
+    read or listed, the newest journal may live behind an unreadable path, so
+    the freshness answer is explicitly unknown and the check degrades to a
+    warning instead of certifying a stale archive as healthy.
     """
     data_dir = data_dir if data_dir is not None else get_user_data_dir()
     journals_dir = journals_dir if journals_dir is not None else get_journals_dir()
     data_exists = data_dir.exists()
-    journal_count = count_journal_files(journals_dir)
-    last_journal_date = latest_journal_date(iter_journal_files(journals_dir))
-    check = {
+    scan = scan_journal_files(journals_dir)
+    journal_count = len(scan.stats)
+    last_journal_date = latest_journal_date(item.path for item in scan.stats)
+    scan_complete = not scan.unreadable_paths
+    check: Dict[str, Any] = {
         "name": "data_directory",
         "status": "ok" if data_exists else "info",
         "path": str(data_dir),
@@ -315,11 +322,23 @@ def _check_data_dir(
         "journal_count": journal_count,
         "last_journal_date": last_journal_date,
         "days_since_last_journal": days_since_journal_date(last_journal_date),
+        "scan_complete": scan_complete,
     }
     if not data_exists:
         issue = (
             f"Data directory not found: {data_dir}. "
             "It will be created automatically on first journal write."
+        )
+    elif not scan_complete:
+        # Unreadable paths may hold the real newest journal: the staleness
+        # number would be a confident answer built on an incomplete scan.
+        check["status"] = "warning"
+        check["unreadable_paths"] = [str(path) for path in scan.unreadable_paths]
+        check["days_since_last_journal"] = None
+        issue = (
+            f"Journal scan incomplete: {len(scan.unreadable_paths)} path(s) under "
+            f"{journals_dir} could not be read, so journal_count and "
+            "days_since_last_journal may be wrong; inspect the named paths."
         )
     else:
         issue = ""

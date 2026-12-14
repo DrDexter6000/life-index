@@ -405,3 +405,93 @@ def test_rewrite_with_a_natural_day_snapshot_is_refused(isolated_data_dir: Path)
     assert result["error"]["details"]["differences"] == [
         {"kind": "day_boundary_changed", "expected": "00:00", "actual": "04:00"}
     ]
+
+
+# ---------------------------------------------------------------------------
+# sol audit 5: placement / duplicate digest conflicts guard prepare and write
+# ---------------------------------------------------------------------------
+
+
+def _place_digest(data_dir: Path, *, day: str, folder_month: str) -> Path:
+    """A syntactically valid day-digest file dropped in a given month folder."""
+    target = data_dir / "Journals" / folder_month / f"digest_{day}.md"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        "---\n"
+        "schema_version: 3\n"
+        f"date: {day}\n"
+        'kind: "digest"\n'
+        'level: "day"\n'
+        f'id: "{FRAGMENT_C_ID}"\n'
+        "revision: 1\n"
+        'day_boundary: "00:00"\n'
+        "inputs: []\n"
+        f'written_at: "{day}T10:00:00+08:00"\n'
+        "---\n\n"
+        "body\n",
+        encoding="utf-8",
+        newline="",
+    )
+    return target
+
+
+def test_prepare_surfaces_a_misplaced_digest_never_null_existing(
+    isolated_data_dir: Path,
+):
+    """A misplaced digest for the day means `existing` is not `null`."""
+    _one_fragment(isolated_data_dir)
+    misplaced = _place_digest(isolated_data_dir, day=DAY, folder_month="2026/04")
+
+    prepared = prepare_day(DAY)
+    existing = prepared["existing"]
+    assert existing is not None
+    assert existing["problems"] == [
+        {
+            "kind": "misplaced_digest",
+            "paths": [misplaced.relative_to(isolated_data_dir).as_posix()],
+            "expected": f"Journals/{DAY[:4]}/{DAY[5:7]}/digest_{DAY}.md",
+        }
+    ]
+    # The conflict is a day problem at the top level too: the day is not
+    # reported as cleanly writable while its digest files conflict.
+    assert prepared["problems"] == existing["problems"]
+    # A conflicted digest state cannot be a write precondition.
+    assert prepared["snapshot"]["existing"] is None
+
+    refused = write_digest(write_payload(prepared, _first_body()))
+    assert refused["success"] is False
+    assert refused["error"]["code"] == "E0905"
+    assert refused["error"]["details"]["problems"] == existing["problems"]
+
+
+def test_write_refuses_a_duplicate_day_digest_even_for_a_replay(
+    isolated_data_dir: Path,
+):
+    """A duplicate digest file makes the day undecidable; no second write."""
+    _one_fragment(isolated_data_dir)
+    prepared = prepare_day(DAY)
+    first = write_digest(write_payload(prepared, _first_body()))
+    assert first["success"] is True, first
+
+    duplicate = _place_digest(isolated_data_dir, day=DAY, folder_month="2026/04")
+
+    # prepare names both problems, carrying the canonical file's identity.
+    reprepared = prepare_day(DAY)
+    kinds = {problem["kind"] for problem in reprepared["existing"]["problems"]}
+    assert kinds == {"misplaced_digest", "duplicate_day_digest"}
+    assert duplicate.relative_to(isolated_data_dir).as_posix() in str(
+        reprepared["existing"]["problems"]
+    )
+    assert reprepared["existing"]["id"] == first["id"]
+
+    # Even the byte-identical replay request is refused before the replay
+    # check: the day state is undecidable, nothing is written.
+    before = digest_path(DAY).read_bytes()
+    replay = write_digest(write_payload(prepared, _first_body()))
+    assert replay["success"] is False
+    assert replay["error"]["code"] == "E0905"
+    problem_kinds = {
+        problem["kind"] for problem in replay["error"]["details"]["problems"]
+    }
+    assert problem_kinds == {"misplaced_digest", "duplicate_day_digest"}
+    assert digest_path(DAY).read_bytes() == before

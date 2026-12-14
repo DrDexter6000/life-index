@@ -211,7 +211,12 @@ def prepare_journal_metadata(
             if normalize_text_list(prepared.get(field)):
                 field_sources[field] = "user"
             continue
-        if str(prepared.get(field, "")).strip():
+        # ``None`` / whitespace-only is exactly "not provided": stringifying
+        # it would record a bogus "None" value — and a bogus "user" origin —
+        # for `location: null`.
+        raw_value = prepared.get(field)
+        value_text = "" if raw_value is None else str(raw_value).strip()
+        if value_text:
             field_sources[field] = "user"
 
     if str(prepared.get("date", "")).strip():
@@ -278,10 +283,13 @@ def prepare_journal_metadata(
     field_sources.setdefault("people", "rule")
     field_sources.setdefault("links", "rule")
     field_sources.setdefault("related_entries", "rule")
-    # An empty location has no origin to claim: neither user nor auto wrote it,
-    # so no location source is recorded at all.
+    # An empty location has no origin to claim: neither user nor auto wrote
+    # it, so no location source is recorded at all — and any source an earlier
+    # step may have claimed for it is dropped, never left stale.
     if location:
         field_sources.setdefault("location", "user")
+    else:
+        field_sources.pop("location", None)
     field_sources.setdefault("date", "auto")
     if "weather" in prepared:
         field_sources.setdefault("weather", "user")

@@ -846,3 +846,45 @@ def test_skill_and_steward_playbook_route_user_profile_session_view() -> None:
     assert "life-index index-tree navigate --from YYYY-MM --to YYYY-MM --json" in profile
     assert "--level month" not in profile
     assert "discover --range" not in profile
+
+
+def test_digest_and_steward_playbooks_teach_natural_day_and_no_config_reading() -> None:
+    """Regression (sol audit 3): day digests use the natural calendar day.
+
+    DIGEST_PLAYBOOK.md no longer describes a default ``04:00`` day boundary
+    and its ``pending`` / ``digest_problems`` bullets match the tool's actual
+    triggers; STEWARD_PLAYBOOK.md neither recommends ``digest.day_boundary``
+    nor tells the agent to read ``.life-index/config.yaml`` during onboarding.
+    Both delivered mirrors stay byte-identical to their canonical references.
+    """
+    digest_playbook = _read("references/DIGEST_PLAYBOOK.md")
+    steward = _read("references/STEWARD_PLAYBOOK.md")
+    artifacts = REPO_ROOT / "tools" / "_skill_artifacts" / "references"
+    assert (artifacts / "DIGEST_PLAYBOOK.md").read_bytes() == digest_playbook.encode("utf-8")
+    assert (artifacts / "STEWARD_PLAYBOOK.md").read_bytes() == steward.encode("utf-8")
+
+    # No default 04:00 boundary: new digests use the natural calendar day,
+    # legacy digests keep their own stored boundary.
+    assert "默认 `04:00`" not in digest_playbook
+    assert "自然日历日" in digest_playbook
+    assert "`00:00`" in digest_playbook
+    assert "自己存储的日界" in digest_playbook
+
+    # pending fires only on uncovered raw fragments; structured write
+    # journals alone never trigger it.
+    flattened_digest = " ".join(digest_playbook.split())
+    assert "未覆盖的原始碎片" in flattened_digest
+    assert "不进" in flattened_digest
+
+    # digest_problems covers unreadable, misplaced and duplicate digests.
+    assert "digest_problems" in digest_playbook
+    assert "放错位置" in digest_playbook
+    assert "同一天多份" in digest_playbook
+
+    # Steward onboarding: no direct config-file reading, no 04:00
+    # recommendation, and an explicit "no day-boundary setup needed" note.
+    assert "config.yaml" not in steward
+    assert ".life-index" not in steward
+    assert "04:00" not in steward
+    assert "自然日历日" in steward
+    assert "无需设置任何 `day_boundary`" in steward

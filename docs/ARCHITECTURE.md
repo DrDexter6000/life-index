@@ -573,7 +573,9 @@ kind)` 按文件种类给出必需字段；**读取分类由文件名决定**（
 里声明的 `kind` 决定一个 fragment 受到哪种**写入保护**：`tools/lib/journal_files.py`
 的 `is_new_form_fragment(path, frontmatter)`（文件名判定为 fragment、frontmatter
 `kind: fragment`、`id` 为非空字符串，三者同时成立）认定这是**新形态原始碎片**，
-`edit` 对它冻结正文与身份字段、拒绝解释性字段与 `weather` 回填（`E0505`，契约在
+`edit` 对它采用**封闭白名单**：只有事实字段 `location` / `date` / `links` /
+`attachments` 可改，正文、身份字段、解释性字段、`weather` 回填与任何未知键一律
+`E0505` 拒绝（契约在
 `docs/API.md` 的 edit_journal 一节）；`write` 一律拒绝 payload 里出现 `kind`
 （`write` 写出的 journal 永远不带 `kind`），也不接受 `id` / `notes_boundary`。
 完整规则只在本节描述，其他文档指向本节：
@@ -762,7 +764,15 @@ note 区损坏的文件：`fragment note` 拒绝在其后追加（E0209），原
   `digest pending` 把"放错位置"（不在自己归属日的
   `Journals/YYYY/MM/` 目录）或"一天多份"的 `digest_YYYY-MM-DD.md` 列进
   `digest_problems`（`misplaced_digest` / `duplicate_day_digest`），绝不静默
-  覆盖或取舍。
+  覆盖或取舍。两个守卫共用同一个判定函数
+  （`tools/digest/prepare.py` 的 `find_day_digest_conflicts`）：
+  `digest prepare` 经 `existing_digest_report` 把这两个问题放进 `existing.problems`
+  与顶层 `problems`（该日有 digest 文件时 `existing` **绝不为 `null`**），
+  `digest write` 在锁内、先于重放判定以 `E0905` 拒绝——日状态不可判定时连幂等
+  重放也不进行，绝不为一个日生成或移动第二份 digest 文件。文件名日期不是真实
+  日历日的 `digest_YYYY-MM-DD.md`（如 `digest_2026-02-30.md`）无法归属到任何
+  一天：`digest pending` 以 `invalid_digest_filename_date` 单独报告并继续扫描
+  其余各日，绝不因它抛错中断。
 - **字节**：UTF-8、无 BOM、只用 LF、恰好一个结尾换行。正文来自调用方（LF、去首
   尾空白），重写不重新换行、不折叠空格、不做 entity 解码。
 - **frontmatter 是封闭键集**，只写这些键：
@@ -912,7 +922,10 @@ note 区损坏的文件：`fragment note` 拒绝在其后追加（E0209），原
   的窗口**（`tools/digest/prepare.py` 的 `day_month_keys(day, day_boundary)`）：
   日界 `"00:00"` 时归属日就是墙钟日期，窗口是**单个月份目录** `{YYYY/MM}`；遗留
   digest 存储的非 `"00:00"` 日界会把凌晨碎片挪到前一天，窗口是 `{D, D+1}` 的月份
-  目录（含跨月、跨年）。扫描用共享枚举器
+  目录（含跨月、跨年）。窗口按**直接父目录**计：只有**直接**放在月份目录里的碎片
+  才是这一天的材料；嵌套子目录（如 `Journals/2026/04/import/`）里的碎片不进
+  `scan_day` / `snapshot.inputs`，`digest pending` 用同一条直接父目录规则把它列为
+  `misfiled`——`prepare` 与 `pending` 对"这一天有什么"永远一致。扫描用共享枚举器
   （`iter_journal_files_of_kind(..., unreadable=[...])`）并在无法列举、无法读取
   时**报告**而不是当成"没有"。
 - **三态日界契约**（一份 digest 的"哪一天"由它自己决定）：
@@ -930,10 +943,11 @@ note 区损坏的文件：`fragment note` 拒绝在其后追加（E0209），原
   重算归属，不重读文件。
 - **已知边界与它的报告**：单目录（`"00:00"`）窗口有一个盲点——碎片的日期字段在
   写完之后被人改过，于是它归属的日与它**物理所在**的月份对不上，不在它的归属日
-  自己的月份目录里。`digest prepare` / `digest write` 的窗口扫描**看不到**它
-  （这是窗口定义本身，不是遗漏）；发现它的责任在 `digest pending` 的全档扫描：
-  归属函数返回 `attribution.folder_month`（碎片物理所在月份），`pending` 用它和
-  归属日自己的月份目录窗口比对，不等就列为 `misfiled`（`path` /
+  自己的月份目录里；落在月份目录**嵌套子目录**里的碎片同样不在它的直接父目录
+  窗口里。`digest prepare` / `digest write` 的窗口扫描**看不到**它们
+  （这是窗口定义本身，不是遗漏）；发现它们的责任在 `digest pending` 的全档扫描：
+  归属函数返回 `attribution.folder_month`（碎片物理所在月份，按直接父目录计），
+  `pending` 用它和归属日自己的月份目录窗口比对，不等就列为 `misfiled`（`path` /
   `attributed_day` / `folder_month`），并用 `covered_by_legacy_digest` 区分两种
   情形：真放错（`null`）与被遗留非 `"00:00"` digest 的跨月窗口合法覆盖（给出
   覆盖它的 digest 的 `date` / `day_boundary` / `rel_path`）。只报告，绝不移动或
@@ -942,10 +956,23 @@ note 区损坏的文件：`fragment note` 拒绝在其后追加（E0209），原
   `snapshot.inputs` 解耦——一个无 digest 的日只有含**至少一条未覆盖的新形态原始
   碎片**（`is_new_form_fragment`）才进 pending；只含结构化 `write` journal 的日
   不进 pending（对它显式 `digest prepare` / `digest write` 仍然可用）。某条原始
-  碎片已被一个遗留非 `"00:00"` digest（其 `inputs` 点名该碎片路径）覆盖时，不得
-  在 `"00:00"` 归属日上再触发一个重复的 pending 条目（例如遗留
+  碎片已被一个**有效且位置正确**的遗留非 `"00:00"` digest 覆盖时，不得在
+  `"00:00"` 归属日上再触发一个重复的 pending 条目（例如遗留
   `digest_2026-03-31`（`"04:00"`）已覆盖 `2026-04-01T02:00:00+08:00` 的碎片，则
-  `2026-04-01` 不因此进 pending）。
+  `2026-04-01` 不因此进 pending）。覆盖是**严格**判定，一条不少：
+  1. 该 digest 的存储 `inputs` 必须以 **path 和 id 一起**点名这条碎片——只按
+     path 匹配会把"改了 id 的同一路径"误判成仍被覆盖；
+  2. 把这条碎片按该 digest 自己存储的日界**重新归属**，必须仍落在该 digest 的
+     归属日，且处于该日的目录窗口内——`02:00` 的碎片被改到 `08:00` 后不再被
+     `"04:00"` digest 覆盖，会在它的自然归属日上重新触发 pending。
+  有结构问题、放错位置或重复的 digest 一律**不参与**覆盖判定（它们已在
+  `digest_problems` 里点名，无权决定别的工作是否存在）。反向的漏报也有守卫：
+  一条原始碎片按自然日归属到 D、D 自己的有效 digest 用遗留日界且不含它、又没有
+  任何其他有效 digest 的评估窗口覆盖它时，它既不进 pending（D 有 digest）、也不进
+  任何 stale（各 digest 的日界都不含它）——`digest pending` 把它列为
+  `scan.problems` 里的一条 `orphaned_by_legacy_boundary`（`path` / `date` /
+  `legacy_digest_date`），并使 `scan.complete` 为 `false`，绝不让任何碎片在
+  "一切照旧"的报告里无声消失。
 
 ### 4.11 Digest 快照问题（digest snapshot problems）
 

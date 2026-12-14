@@ -836,7 +836,8 @@ day digest）。会成为 frontmatter 键的 payload 键（除 `content` 与 `_`
 
 - Host Agent 必须把自然语言意图翻译成结构化 CLI 参数；GUI 的设备采集值与用户编辑值也必须通过同一组结构化参数传给 Core
 - trim 后非空的结构化 `location` / `weather` 是权威值；只有空字符串、纯空白或缺失字段才分别允许配置地点默认值或基于已解析地点的天气查询
-- 配置默认地点（优先级 `LIFE_INDEX_DEFAULT_LOCATION` > `config.yaml` 的 `defaults.location`）均未配置时不存在兜底城市：`location` 以空值写入、跳过天气查询、`location_auto_filled: false`，`prepare_journal_metadata()` 的 `field_sources` 也不标记 `location` 来源；工具没有内置城市默认值
+- 配置默认地点（优先级 `LIFE_INDEX_DEFAULT_LOCATION` > `config.yaml` 的 `defaults.location`）均未配置时不存在兜底城市：`location` 以空值写入、跳过天气查询、`location_auto_filled` 为 `false`，`prepare_journal_metadata()` 的 `field_sources` 也不标记 `location` 来源；工具没有内置城市默认值
+- `location` / `weather` 取 `null` 或纯空白时视同**未提供**：`prepare_journal_metadata()` 绝不把 `str(None)` 当值——`field_sources` 不会出现 `"None"` 值或虚假的 `"user"` 来源；最终地点解析为空时，`field_sources`（在 `write_journal()` 内经副本）也不保留任何过期的 `location` 键，调用方自己的字典不被改动
 - Core 不解析正文中的 `地点` / `位置` / `location` / `天气` / `weather` marker 行来覆盖或补充字段；这些行始终作为普通正文逐字保留
 
 ### 写入与确认语义
@@ -1381,9 +1382,13 @@ archive 级工作清单：哪些天还没有 digest（`pending`）、哪些 dige
   （`is_new_form_fragment`：文件名判定为 fragment、frontmatter `kind: fragment`、
   非空 `id`）。只含结构化 `write` journal（0 条原始碎片）的日**不进** pending——
   对它显式 `digest prepare --date <D>` / `digest write` 仍然可用。某条原始碎片已被
-  一个遗留非 `"00:00"` digest（其存储 `inputs` 点名该碎片路径）覆盖时，不在
-  `"00:00"` 归属日上重复触发：例如遗留 `digest_2026-03-31`（`"04:00"`）已覆盖
-  `2026-04-01T02:00:00+08:00` 的碎片，则 `2026-04-01` 不因此进 pending。
+  一个**有效且位置正确**的遗留非 `"00:00"` digest 覆盖时，不在 `"00:00"` 归属日上
+  重复触发；覆盖是**严格**判定：该 digest 存储的 `inputs` 必须以 **path 和 id
+  一起**点名这条碎片，且把这条碎片按该 digest 自己存储的日界重新归属后仍落在
+  该 digest 的归属日（并处于其目录窗口内）。例如遗留 `digest_2026-03-31`
+  （`"04:00"`）覆盖了 `2026-04-01T02:00:00+08:00` 的碎片，则 `2026-04-01` 不因此
+  进 pending；但这条碎片后来被改到 `08:00` 或换了 id，就**不再**被覆盖——
+  `2026-04-01` 会重新出现在 pending 里。
   `fragment_count` 是该日 `snapshot.inputs` 的全部条目数（`prepare` 会读到的）；
   `raw_fragment_count` 是其中原始碎片的条数；`writable` 为 `problems == []`
   （问题的形状与 `prepare` 的 `problems` 相同，含该日窗口目录里读不出、无法归属
@@ -1399,23 +1404,34 @@ archive 级工作清单：哪些天还没有 digest（`pending`）、哪些 dige
   `problems` 同形：该日扫描不完整时它非空而 `reasons` 可以为空——那样的日不算
   `up_to_date`。
 - `misfiled` — 碎片归属日自己的窗口目录（自然日 `"00:00"` 下是归属日自己月份的
-  单个目录）不是它**物理所在**的目录，因此 `prepare` / `write` 的窗口扫描看不到
-  它。**这样的碎片只出现在这里**：它不进任何一天的 `pending` / `stale` /
-  `up_to_date_count`，否则那天会永远“过期”却无法重写。每项的
+  单个目录）不是它**物理所在**的目录（按**直接父目录**计：月份目录里的嵌套子目录，
+  如 `Journals/2026/04/import/`，同样不算该日的目录），因此 `prepare` / `write`
+  的窗口扫描看不到它。**这样的碎片只出现在这里**：它不进任何一天的 `pending` /
+  `stale` / `up_to_date_count`，否则那天会永远“过期”却无法重写。每项的
   `covered_by_legacy_digest` 区分两种情形：`null`（真放错）或一个对象
   `{"date", "day_boundary", "rel_path"}`（被遗留非 `"00:00"` digest 的跨月窗口
-  合法覆盖）。只报告，不移动任何文件。
+  按 path+id+重新归属的同一严格规则合法覆盖）。只报告，不移动任何文件。
 - `digest_problems` — 该日的 digest 文件读不成 day digest（问题 `kind` 与 `E0905`
   相同），或该日的 day digest **放错位置 / 一天多份**：`misplaced_digest`
   （`digest_YYYY-MM-DD.md` 不在它的 canonical `Journals/YYYY/MM/` 目录；`paths`
   列出放错的文件，`expected` 给出 canonical 位置）与 `duplicate_day_digest`
-  （同一天有多个 `digest_YYYY-MM-DD.md`；`paths` 列出全部，绝不静默取舍）。这些日
-  既不算 `pending` 也不算 `stale`，因为这里无法判断它们。
+  （同一天有多个 `digest_YYYY-MM-DD.md`；`paths` 列出全部，绝不静默取舍）。
+  文件名日期**不是真实日历日**的 `digest_YYYY-MM-DD.md`（如
+  `digest_2026-02-30.md`）无法归属到任何一天，也在这里单独报告：
+  `{"date": "<文件名日期>", "path", "problems": [{"kind":
+  "invalid_digest_filename_date", "path", "filename_date"}]}`，扫描继续其余各日，
+  绝不抛错。这些日既不算 `pending` 也不算 `stale`，因为这里无法判断它们。
 - `current_day` — 按自然日界 `"00:00"` 把“现在”归到的日。当前日与其他日**完全
   一样**地报告；什么时候适合写是宿主 agent 的判断，工具不添加“还太早”规则。
 - `scan.complete` 为 `false` 时答案明确不完整：`unreadable_paths` 点名列不出/读不出的
-  路径，`problems` 点名读得出但归属不到任何一天的文件（`kind` 为 `unattributable`）。
-  日清单仍包含可读的部分。
+  路径；`problems`（**全档范围**，不受 `--range` 限制）点名其余被上面的日清单漏掉的
+  文件——`kind: unattributable`（读得出但归属不到任何一天）；`kind:
+  raw_fragment_invalid_id`（frontmatter 声明 `kind: fragment` 而 `id` 缺失、空白或
+  畸形，因此不算原始碎片；`reason` 为 `missing` / `malformed`，这样的日绝不因
+  `pending: []` 而被悄悄略过）；`kind: orphaned_by_legacy_boundary`（一条原始碎片按
+  自然日归属到 D，D 自己的有效 digest 用遗留日界且不含它，又没有任何其他有效
+  digest 的评估窗口覆盖它——`date` 是归属日，`legacy_digest_date` 点名遮蔽它的那份
+  digest）。日清单仍包含可读的部分。
 
 拒绝：`--range` 形状/顺序非法 → `E0001`（`details.field = "range"`）。`pending`
 从不因为某天被卡住或某个 digest 过期而拒绝。
@@ -1428,7 +1444,9 @@ archive 级工作清单：哪些天还没有 digest（`pending`）、哪些 dige
 这一天按**自然日界 `"00:00"`** 扫描；该日已有有效存储 digest 时，改按**那个
 digest 自己存储的 `day_boundary`** 扫描（响应的 `day_boundary` 与
 `snapshot.day_boundary` 即实际所用值），因此对遗留 digest 的重写回传的正是它
-需要的前置条件。
+需要的前置条件。这一天的碎片是**直接**放在它月份目录里的碎片：嵌套子目录
+（如 `Journals/2026/04/import/`）里的碎片不进 `fragments`，由 `digest pending`
+作为 `misfiled` 报告——两条命令对"这一天有什么"完全一致。
 
 | 名称 | 类型 | 必填 | 规则 |
 |------|------|------|------|
@@ -1503,10 +1521,17 @@ digest 自己存储的 `day_boundary`** 扫描（响应的 `day_boundary` 与
   `misfiled` 用的是同一份信息）。
 - `existing`（顶层）— 该日已有 digest 时为当前修订的身份、正文与结构问题，否则
   `null`。它只是**信息**，本身不是前置条件；`revisions_available` 含当前修订；
-  `day_boundary` 是该 digest 存储的日界（有结构问题时为 `null`）。
+  `day_boundary` 是该 digest 存储的日界（有结构问题时为 `null`）。该日存在**放错
+  位置或重复**的 day digest 时 `existing` **绝不为 `null`**：其 `problems` 载有
+  `misplaced_digest` / `duplicate_day_digest` 问题（与该日文件自身的结构问题并列，
+  形状同 `pending` 的 `digest_problems[].problems`）——日上有 digest 文件这件事
+  本身就不可装作没有。
 - `snapshot.complete`（=`problems == []`）为 `false` 时 `digest write` 不会写入；
   `scan.complete` 为 `false` 表示当天的窗口目录无法列举，`scan.problems` 点名读得出
   但无法归属的候选文件（`kind` 为 `unattributable`，同时是这一天的 `problems`）。
+- 顶层 `problems` — 该日快照的碎片问题，**外加**该日 day digest 的放错/重复问题
+  （`misplaced_digest` / `duplicate_day_digest`，同 `existing.problems` 中的形状）：
+  只要该日的 digest 文件彼此冲突，这一天就不会被报告成"干净可写"。
 - `problems` 的形状与 `kind` 见 `docs/ARCHITECTURE.md`（*Digest snapshot problems*）。
 
 ### `digest write`
@@ -1532,7 +1557,10 @@ digest 自己存储的 `day_boundary`** 扫描（响应的 `day_boundary` 与
 
 读既存 digest 的一切动作都在 **journals 锁内**完成：校验 payload 形状 → 取锁
 （超时 `E0005`） → **一次性**读取既存 digest 文件（不是可读 day digest 则
-`E0905`） → 以实际评估日界（无既有 digest 恒为 `"00:00"`；有则为其存储的
+`E0905`） → **该日 digest 放错/重复检查**（`misplaced_digest` /
+`duplicate_day_digest` 则 `E0905`，先于重放判定——日状态不可判定时连幂等重放也
+拒绝，绝不为一个日生成或移动第二份 digest 文件） → 以实际评估日界（无既有 digest
+恒为 `"00:00"`；有则为其存储的
 `day_boundary`）做重放判定 → 前置条件 → 重新扫描当天并与回传快照比较 → 引用检查
 → 渲染并自检 → 发布。锁外做的检查不能证明锁内替换掉的是什么，因此重放也要取锁
 （代价很小）。
@@ -1624,6 +1652,7 @@ envelope 并置 `deduplicated: true`（`written_at`、`file_sha256` 与 payload 
 | `snapshot.inputs` 为空 | E0001 | `{"field": "snapshot.inputs", "reason": "empty_inputs"}` |
 | `snapshot.day_boundary` 不是规范 `HH:MM` | E0001 | `{"field": "snapshot.day_boundary", "value": <given>}` |
 | 既存 digest 文件不是可读 day digest | E0905 | `{"path": "<rel_path>", "problems": [{"kind": "missing_fields"｜"unexpected_fields"｜"kind_mismatch"｜"level_mismatch"｜"date_mismatch"｜"bad_id"｜"bad_revision"｜"bad_field"｜"unreadable_frontmatter"｜"unreadable_file", "fields"?: [...]}]}` |
+| 该日的 day digest 放错位置或一天多份 | E0905 | `{"path": "<canonical rel_path>", "problems": [{"kind": "misplaced_digest", "paths": [...], "expected"}, {"kind": "duplicate_day_digest", "paths": [...]}]}`（先于重放判定；绝不写入，绝不为该日生成第二份 digest） |
 | 首次写入时该日已有 digest，或发布时文件出现 | E0902 | `{"path", "reason": "digest_already_exists"｜"publish_collision", "current_revision"?, "current_id"?, "last_allocated_path"?}` |
 | 重写前置条件不成立 | E0903 | `{"path", "reason": "digest_missing"｜"id_mismatch"｜"revision_mismatch"｜"file_changed"｜"revision_sidecar_conflict", "expected": {...}, "actual": {...}}` |
 | 当天无法完整快照 | E0900 | `{"date", "problems": [<snapshot problem>], "unreadable_paths": [...]}` |
@@ -6054,16 +6083,19 @@ python -m tools.edit_journal --journal "<path>" [options]
 - `--replace-content` / `--append-content` 被拒绝，`error.code` 为 `E0505`
   （`FRAGMENT_WORDS_IMMUTABLE`），message 说明碎片原话不编辑、更正以 `fragment note`
   补记
-- 身份字段的更新被拒绝（`E0505`，`details.field` 指明字段）：`id`、`kind`、
-  `notes_boundary`、`content`、`expressed_at`、`ingested_at`、`source`、`reply_to`、
-  `schema_version`；`notes_boundary` 属于 note 机制（`fragment note`），永远不接受
-  调用方设置
+- `frontmatter_updates` 对新形态 fragment 采用**封闭白名单**：只有四个事实字段
+  **`location`、`date`、`links`、`attachments`** 可编辑（`location` 修改不要求同步
+  `weather`）。**任何其他键——包括 `id`、`kind`、`notes_boundary`、`content`、
+  `expressed_at`、`ingested_at`、`source`、`reply_to`、`schema_version`，
+  `title`、`topic`、`mood`、`tags`、`abstract`、`project`、`people`、`weather`，
+  以及 `place`、`occurred` 或任何未知键——都以 `E0505` 拒绝**（`details.field`
+  指明字段；解释性/天气键的 message 指向 `digest`，其余指向 `fragment note`）。
+  白名单是封闭的而非黑名单：CLI 与 Python `edit_journal()` 的判定完全一致，
+  畸形值（如 `place={"lat": 200}`）也在锁内被当场拒绝，绝不落到 frontmatter 里
 - 解释性元数据（`title`、`topic`、`mood`、`tags`、`abstract`、`project`、`people`）
-  与 `weather` 回填也被拒绝（`E0505`，`details.field` 指明字段）：原始碎片只保存
+  与 `weather` 回填被拒绝（`E0505`，`details.field` 指明字段）：原始碎片只保存
   用户本人的原话与事实——对原话的更正用 `fragment note` 补记，解释与当日天气属于
   当天的 `digest`
-- 其余事实性元数据（`location`、`place`、`date`、`occurred`、`links`、附件等）
-  照常可编辑；`location` 修改不要求同步 `weather`
 - legacy journal（不满足上述身份判定）保持既有规则：`location` 必须同步 `weather`，
   正文可经 `--replace-content` / `--append-content` 修改
 - **`id` 在任何文件上都不能经 `edit` 修改**：设置、替换、清空或删除存储的条目 id
@@ -6167,7 +6199,7 @@ queue，由下次搜索 preflight 或 `life-index index` 修复；`skipped` 不�
 | E0502 | 字段不识别 | ask_user |
 | E0503 | 无变更 | ask_user |
 | E0504 | 修改地点时缺少天气（legacy journal；新形态 fragment 不适用） | ask_user |
-| E0505 | 碎片原话不可编辑：新形态 fragment 的 `--replace-content` / `--append-content`、身份字段（`id` / `kind` / `notes_boundary` / `content` / `expressed_at` / `ingested_at` / `source` / `reply_to` / `schema_version`）、解释性字段（`title` / `topic` / `mood` / `tags` / `abstract` / `project` / `people`）与 `weather` 回填被拒绝；更正以 `fragment note` 补记，解释与当日天气属 `digest` | ask_user |
+| E0505 | 碎片原话不可编辑：新形态 fragment 采用封闭白名单，只有 `location` / `date` / `links` / `attachments` 可改；`--replace-content` / `--append-content` 与**任何其他键**（身份字段 `id` / `kind` / `notes_boundary` / `content` / `expressed_at` / `ingested_at` / `source` / `reply_to` / `schema_version`，解释性字段 `title` / `topic` / `mood` / `tags` / `abstract` / `project` / `people`，`weather` 回填，以及 `place` / `occurred` 等任何未知键）都以 `E0505` 拒绝；更正以 `fragment note` 补记，解释与当日天气属 `digest` | ask_user |
 | E0202 | frontmatter 无法在不丢失内容的前提下重写（`details.reason` 为 `unreadable` / `content_key_in_frontmatter` / `not_round_trippable` / `no_frontmatter_block`） | fail |
 | E0200 | **文件被替换之前**的写入失败（文件不可替换：符号链接、当前用户无权写入，或替换过程中的 IO 错误），`details.path` 为日志路径；替换之后的派生步骤失败不再返回此码，而是降级成功（见 *重写的字节保证*） | fail |
 | E0001 | 目标不是 fragment（`details.kind` 为 `digest` / `derived_index` / `unknown`，含 `.revisions/` 内的文件；字节不变、无 revision）；`frontmatter_updates` 尝试更新 `content` 键（普通 journal）；`notes_boundary` / `id` / `kind` 键在任何非新形态 fragment 的文件上同款拒绝 | ask_user |
@@ -6597,6 +6629,17 @@ reconcile 处理，不触发全量重建。`stored_source_hash` 为 `entity_grap
   today or future journal date (future dates clamp to `0` instead of going
   negative). This is the same canonical calendar-date freshness rule the
   `no_journal_streak` event uses.
+- `data.checks[name="data_directory"].scan_complete`: `true` exactly when the
+  single journals-tree walk behind `journal_count` / `last_journal_date`
+  could read and list everything. `journal_count` and `last_journal_date`
+  come from that same walk (`scan.stats`).
+  When the walk could not read or list some path(s), the check reports
+  `"status": "warning"` with `scan_complete: false`, names them in
+  `unreadable_paths`, and sets `days_since_last_journal` to `null`: unreadable
+  directories or files may hold the real newest journal, so the freshness
+  number would be a confident answer built on an incomplete scan; an issue
+  describing the incomplete scan is appended. The `no_journal_streak` event
+  follows the same rule and emits nothing from an incomplete scan.
 - `data.checks[name="entity_graph"].has_self_anchor` / `self_entity_id`:
   additive lightweight self-anchor visibility (`true` + entity id when an
   entity has `attributes.self: true`; `false` + `null` when missing/unanchored;
@@ -8885,7 +8928,7 @@ python -m tools trajectory --field weight --range 2025-01..2025-12
 
 | 事件类型 | 触发条件 | 严重级 |
 |---------|---------|--------|
-| `no_journal_streak` | 最新 fragment 文件名中的日历日期（`life-index_YYYY-MM-DD_NNN.md`，经日历校验）距今 7+ 天。新鲜度只看文件名日期，不看文件 mtime：`edit`、`fragment note`、`migrate` 或备份/恢复改动 mtime 都不会重置该事件。事件 `data` 携带 `days` 与 `last_journal_date` | info |
+| `no_journal_streak` | 最新 fragment 文件名中的日历日期（`life-index_YYYY-MM-DD_NNN.md`，经日历校验）距今 7+ 天。新鲜度只看文件名日期，不看文件 mtime：`edit`、`fragment note`、`migrate` 或备份/恢复改动 mtime 都不会重置该事件。事件 `data` 携带 `days` 与 `last_journal_date`。**扫描不完整时绝不发出**：读不出/列不出的路径里可能藏着真正最新的日志，从不基于残缺扫描发出自信的"多少天没写"事件 | info |
 | `monthly_review_due` | 有日志月份缺少生成的 `index_YYYY-MM.md`；事件给出 `life-index abstract --month YYYY-MM` | info |
 | `entity_audit_due` | entity_graph.yaml 30+ 天未修改 | low |
 | `entity_profiles_stale` | `Entities/index.md` 缺失或其 `source_hash` 与当前 `entity_graph.yaml` 不一致；事件给出 `life-index abstract --entities` | info |

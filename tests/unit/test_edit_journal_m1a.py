@@ -230,3 +230,87 @@ class TestNewFormFragmentFactualUpdatesKeepWorking:
         assert result["success"] is False
         assert result["error"]["code"] == "E0505"
         assert path.read_bytes() == before
+
+
+class TestNewFormFragmentClosedAllowlist:
+    """sol audit 2: the editable surface is a closed allowlist, not a blocklist.
+
+    Exactly ``location`` / ``date`` / ``links`` / ``attachments`` may be
+    edited; every other key — identity, interpretation, weather, or any key
+    the old blocklist never named — is refused inside the lock with ``E0505``,
+    so CLI and Python callers cannot drift apart and a malformed value cannot
+    sneak in under an unanticipated name.
+    """
+
+    @pytest.mark.parametrize(
+        "field",
+        [
+            # Identity / stored bookkeeping.
+            "id",
+            "kind",
+            "notes_boundary",
+            "content",
+            "expressed_at",
+            "ingested_at",
+            "source",
+            "reply_to",
+            "schema_version",
+            # Interpretation and the day's weather.
+            "title",
+            "topic",
+            "mood",
+            "tags",
+            "abstract",
+            "project",
+            "people",
+            "weather",
+            # Factual-looking keys outside the allowlist.
+            "place",
+            "occurred",
+            "related_entries",
+            "add_related_entries",
+            # Anything unanticipated.
+            "unknown_key",
+        ],
+    )
+    def test_any_field_outside_the_allowlist_is_refused_with_E0505(self, data_dir, field):
+        path = _new_form_fragment(data_dir)
+        before = path.read_bytes()
+
+        result = edit_journal(path, {field: "x"})
+
+        assert result["success"] is False
+        assert result["error"]["code"] == "E0505"
+        assert result["error"]["details"]["field"] == field
+        assert path.read_bytes() == before
+
+    def test_malformed_place_value_is_refused_immediately(self, data_dir):
+        """``place={"lat": 200}`` is refused in the lock, bytes unchanged."""
+        path = _new_form_fragment(data_dir)
+        before = path.read_bytes()
+
+        result = edit_journal(path, {"place": {"lat": 200}})
+
+        assert result["success"] is False
+        assert result["error"]["code"] == "E0505"
+        assert result["error"]["details"]["field"] == "place"
+        assert path.read_bytes() == before
+
+    def test_clearing_a_disallowed_field_is_refused_too(self, data_dir):
+        """Setting a key to ``None`` is still an attempt to edit that key."""
+        path = _new_form_fragment(data_dir)
+        before = path.read_bytes()
+
+        result = edit_journal(path, {"expressed_at": None})
+
+        assert result["success"] is False
+        assert result["error"]["code"] == "E0505"
+        assert result["error"]["details"]["field"] == "expressed_at"
+        assert path.read_bytes() == before
+
+    def test_the_allowlist_itself_is_exactly_the_four_factual_fields(self):
+        from tools.edit_journal import _NEW_FORM_FRAGMENT_ALLOWED_EDIT_FIELDS
+
+        assert _NEW_FORM_FRAGMENT_ALLOWED_EDIT_FIELDS == frozenset(
+            {"location", "date", "links", "attachments"}
+        )

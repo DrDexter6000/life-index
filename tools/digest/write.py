@@ -72,7 +72,13 @@ from .files import (
     success_envelope,
     verify_rendered_digest,
 )
-from .prepare import DaySnapshot, FragmentInput, day_differences, scan_day
+from .prepare import (
+    DaySnapshot,
+    FragmentInput,
+    day_differences,
+    find_day_digest_conflicts,
+    scan_day,
+)
 from .quotes import QuoteParse, parse_quotes, resolve_marker
 
 # The payload's own keys and the `digest write --help` field table share one
@@ -704,6 +710,14 @@ def _write_locked(request: WriteRequest, timer: Timer) -> dict[str, Any]:
         )
     if existing is not None and existing.problems:
         return _invalid_digest_envelope(rel_path, existing.problems)
+
+    # A misplaced or duplicated day digest means the day's digest state is
+    # undecidable: writing here would create or move a second digest file for
+    # one day. Refused before anything else — including the replay check —
+    # so a conflicted day can never be written, not even idempotently.
+    conflicts = find_day_digest_conflicts(request.day)
+    if conflicts:
+        return _invalid_digest_envelope(rel_path, conflicts)
 
     if existing is not None:
         day_boundary = canonical_day_boundary(existing.day_boundary)
