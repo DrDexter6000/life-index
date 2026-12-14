@@ -501,11 +501,7 @@ def pending_digests(range_text: Any = None) -> dict[str, Any]:
             digest_problems.append(
                 {
                     "date": day,
-                    "path": min(
-                        entry.rel_path
-                        for entry in digest_entries
-                        if entry.day == day
-                    ),
+                    "path": min(entry.rel_path for entry in digest_entries if entry.day == day),
                     "problems": [dict(problem) for problem in placement_problems[day]],
                 }
             )

@@ -490,9 +490,7 @@ def test_write_refuses_a_duplicate_day_digest_even_for_a_replay(
     replay = write_digest(write_payload(prepared, _first_body()))
     assert replay["success"] is False
     assert replay["error"]["code"] == "E0905"
-    problem_kinds = {
-        problem["kind"] for problem in replay["error"]["details"]["problems"]
-    }
+    problem_kinds = {problem["kind"] for problem in replay["error"]["details"]["problems"]}
     assert problem_kinds == {"misplaced_digest", "duplicate_day_digest"}
     assert digest_path(DAY).read_bytes() == before
 

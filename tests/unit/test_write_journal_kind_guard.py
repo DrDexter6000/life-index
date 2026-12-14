@@ -59,9 +59,7 @@ def test_write_post_render_guard_refuses_a_spoofed_kind(data_dir, monkeypatch):
     reader: a ``kind`` key there means the payload forged a file shape the
     key rules did not catch. Nothing is written.
     """
-    monkeypatch.setattr(
-        "tools.write_journal.core._payload_spells_reserved_key", lambda _data: None
-    )
+    monkeypatch.setattr("tools.write_journal.core._payload_spells_reserved_key", lambda _data: None)
 
     result = write_journal({"content": "正文", "date": "2026-01-05", "kind": "fragment"})
 

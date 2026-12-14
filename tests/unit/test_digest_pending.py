@@ -158,7 +158,7 @@ def test_a_structured_write_day_is_not_pending(isolated_data_dir: Path):
         # A structured write journal: an id but no ``kind`` field at all.
         content=(
             "---\nschema_version: 3\ntitle: A day at work\n"
-            f"id: \"{FRAGMENT_A_ID}\"\ndate: {DAY}\ntopic: [work]\n---\n\n"
+            f'id: "{FRAGMENT_A_ID}"\ndate: {DAY}\ntopic: [work]\n---\n\n'
             "Structured journal body.\n"
         ),
     )
@@ -766,9 +766,7 @@ def test_pending_is_deterministic(isolated_data_dir: Path):
 # ---------------------------------------------------------------------------
 
 
-def _write_legacy_digest(
-    data_dir: Path, *, day: str, fragment: Path, fragment_id: str
-) -> Path:
+def _write_legacy_digest(data_dir: Path, *, day: str, fragment: Path, fragment_id: str) -> Path:
     """A valid legacy ``04:00`` digest for ``day`` naming exactly one fragment."""
     target = digest_path(day)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -814,9 +812,7 @@ def test_a_legacy_covered_fragment_with_a_new_id_pends_again(isolated_data_dir: 
 
     # Same path, same time — but a different stored id.
     fragment.write_text(
-        fragment_content(
-            fragment_id=FRAGMENT_B_ID, wall="2026-04-01T02:00:00", text=FRAGMENT_TEXT
-        ),
+        fragment_content(fragment_id=FRAGMENT_B_ID, wall="2026-04-01T02:00:00", text=FRAGMENT_TEXT),
         encoding="utf-8",
         newline="",
     )
@@ -847,9 +843,7 @@ def test_a_legacy_covered_fragment_moved_out_of_the_legacy_day_pends_again(
     # Same path and id, but 08:00 now: re-attributed under 04:00 it lands on
     # 2026-04-01, not on the legacy digest's day.
     fragment.write_text(
-        fragment_content(
-            fragment_id=FRAGMENT_C_ID, wall="2026-04-01T08:00:00", text=FRAGMENT_TEXT
-        ),
+        fragment_content(fragment_id=FRAGMENT_C_ID, wall="2026-04-01T08:00:00", text=FRAGMENT_TEXT),
         encoding="utf-8",
         newline="",
     )
@@ -1020,7 +1014,7 @@ def test_a_malformed_id_kind_fragment_is_a_reported_scan_problem(isolated_data_d
         wall_day=DAY,
         seq=1,
         content=(
-            "---\nschema_version: 3\nkind: \"fragment\"\nid: \"   \"\n"
+            '---\nschema_version: 3\nkind: "fragment"\nid: "   "\n'
             f"date: {DAY}\n---\n\nblank id\n"
         ),
     )

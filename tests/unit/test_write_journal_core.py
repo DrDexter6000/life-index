@@ -2989,9 +2989,7 @@ class TestAutoDateDoesNotMutateCallerFieldSources:
             "field_sources": field_sources,
         }
 
-        with patch(
-            "tools.write_journal.core.query_weather_for_location", return_value=""
-        ):
+        with patch("tools.write_journal.core.query_weather_for_location", return_value=""):
             result = write_journal(data)
 
         assert result["success"] is True, result

@@ -184,8 +184,7 @@ def day_month_folders(day: str, day_boundary: str = DEFAULT_DAY_BOUNDARY) -> lis
     """The month folders a day's fragments may sit in under ``day_boundary``."""
     journals_dir = get_journals_dir()
     return [
-        journals_dir.joinpath(*key.split("/"))
-        for key in sorted(day_month_keys(day, day_boundary))
+        journals_dir.joinpath(*key.split("/")) for key in sorted(day_month_keys(day, day_boundary))
     ]
 
 
@@ -193,8 +192,7 @@ def day_folder_rel_paths(day: str, day_boundary: str = DEFAULT_DAY_BOUNDARY) -> 
     """The day's own folders under ``day_boundary``, as data-relative paths."""
     journals_dir = get_journals_dir()
     folders = [
-        journals_dir.joinpath(*key.split("/"))
-        for key in sorted(day_month_keys(day, day_boundary))
+        journals_dir.joinpath(*key.split("/")) for key in sorted(day_month_keys(day, day_boundary))
     ]
     return [rel_path_of(folder) for folder in folders]
 
@@ -614,9 +612,7 @@ def _read_archive_candidate(
 # ---------------------------------------------------------------------------
 
 
-def day_digest_placement_problems(
-    day: str, rel_paths: Sequence[str]
-) -> list[dict[str, Any]]:
+def day_digest_placement_problems(day: str, rel_paths: Sequence[str]) -> list[dict[str, Any]]:
     """The placement / duplicate problems of one day's digest rel_paths.
 
     The one decision rule behind :func:`scan_day_digest_conflicts`, kept pure
@@ -632,9 +628,7 @@ def day_digest_placement_problems(
     problems: list[dict[str, Any]] = []
     misplaced = sorted(path for path in rel_paths if path != canonical)
     if misplaced:
-        problems.append(
-            {"kind": "misplaced_digest", "paths": misplaced, "expected": canonical}
-        )
+        problems.append({"kind": "misplaced_digest", "paths": misplaced, "expected": canonical})
     if len(rel_paths) > 1:
         problems.append({"kind": "duplicate_day_digest", "paths": sorted(rel_paths)})
     return problems
@@ -778,9 +772,7 @@ def existing_digest_report(
                 *conflict_items,
             ],
         }
-    existing_problems: list[dict[str, Any]] = [
-        dict(problem) for problem in existing.problems
-    ]
+    existing_problems: list[dict[str, Any]] = [dict(problem) for problem in existing.problems]
     existing_problems.extend(conflict_items)
     return {
         "id": existing.id,

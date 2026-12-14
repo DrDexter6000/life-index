@@ -458,8 +458,7 @@ class TestFolderMonthOfFullRelativePath:
         from tools.digest.attribution import folder_month_of
 
         assert (
-            folder_month_of(Path("import/2026/04/life-index_2026-04-01_001.md"))
-            == "import/2026/04"
+            folder_month_of(Path("import/2026/04/life-index_2026-04-01_001.md")) == "import/2026/04"
         )
 
 

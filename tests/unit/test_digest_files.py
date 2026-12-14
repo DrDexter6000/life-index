@@ -8,6 +8,8 @@ a digest the tools match on (M1-fix2).
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from tools.digest.files import (
@@ -120,18 +122,24 @@ class TestReadDigestFile:
 
     def test_impossible_filename_date_is_a_problem_file(self, isolated_data_dir):
         """``digest_2026-02-30.md`` repeating the impossible day: reported, never matched."""
-        target = self._write_raw_digest(isolated_data_dir, day="2026-02-30", stored_date="2026-02-30")
+        target = self._write_raw_digest(
+            isolated_data_dir, day="2026-02-30", stored_date="2026-02-30"
+        )
 
         digest = read_digest_file(target)
 
         kinds = [problem["kind"] for problem in digest.problems]
         assert "date_mismatch" in kinds
         # Exactly one date problem: the stored date equals the filename date.
-        date_problems = [problem for problem in digest.problems if problem["kind"] == "date_mismatch"]
+        date_problems = [
+            problem for problem in digest.problems if problem["kind"] == "date_mismatch"
+        ]
         assert date_problems == [{"kind": "date_mismatch", "fields": ["date"]}]
 
     def test_mismatched_stored_and_filename_dates_are_both_checked(self, isolated_data_dir):
-        target = self._write_raw_digest(isolated_data_dir, day="2026-02-30", stored_date="2026-03-01")
+        target = self._write_raw_digest(
+            isolated_data_dir, day="2026-02-30", stored_date="2026-03-01"
+        )
 
         digest = read_digest_file(target)
 

@@ -86,9 +86,7 @@ def test_fragment_add_replay_is_free(isolated_data_dir: Path, monkeypatch, capsy
 # ---------------------------------------------------------------------------
 
 
-def test_edit_cli_refuses_to_touch_a_fragments_words(
-    isolated_data_dir: Path, monkeypatch, capsys
-):
+def test_edit_cli_refuses_to_touch_a_fragments_words(isolated_data_dir: Path, monkeypatch, capsys):
     added = _add_fragment(monkeypatch, capsys, "The meeting was on Monday.", "m1")
     path = isolated_data_dir / added["rel_path"]
     before = path.read_bytes()

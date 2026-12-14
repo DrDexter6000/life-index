@@ -45,9 +45,7 @@ def test_frontmatter_side_of_the_rule(frontmatter: dict, expected: bool):
 
 def test_the_filename_must_classify_as_a_fragment():
     """A digest filename never yields a new-form fragment, whatever it says."""
-    assert (
-        is_new_form_fragment(DIGEST_PATH, {"kind": "fragment", "id": "a" * 32}) is False
-    )
+    assert is_new_form_fragment(DIGEST_PATH, {"kind": "fragment", "id": "a" * 32}) is False
     assert (
         is_new_form_fragment(
             Path("Journals/2026/03/notes.md"), {"kind": "fragment", "id": "a" * 32}

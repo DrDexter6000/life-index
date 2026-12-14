@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import pytest
 
-from tools.lib.entry_id import new_entry_id
 from tools.lib.schema import (
     DIGEST_REQUIRED_FIELDS,
     SCHEMA_VERSION,
@@ -85,7 +84,9 @@ class TestDigestDateCalendarValidation:
     def test_impossible_filename_date_is_reported_without_a_stored_date(self):
         issues = validate_digest_metadata({}, filename_date="2026-02-30")
         filename_issues = [
-            issue for issue in issues if "filename date is not a real calendar date" in issue["message"]
+            issue
+            for issue in issues
+            if "filename date is not a real calendar date" in issue["message"]
         ]
         assert len(filename_issues) == 1
         assert filename_issues[0]["kind"] == "date_mismatch"

@@ -41,7 +41,9 @@ def _canonical_fragment(data_dir: Path, *, seq: int = 1, fragment_id: str = FRAG
         data_dir,
         wall_day=DAY,
         seq=seq,
-        content=fragment_content(fragment_id=fragment_id, wall=f"{DAY}T09:15:00", text=FRAGMENT_TEXT),
+        content=fragment_content(
+            fragment_id=fragment_id, wall=f"{DAY}T09:15:00", text=FRAGMENT_TEXT
+        ),
     )
 
 
@@ -119,9 +121,7 @@ def test_buried_fragment_is_misfiled_never_stale_and_never_a_rewrite_blocker(
 ):
     """With a valid digest: not stale, and a rewrite stays possible."""
     _canonical_fragment(isolated_data_dir)
-    first = _write_day_digest(
-        isolated_data_dir, f"## The day\n\n{FRAGMENT_TEXT} {marker(FRAGMENT_A_ID)}\n"
-    )
+    _write_day_digest(isolated_data_dir, f"## The day\n\n{FRAGMENT_TEXT} {marker(FRAGMENT_A_ID)}\n")
     buried = _buried_fragment(isolated_data_dir)
 
     from tools.digest.pending import pending_digests
@@ -209,9 +209,7 @@ def test_cli_write_refused_when_conflict_scan_is_incomplete(
 
     monkeypatch.setattr(prepare_module, "iter_journal_files_of_kind", flaky)
 
-    code, result = _run_cli(
-        monkeypatch, capsys, "write", "--data-file", str(payload_file)
-    )
+    code, result = _run_cli(monkeypatch, capsys, "write", "--data-file", str(payload_file))
 
     assert code == 1
     assert result["success"] is False

@@ -124,9 +124,7 @@ def folder_month_of(path: Path, *, journals_dir: Path | None = None) -> str | No
     two-folder day scan simply does not see them.
     """
     path = Path(os.path.normpath(path))
-    root = Path(
-        os.path.normpath(get_journals_dir() if journals_dir is None else journals_dir)
-    )
+    root = Path(os.path.normpath(get_journals_dir() if journals_dir is None else journals_dir))
     try:
         relative = path.relative_to(root)
     except ValueError:

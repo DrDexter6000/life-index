@@ -82,8 +82,6 @@ class TestLocationAndWeather:
         assert result["field_sources"]["location"] == "user"
 
     def test_auto_location_is_marked_auto(self, monkeypatch):
-        from tools.write_journal.prepare import get_default_location
-
         monkeypatch.setattr(
             "tools.write_journal.prepare.get_default_location", lambda: "Default City"
         )
@@ -96,9 +94,7 @@ class TestLocationAndWeather:
         monkeypatch.setattr(
             "tools.write_journal.prepare.query_weather_for_location", lambda _loc, _date: ""
         )
-        result = prepare_journal_metadata(
-            {**BASE_PAYLOAD, "location": "Chongqing, China"}
-        )
+        result = prepare_journal_metadata({**BASE_PAYLOAD, "location": "Chongqing, China"})
 
         assert "weather" not in result
         assert "weather" not in result["field_sources"]
@@ -108,9 +104,7 @@ class TestLocationAndWeather:
             "tools.write_journal.prepare.query_weather_for_location",
             lambda _loc, _date: "晴 25°C",
         )
-        result = prepare_journal_metadata(
-            {**BASE_PAYLOAD, "location": "Chongqing, China"}
-        )
+        result = prepare_journal_metadata({**BASE_PAYLOAD, "location": "Chongqing, China"})
 
         assert result["weather"] == "晴 25°C"
         assert result["field_sources"]["weather"] == "auto"

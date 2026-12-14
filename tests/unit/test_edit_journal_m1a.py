@@ -62,7 +62,7 @@ def _new_form_fragment(data_dir: Path) -> Path:
     path.write_bytes(
         (
             "---\n"
-            'schema_version: 3\n'
+            "schema_version: 3\n"
             'kind: "fragment"\n'
             f'id: "{STORED_ID}"\n'
             'expressed_at: "2026-01-05T21:30:00+08:00"\n'
@@ -129,12 +129,16 @@ class TestKindIsFrozenOnEveryJournal:
 
 
 class TestNewFormFragmentInterpretationRefused:
-    @pytest.mark.parametrize("field", ["title", "topic", "mood", "tags", "abstract", "project", "people"])
+    @pytest.mark.parametrize(
+        "field", ["title", "topic", "mood", "tags", "abstract", "project", "people"]
+    )
     def test_interpretive_field_is_refused_with_E0505(self, data_dir, field: str):
         path = _new_form_fragment(data_dir)
         before = path.read_bytes()
 
-        result = edit_journal(path, {field: ["work"] if field in ("topic", "mood", "tags", "people") else "x"})
+        result = edit_journal(
+            path, {field: ["work"] if field in ("topic", "mood", "tags", "people") else "x"}
+        )
 
         assert result["success"] is False
         assert result["error"]["code"] == "E0505"
@@ -214,7 +218,8 @@ class TestNewFormFragmentFactualUpdatesKeepWorking:
         before = path.read_bytes()
 
         result = edit_journal(
-            path, {"attachments": [{"filename": "old.png", "rel_path": "../../../attachments/x.png"}]}
+            path,
+            {"attachments": [{"filename": "old.png", "rel_path": "../../../attachments/x.png"}]},
         )
 
         assert result["success"] is False
@@ -324,6 +329,4 @@ class TestNewFormFragmentClosedAllowlist:
     def test_the_allowlist_itself_is_exactly_the_three_factual_fields(self):
         from tools.edit_journal import _NEW_FORM_FRAGMENT_ALLOWED_EDIT_FIELDS
 
-        assert _NEW_FORM_FRAGMENT_ALLOWED_EDIT_FIELDS == frozenset(
-            {"location", "date", "links"}
-        )
+        assert _NEW_FORM_FRAGMENT_ALLOWED_EDIT_FIELDS == frozenset({"location", "date", "links"})

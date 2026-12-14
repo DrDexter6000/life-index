@@ -34,7 +34,9 @@ def _one_fragment(data_dir: Path) -> Path:
         data_dir,
         wall_day=DAY,
         seq=1,
-        content=fragment_content(fragment_id=FRAGMENT_A_ID, wall=f"{DAY}T09:15:00", text=FRAGMENT_TEXT),
+        content=fragment_content(
+            fragment_id=FRAGMENT_A_ID, wall=f"{DAY}T09:15:00", text=FRAGMENT_TEXT
+        ),
     )
 
 
@@ -129,7 +131,7 @@ def test_existing_digest_gains_the_incomplete_problem_when_it_exists(
 
 def test_find_day_digest_conflicts_delegates_to_the_scan(isolated_data_dir: Path):
     """The backward-compatible helper still reports placement conflicts."""
-    from tools.digest.files import digest_metadata, digest_path, render_digest
+    from tools.digest.files import digest_metadata, render_digest
 
     _one_fragment(isolated_data_dir)
     misplaced_dir = isolated_data_dir / "Journals" / "2026" / "04"
