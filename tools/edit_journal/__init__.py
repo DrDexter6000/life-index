@@ -67,6 +67,7 @@ from ..lib.workflow_signals import (
 )
 from ..lib.revisions import save_revision_bytes
 from ..lib.pending_writes import mark_pending
+from ..lib.schema import fragment_date_problem
 from ..lib.text_normalize import normalize_text_list
 from ..write_journal.attachments import process_attachments
 from ..write_journal.index_updater import (
@@ -299,14 +300,16 @@ def _not_round_trippable_refusal(journal_path: Path) -> Dict[str, Any]:
 
 
 # A new-form fragment's editable surface is a **closed allowlist**: exactly the
-# factual fields the CLI exposes for it. Everything else — identity, words,
-# interpretation, weather, or any unknown key — is refused with ``E0505``:
-# a correction is added as a note (`fragment note`), and interpretation or the
-# day's weather belongs to the digest, never to an in-place edit of the user's
-# own words. Keeping this closed (not a blocklist) means CLI and Python
-# callers cannot drift apart and a malformed value cannot sneak in under a
-# key the blocklist never anticipated.
-_NEW_FORM_FRAGMENT_ALLOWED_EDIT_FIELDS = frozenset({"location", "date", "links", "attachments"})
+# factual fields the CLI exposes for it (`--set-location` / `--set-date` /
+# `--set-links`). Everything else — identity, words, interpretation, weather,
+# or any unknown key — is refused with ``E0505``: a correction is added as a
+# note (`fragment note`), and interpretation or the day's weather belongs to
+# the digest, never to an in-place edit of the user's own words. Keeping this
+# closed (not a blocklist) and identical on both callers means CLI and Python
+# callers cannot drift apart, and a malformed value cannot sneak in under a
+# key the blocklist never anticipated (values and deletion rules are validated
+# inside the lock by :func:`_locked_request_refusal`).
+_NEW_FORM_FRAGMENT_ALLOWED_EDIT_FIELDS = frozenset({"location", "date", "links"})
 
 # Disallowed keys that spell one of these names get the refusal that names
 # their proper route (the digest) instead of the generic allowlist refusal.
@@ -377,10 +380,16 @@ def _locked_request_refusal(  # noqa: C901 - flat refusal ladder, one branch per
     removing it through ``frontmatter_updates`` fails closed.
 
     A new-form fragment accepts a **closed allowlist** of factual fields
-    (``location`` / ``date`` / ``links`` / ``attachments``) and refuses every
-    other key with ``E0505`` — identity, interpretation, weather, or any key
-    the blocklists never anticipated (so a malformed value cannot sneak in
-    under an unknown name either).
+    (``location`` / ``date`` / ``links`` — exactly the fields the CLI exposes)
+    and refuses every other key with ``E0505`` — identity, interpretation,
+    weather, or any key the blocklists never anticipated (so a malformed value
+    cannot sneak in under an unknown name either). Values and deletion rules
+    are validated here too, inside the lock, before any file rewrite: the
+    fragment's only required field (``date``) can be neither deleted nor set
+    to a non-date, ``location`` deletes only via an empty value and otherwise
+    stays a single-line string, and ``links`` deletes via an empty value and
+    otherwise stays a comma-separated string or a list of single-line
+    strings.
     """
     if journal_is_new_form_fragment:
         if replace_content is not None or append_content is not None:
@@ -399,6 +408,9 @@ def _locked_request_refusal(  # noqa: C901 - flat refusal ladder, one branch per
             if disallowed_field in _FRAGMENT_INTERPRETIVE_FIELDS:
                 return _fragment_interpretation_refusal(journal_path, disallowed_field)
             return _fragment_field_refusal(journal_path, disallowed_field)
+        value_refusal = _fragment_field_value_refusal(journal_path, frontmatter_updates)
+        if value_refusal is not None:
+            return value_refusal
         # 新形态 fragment 的 location 修改不再强制同步 weather。
         return None
 
@@ -444,26 +456,131 @@ def _fragment_words_refusal(
     )
 
 
+def _fragment_field_value_refusal(
+    journal_path: Path, frontmatter_updates: Dict[str, Any]
+) -> Optional[Dict[str, Any]]:
+    """The E0001 envelope when an allowed fragment field carries an invalid value.
+
+    Runs inside the lock, before any file rewrite, so a fragment's stored
+    facts can never be corrupted by a type the allowlist's key check does not
+    see: the required ``date`` can be neither deleted nor set to a
+    non-calendar value (``tools.lib.schema.fragment_date_problem`` is the one
+    shared rule), ``location`` deletes only via an empty value and otherwise
+    stays a single-line string, and ``links`` deletes via an empty value and
+    otherwise stays a comma-separated string or a list of single-line
+    strings.
+    """
+    if "date" in frontmatter_updates:
+        problem = fragment_date_problem(frontmatter_updates["date"])
+        if problem is not None:
+            logger.warning(f"拒绝 fragment date 修改：{problem}")
+            return create_error_response(
+                ErrorCode.INVALID_INPUT,
+                f"the fragment's 'date' field cannot be set to this value: {problem}",
+                {"path": str(journal_path), "field": "date"},
+                "Pass a real calendar date (YYYY-MM-DD, optionally a time);"
+                " the fragment was not changed",
+            )
+
+    location = frontmatter_updates.get("location")
+    if location is not None and location != "":
+        if not isinstance(location, str) or "\n" in location or "\r" in location:
+            logger.warning(f"拒绝 fragment location 修改：{type(location).__name__}")
+            return create_error_response(
+                ErrorCode.INVALID_INPUT,
+                "the fragment's 'location' field must be a single-line string"
+                " (or an empty value to delete it)",
+                {"path": str(journal_path), "field": "location"},
+                "Pass one line of text, or an empty value to delete the field;"
+                " the fragment was not changed",
+            )
+
+    links = frontmatter_updates.get("links")
+    if links is not None and links != "" and links != []:
+        if isinstance(links, str):
+            # The apply step comma-splits a string, so a multiline string can
+            # only produce multiline items: refused here, inside the lock.
+            if "\n" in links or "\r" in links:
+                logger.warning("拒绝 fragment links 修改：逗号分隔字符串携带换行")
+                return create_error_response(
+                    ErrorCode.INVALID_INPUT,
+                    "the fragment's 'links' field must be a comma-separated string or"
+                    " a list of single-line strings (or an empty value to delete it)",
+                    {"path": str(journal_path), "field": "links"},
+                    "Pass comma-separated links or a list of strings, or an empty"
+                    " value to delete the field; the fragment was not changed",
+                )
+        elif isinstance(links, list):
+            bad_index = next(
+                (
+                    index
+                    for index, item in enumerate(links)
+                    if not isinstance(item, str) or "\n" in item or "\r" in item
+                ),
+                None,
+            )
+            if bad_index is not None:
+                logger.warning(f"拒绝 fragment links 修改：第 {bad_index} 项不是单行字符串")
+                return create_error_response(
+                    ErrorCode.INVALID_INPUT,
+                    "the fragment's 'links' field must be a comma-separated string or"
+                    " a list of single-line strings (or an empty value to delete it)",
+                    {"path": str(journal_path), "field": "links"},
+                    "Pass comma-separated links or a list of strings, or an empty"
+                    " value to delete the field; the fragment was not changed",
+                )
+        else:
+            logger.warning(f"拒绝 fragment links 修改：{type(links).__name__}")
+            return create_error_response(
+                ErrorCode.INVALID_INPUT,
+                "the fragment's 'links' field must be a comma-separated string or"
+                " a list of single-line strings (or an empty value to delete it)",
+                {"path": str(journal_path), "field": "links"},
+                "Pass comma-separated links or a list of strings, or an empty"
+                " value to delete the field; the fragment was not changed",
+            )
+    return None
+
+
 def _fragment_field_refusal(journal_path: Path, field: Any) -> Dict[str, Any]:
     """The E0505 envelope for any key outside a raw fragment's editable allowlist.
 
-    The allowlist is closed (``location`` / ``date`` / ``links`` /
-    ``attachments``), so this catches identity fields, stored bookkeeping the
-    tools own, and any unknown key alike: a raw fragment keeps its original
-    words and facts, corrections are notes, and interpretation belongs in the
-    digest.
+    The allowlist is closed (``location`` / ``date`` / ``links`` — exactly the
+    factual fields the CLI exposes), so this catches identity fields, stored
+    bookkeeping the tools own, attachments, and any unknown key alike: a raw
+    fragment keeps its original words and facts, corrections are notes, and
+    interpretation belongs in the digest.
     """
     logger.warning(f"拒绝编辑原始 fragment 的不可编辑字段：{field!r}")
     return create_error_response(
         ErrorCode.FRAGMENT_WORDS_IMMUTABLE,
         f"The '{field}' field of a raw fragment cannot be edited: a raw fragment"
-        " accepts only its factual fields (location, date, links, attachments);"
+        " accepts only its factual fields (location, date, links);"
         f" {_FRAGMENT_NOTE_HINT}, and interpretation and the day's weather belong"
         " in the day's `digest`",
         {"path": str(journal_path), "field": field},
         "Edit only the fragment's factual fields; add corrections with"
         " `fragment note` and interpretation with `digest write`",
     )
+
+
+def _normalize_fragment_field_updates(frontmatter_updates: Dict[str, Any]) -> Dict[str, Any]:
+    """A new copy of ``frontmatter_updates`` with fragment deletions normalized.
+
+    A whitespace-only ``location`` value means "delete the field": it maps to
+    ``""`` (the deletion sentinel the serializer already treats as a removal)
+    so a fragment never carries a whitespace-only fact, and an empty ``links``
+    list is a clearing form too — it maps to the same sentinel instead of
+    storing an empty list. The caller's own dict is never touched — this
+    returns a fresh mapping.
+    """
+    normalized = dict(frontmatter_updates)
+    location = normalized.get("location")
+    if isinstance(location, str) and not location.strip():
+        normalized["location"] = ""
+    if normalized.get("links") == []:
+        normalized["links"] = ""
+    return normalized
 
 
 def _fragment_interpretation_refusal(journal_path: Path, field: str) -> Dict[str, Any]:
@@ -857,9 +974,15 @@ def edit_journal(  # noqa: C901 - flat commit + post-commit ladder
                 journal_is_new_form_fragment = is_new_form_fragment(
                     journal_path, locked_frontmatter
                 )
+                # 新形态 fragment 的删除值（空白 location → ""）先归一到一份
+                # 副本上：拒绝检查与实际应用看同一份数据，调用方的字典不动。
+                if journal_is_new_form_fragment:
+                    fragment_updates = _normalize_fragment_field_updates(frontmatter_updates)
+                else:
+                    fragment_updates = frontmatter_updates
                 refusal = _locked_request_refusal(
                     journal_path=journal_path,
-                    frontmatter_updates=frontmatter_updates,
+                    frontmatter_updates=fragment_updates,
                     append_content=append_content,
                     replace_content=replace_content,
                     journal_is_new_form_fragment=journal_is_new_form_fragment,
@@ -889,7 +1012,7 @@ def edit_journal(  # noqa: C901 - flat commit + post-commit ladder
                     journal_path=journal_path,
                     current_frontmatter=locked_frontmatter,
                     current_body=locked_body,
-                    frontmatter_updates=dict(frontmatter_updates),
+                    frontmatter_updates=dict(fragment_updates),
                     append_content=append_content,
                     replace_content=replace_content,
                     dry_run=dry_run,

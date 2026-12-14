@@ -24,6 +24,7 @@ rules 4-5 use the date itself.
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone, tzinfo as tzinfo_type
@@ -32,6 +33,7 @@ from typing import Any, Mapping
 
 from ..lib.journal_files import fragment_date_from_filename
 from ..lib.legacy_time import legacy_time_string
+from ..lib.paths import get_journals_dir
 
 # ``YYYY-MM-DD`` + a time, with an optional trailing offset.
 _DATETIME_TEXT_RE = re.compile(
@@ -94,15 +96,58 @@ class Attribution:
         }
 
 
-def folder_month_of(path: Path) -> str | None:
-    """The ``YYYY/MM`` folder month a fragment file physically sits in.
+def folder_month_of(path: Path, *, journals_dir: Path | None = None) -> str | None:
+    """The month-folder key a fragment file physically sits in, from its full path.
+
+    The key is derived from the file's **entire** path relative to the
+    journals directory (``get_journals_dir()``, or the explicit
+    ``journals_dir``): exactly ``Journals/YYYY/MM/<file>`` yields the
+    canonical ``YYYY/MM``; every other depth inside the journals tree yields
+    its full parent path — ``import/2026/04`` for
+    ``Journals/import/2026/04/file.md``, ``2026/04/import`` for
+    ``Journals/2026/04/import/file.md``, ``""`` for a file directly in
+    ``Journals/``. Because the day-folder windows
+    (:func:`tools.digest.prepare.day_month_keys`) contain only canonical
+    ``YYYY/MM`` strings, a fragment at any non-canonical depth is outside its
+    day's window for every reader — ``scan_day`` / ``prepare`` do not see it
+    and ``pending``'s ``misfiled`` names it — so the two can never disagree
+    about a fragment buried under an extra folder.
+
+    Paths outside the journals tree keep a two-segment fallback (the immediate
+    ``parent.parent/parent`` names) so isolated callers passing bare relative
+    ``YYYY/MM/<file>`` paths still resolve; ``None`` when even those two
+    components do not exist.
 
     Returned so a caller can tell that a fragment's folder is not the month of
     its attributed day (a fragment whose stored date was changed after it was
     written). ``digest pending``'s archive-wide pass reports those in B2b; the
     two-folder day scan simply does not see them.
     """
-    path = Path(path)
+    path = Path(os.path.normpath(path))
+    root = Path(
+        os.path.normpath(get_journals_dir() if journals_dir is None else journals_dir)
+    )
+    try:
+        relative = path.relative_to(root)
+    except ValueError:
+        relative = None
+    if relative is not None:
+        parts = relative.parts
+        if len(parts) == 3:
+            return f"{parts[0]}/{parts[1]}"
+        if len(parts) > 1:
+            # A fragment at any other depth inside the journals tree: its full
+            # parent path is never a canonical ``YYYY/MM`` key, so the day
+            # scans exclude it and the misfiled report names it.
+            return "/".join(parts[:-1])
+        # A file directly in ``Journals/``: it sits in no folder at all, and
+        # the empty key is (correctly) never one of a day's folder keys.
+        return ""
+    parts = path.parts
+    if not path.is_absolute() and len(parts) == 3:
+        return f"{parts[0]}/{parts[1]}"
+    if not path.is_absolute() and len(parts) > 3:
+        return "/".join(parts[:-1])
     month_dir = path.parent
     year_dir = month_dir.parent
     if not month_dir.name or not year_dir.name:

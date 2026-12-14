@@ -1404,8 +1404,10 @@ archive 级工作清单：哪些天还没有 digest（`pending`）、哪些 dige
   `problems` 同形：该日扫描不完整时它非空而 `reasons` 可以为空——那样的日不算
   `up_to_date`。
 - `misfiled` — 碎片归属日自己的窗口目录（自然日 `"00:00"` 下是归属日自己月份的
-  单个目录）不是它**物理所在**的目录（按**直接父目录**计：月份目录里的嵌套子目录，
-  如 `Journals/2026/04/import/`，同样不算该日的目录），因此 `prepare` / `write`
+  单个目录）不是它**物理所在**的目录（按 journals 树内的**完整相对路径**计：只有
+  `Journals/YYYY/MM/<文件>` 是 canonical 键，月份目录里的嵌套子目录
+  `Journals/2026/04/import/`、前缀目录 `Journals/import/2026/04/`、以及直接放在
+  `Journals/` 下的文件都不算该日的目录），因此 `prepare` / `write`
   的窗口扫描看不到它。**这样的碎片只出现在这里**：它不进任何一天的 `pending` /
   `stale` / `up_to_date_count`，否则那天会永远“过期”却无法重写。每项的
   `covered_by_legacy_digest` 区分两种情形：`null`（真放错）或一个对象
@@ -1516,8 +1518,10 @@ digest 自己存储的 `day_boundary`** 扫描（响应的 `day_boundary` 与
   存储原样返回（缺失为 `null`，绝不猜测）：解释仍由宿主 agent 在 digest 正文里
   做。`snapshot.inputs` 仍然严格是 `{id, path, sha256}`，不含这些字段。
 - `attribution.rule` ∈ `expressed_at | date_time | date_plus_time | date_only |
-  filename_date`；`attribution.folder_month` 是该碎片**物理所在**的月份目录
-  （`YYYY/MM`），用于看出“碎片文件夹与归属日不在同一个月”的情形（`pending` 的
+  filename_date`；`attribution.folder_month` 是该碎片**物理所在**的目录键——按
+  journals 树内的完整相对路径计，只有 `Journals/YYYY/MM/<文件>` 给出 canonical
+  `YYYY/MM`，其他任何深度给出完整父目录路径（`import/2026/04`、`2026/04/import`），
+  用于看出“碎片文件夹与归属日的目录对不上”的情形（`pending` 的
   `misfiled` 用的是同一份信息）。
 - `existing`（顶层）— 该日已有 digest 时为当前修订的身份、正文与结构问题，否则
   `null`。它只是**信息**，本身不是前置条件；`revisions_available` 含当前修订；
@@ -1525,13 +1529,20 @@ digest 自己存储的 `day_boundary`** 扫描（响应的 `day_boundary` 与
   位置或重复**的 day digest 时 `existing` **绝不为 `null`**：其 `problems` 载有
   `misplaced_digest` / `duplicate_day_digest` 问题（与该日文件自身的结构问题并列，
   形状同 `pending` 的 `digest_problems[].problems`）——日上有 digest 文件这件事
-  本身就不可装作没有。
+  本身就不可装作没有。同样地，**该日 digest 文件的冲突扫描无法完整列举归档**时
+  （有目录读不出），`existing` 也绝不为 `null`：`problems` 载有
+  `{"kind": "conflict_scan_incomplete", "unreadable_paths": [...]}`——放错的 digest
+  可能正藏在读不出的目录后面，读不出就当作"该日没有 digest"是错的。
 - `snapshot.complete`（=`problems == []`）为 `false` 时 `digest write` 不会写入；
-  `scan.complete` 为 `false` 表示当天的窗口目录无法列举，`scan.problems` 点名读得出
-  但无法归属的候选文件（`kind` 为 `unattributable`，同时是这一天的 `problems`）。
+  `scan.complete` 为 `false` 表示当天的窗口目录或该日 digest 文件的冲突扫描无法
+  完整列举（后者以 `problems` 里的 `conflict_scan_incomplete` 点名），`scan.problems`
+  点名读得出但无法归属的候选文件（`kind` 为 `unattributable`，同时是这一天的
+  `problems`）。`scan.unreadable_paths` 是两次 walk（当日碎片窗口与 digest 冲突扫描）
+  读不出路径的去重并集。
 - 顶层 `problems` — 该日快照的碎片问题，**外加**该日 day digest 的放错/重复问题
-  （`misplaced_digest` / `duplicate_day_digest`，同 `existing.problems` 中的形状）：
-  只要该日的 digest 文件彼此冲突，这一天就不会被报告成"干净可写"。
+  （`misplaced_digest` / `duplicate_day_digest`，同 `existing.problems` 中的形状）
+  与冲突扫描不完整问题（`conflict_scan_incomplete`）：只要该日的 digest 文件彼此
+  冲突、或冲突扫描无法确认归档全貌，这一天就不会被报告成"干净可写"。
 - `problems` 的形状与 `kind` 见 `docs/ARCHITECTURE.md`（*Digest snapshot problems*）。
 
 ### `digest write`
@@ -1559,8 +1570,12 @@ digest 自己存储的 `day_boundary`** 扫描（响应的 `day_boundary` 与
 （超时 `E0005`） → **一次性**读取既存 digest 文件（不是可读 day digest 则
 `E0905`） → **该日 digest 放错/重复检查**（`misplaced_digest` /
 `duplicate_day_digest` 则 `E0905`，先于重放判定——日状态不可判定时连幂等重放也
-拒绝，绝不为一个日生成或移动第二份 digest 文件） → 以实际评估日界（无既有 digest
-恒为 `"00:00"`；有则为其存储的
+拒绝，绝不为一个日生成或移动第二份 digest 文件） → **该日 digest 冲突扫描完整性
+检查**（有目录读不出、冲突扫描无法确认归档全貌时，先于重放判定以 `E0900`
+拒绝，`problems` 载 `conflict_scan_incomplete` 与 `unreadable_paths`——读不出就
+当作该日可写，等目录恢复可读时会造出重复的 day digest） → 以实际评估日界（无既有
+digest 恒为
+`"00:00"`；有则为其存储的
 `day_boundary`）做重放判定 → 前置条件 → 重新扫描当天并与回传快照比较 → 引用检查
 → 渲染并自检 → 发布。锁外做的检查不能证明锁内替换掉的是什么，因此重放也要取锁
 （代价很小）。
@@ -6083,15 +6098,23 @@ python -m tools.edit_journal --journal "<path>" [options]
 - `--replace-content` / `--append-content` 被拒绝，`error.code` 为 `E0505`
   （`FRAGMENT_WORDS_IMMUTABLE`），message 说明碎片原话不编辑、更正以 `fragment note`
   补记
-- `frontmatter_updates` 对新形态 fragment 采用**封闭白名单**：只有四个事实字段
-  **`location`、`date`、`links`、`attachments`** 可编辑（`location` 修改不要求同步
-  `weather`）。**任何其他键——包括 `id`、`kind`、`notes_boundary`、`content`、
-  `expressed_at`、`ingested_at`、`source`、`reply_to`、`schema_version`，
+- `frontmatter_updates` 对新形态 fragment 采用**封闭白名单**：只有三个事实字段
+  **`location`、`date`、`links`** 可编辑（恰为 CLI 对新形态碎片暴露的
+  `--set-location` / `--set-date` / `--set-links`；`location` 修改不要求同步
+  `weather`）。**任何其他键——包括 `attachments`、`id`、`kind`、`notes_boundary`、
+  `content`、`expressed_at`、`ingested_at`、`source`、`reply_to`、`schema_version`，
   `title`、`topic`、`mood`、`tags`、`abstract`、`project`、`people`、`weather`，
   以及 `place`、`occurred` 或任何未知键——都以 `E0505` 拒绝**（`details.field`
   指明字段；解释性/天气键的 message 指向 `digest`，其余指向 `fragment note`）。
-  白名单是封闭的而非黑名单：CLI 与 Python `edit_journal()` 的判定完全一致，
-  畸形值（如 `place={"lat": 200}`）也在锁内被当场拒绝，绝不落到 frontmatter 里
+  白名单是封闭的而非黑名单：CLI 与 Python `edit_journal()` 的判定完全一致。
+  白名单内的**值**同样在锁内、任何重写之前校验：`date` 是碎片的唯一必需字段，
+  不能清空/删除（`null` / 空串 / 纯空白）也不能写成非真实日历日期
+  （`2026-02-30`、`"not-a-date"`、非字符串都以 `E0001` 拒绝）；`location`
+  仅空值可删（纯空白字符串按空值删除处理），非空值必须是单行字符串；
+  `links` 仅空值（`null` / 空串 / 空数组）可删，非空时必须是逗号分隔字符串
+  （与 `--set-links` 相同）或单行字符串列表——违反一律 `E0001`
+  （`details.field` 指明字段），文件字节不变。畸形值（如 `place={"lat": 200}`）
+  在锁内被当场拒绝，绝不落到 frontmatter 里
 - 解释性元数据（`title`、`topic`、`mood`、`tags`、`abstract`、`project`、`people`）
   与 `weather` 回填被拒绝（`E0505`，`details.field` 指明字段）：原始碎片只保存
   用户本人的原话与事实——对原话的更正用 `fragment note` 补记，解释与当日天气属于

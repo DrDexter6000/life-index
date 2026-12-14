@@ -209,7 +209,14 @@ def _resolved_day_digest(date_text: Any, id_text: Any) -> tuple[str, DigestFile]
     found = _find_by_id(id_text)
     if isinstance(found, dict):
         return found
-    day = found.rel_path.rsplit("/", 1)[-1][len("digest_") : -len(".md")]
+    try:
+        day = parse_calendar_day(
+            found.rel_path.rsplit("/", 1)[-1][len("digest_") : -len(".md")], field="date"
+        )
+    except InvalidDigestInput:
+        # Defensive: every matched digest passed the filename shape, but show
+        # must never raise on any digest filename — refuse instead.
+        return _invalid_digest_envelope(found)
     return (day, found)
 
 

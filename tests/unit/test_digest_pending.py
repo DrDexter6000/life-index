@@ -7,7 +7,7 @@ the current day reported like any other day) and R4 from B2a.
 from __future__ import annotations
 
 import hashlib
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -405,9 +405,13 @@ def test_a_misfiled_fragment_covered_by_a_legacy_digest_says_so(isolated_data_di
 
 
 def test_pending_current_day_is_reported_like_any_other(isolated_data_dir: Path):
-    """Today is a pending day like any other; the tool adds no timing rule."""
+    """Today is a pending day like any other; the tool adds no timing rule.
+
+    The current day is computed by the same rule the tool uses (the natural
+    day boundary "00:00", no shift), so the test holds at any wall-clock hour.
+    """
     now = datetime.now().replace(microsecond=0)
-    current_day = (now - timedelta(hours=4)).date().isoformat()
+    current_day = now.date().isoformat()
     write_fragment(
         isolated_data_dir,
         wall_day=current_day,

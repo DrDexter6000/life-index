@@ -34,9 +34,14 @@ def main() -> None:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 重要规则:
-    修改地点时，必须同时提供新的天气。
+    结构化日志（write 生成，无 kind: fragment）：修改地点时，必须同时提供新的天气。
     推荐顺序：先 `life-index weather`；如果失败，可手动查询天气后，再一起传入
     --set-location 和 --set-weather。
+
+原始碎片（frontmatter 带 kind: fragment）:
+    edit 只接受事实字段 --set-location / --set-date / --set-links；
+    --set-weather 与解释性字段会被拒绝（E0505），location 修改不要求同步天气。
+    原话更正用 `life-index fragment note`；当天天气归每日整理稿（digest）。
 
 Frontmatter 重写边界 (fail-closed, 零修改):
     E0202  frontmatter 无法无损重写时整个编辑被拒绝（文件保持原样）。
@@ -51,7 +56,7 @@ Frontmatter 重写边界 (fail-closed, 零修改):
            请改用 `life-index fragment note` 记录用户确认的更正。
 
 Examples:
-    # 设置地点和天气（成对出现）
+    # 设置地点和天气（成对出现；仅适用于结构化日志）
     life-index edit --journal "Journals/2026/03/life-index_2026-03-05_001.md" \\
         --set-location "Beijing, China" --set-weather "多云"
 

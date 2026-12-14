@@ -11,7 +11,7 @@ Round 6 新增：链式迁移注册表 + MigrationResult dataclass。
 import re
 from dataclasses import dataclass as _dataclass
 from dataclasses import field as _field
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Callable
 
 from tools.lib.entry_id import is_valid_entry_id
@@ -317,8 +317,11 @@ def validate_digest_metadata(
     its only implementation.
 
     ``filename_date`` is the day the digest filename carries; when supplied,
-    the stored ``date`` must equal it. An unknown key is an issue in its own
-    right: the digest key set is closed.
+    the stored ``date`` must equal it, and both the stored date and the
+    filename date must be real calendar dates (``date.fromisoformat``) — a
+    ``digest_2026-02-30.md`` whose frontmatter repeats the impossible day is
+    a problem file, never a digest the tools match on. An unknown key is an
+    issue in its own right: the digest key set is closed.
     """
     issues: list[dict[str, str]] = []
     for key in sorted(str(item) for item in metadata):
@@ -362,12 +365,39 @@ def validate_digest_metadata(
         stored_date = metadata["date"]
         if not (isinstance(stored_date, str) and _DAY_DATE_RE.match(stored_date)):
             issues.append(_digest_issue("date_mismatch", "date", "date must be exactly YYYY-MM-DD"))
-        elif filename_date is not None and stored_date != filename_date:
+        else:
+            try:
+                date.fromisoformat(stored_date)
+            except ValueError:
+                issues.append(
+                    _digest_issue(
+                        "date_mismatch",
+                        "date",
+                        f"date is not a real calendar date: {stored_date}",
+                    )
+                )
+            if filename_date is not None and stored_date != filename_date:
+                issues.append(
+                    _digest_issue(
+                        "date_mismatch",
+                        "date",
+                        f"date {stored_date} does not match the filename date {filename_date}",
+                    )
+                )
+    # The filename date is calendar-validated too, so a digest file named for
+    # a day that does not exist is a reported problem (never a digest the
+    # tools match on) even when the stored date is absent or differs. When
+    # the stored date equals the filename date, the check above already
+    # covers the same string.
+    if filename_date is not None and filename_date != metadata.get("date"):
+        try:
+            date.fromisoformat(filename_date)
+        except ValueError:
             issues.append(
                 _digest_issue(
                     "date_mismatch",
                     "date",
-                    f"date {stored_date} does not match the filename date {filename_date}",
+                    f"filename date is not a real calendar date: {filename_date}",
                 )
             )
 
@@ -414,6 +444,41 @@ _DATE_SHAPE_RE = re.compile(
     r"^[0-9]{4}-[0-9]{2}-[0-9]{2}"
     r"(?:[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)?(?:Z|[+-][0-9]{2}:[0-9]{2})?)?$"
 )
+
+
+def fragment_date_problem(value: Any) -> str | None:
+    """Why ``value`` is not a writable fragment ``date`` value, or ``None``.
+
+    The one shared value rule for a fragment's only required field
+    (``docs/ARCHITECTURE.md`` §4.4, *每种类的必需字段*): the value must be a
+    non-empty string matching the fragment date shape (``YYYY-MM-DD``, or that
+    date joined by ``T``/a space to ``HH:MM[:SS[.fff]]``, optionally with
+    ``Z`` / ``±HH:MM``), whose ``YYYY-MM-DD`` prefix is a real calendar date
+    and whose time portion, when present, parses cleanly (``Z`` is read as
+    ``+00:00``). ``edit`` refuses a deletion or a malformed value with this
+    rule inside the file lock, so a fragment can never lose its only required
+    field or carry a date no reader can place on a day.
+    """
+    if not isinstance(value, str):
+        return f"date must be a string, not {type(value).__name__}"
+    text = value.strip()
+    if not text:
+        return "date is required and cannot be deleted: it is a fragment's only required field"
+    if not _DATE_SHAPE_RE.match(text):
+        return f"date is not a valid date or date-time: {text}"
+    try:
+        date.fromisoformat(text[:10])
+    except ValueError:
+        return f"date is not a real calendar date: {text[:10]}"
+    if len(text) > 10:
+        datetime_text = text.replace(" ", "T", 1)
+        if datetime_text.endswith("Z"):
+            datetime_text = datetime_text[:-1] + "+00:00"
+        try:
+            datetime.fromisoformat(datetime_text)
+        except ValueError:
+            return f"date's time portion does not parse cleanly: {text}"
+    return None
 
 
 def validate_metadata(

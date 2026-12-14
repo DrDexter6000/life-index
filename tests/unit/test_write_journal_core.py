@@ -2962,3 +2962,46 @@ class TestResolveLocationDropsStaleFieldSource:
         assert field_sources == {"location": "user"}
         assert result["location_used"] == "Lagos, Nigeria"
         assert not result.get("location_auto_filled", False)
+
+
+class TestAutoDateDoesNotMutateCallerFieldSources:
+    """M1-fix2: an auto-filled ``date`` never writes into the caller's dict.
+
+    ``write_journal()`` with an omitted date adds ``"date": "auto"`` to the
+    ``field_sources`` mapping it renders — on a shallow copy, so the caller's
+    own dict is exactly what it was after the call, and the rendered journal
+    carries the clean combined state (the stale ``location`` source dropped by
+    ``_resolve_location_and_weather``'s copy, the auto date present).
+    """
+
+    def test_full_write_keeps_the_callers_field_sources_dict_untouched(
+        self, isolated_data_dir, monkeypatch
+    ):
+        from tools.lib.frontmatter import parse_frontmatter
+
+        monkeypatch.setattr("tools.write_journal.core.get_default_location", lambda: "")
+        field_sources = {"location": "auto"}
+        data = {
+            "title": "Caller-owned sources",
+            "content": "Body text.",
+            "topic": "work",
+            "location": "",
+            "field_sources": field_sources,
+        }
+
+        with patch(
+            "tools.write_journal.core.query_weather_for_location", return_value=""
+        ):
+            result = write_journal(data)
+
+        assert result["success"] is True, result
+        # The caller's original dict: still exactly what was passed in — the
+        # auto date was added to the copy, not here, and the stale location
+        # source was dropped from the copy, not here.
+        assert field_sources == {"location": "auto"}
+        assert data["field_sources"] is not field_sources
+
+        # The written journal carries the clean combined state.
+        journal_path = Path(result["journal_path"])
+        metadata, _body = parse_frontmatter(journal_path.read_text(encoding="utf-8"))
+        assert metadata["field_sources"] == {"date": "auto"}

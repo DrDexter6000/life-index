@@ -29,12 +29,12 @@ from typing import Any
 from tools.lib.config import get_default_location
 from tools.lib.text_normalize import normalize_text_list
 from tools.lib.topics import VALID_TOPICS
-
-logger = logging.getLogger(__name__)
 from tools.write_journal.utils import current_local_date_iso
 from tools.write_journal.weather import normalize_location
 
 from .weather import query_weather_for_location
+
+logger = logging.getLogger(__name__)
 
 # Retained for import compatibility with older callers. Default metadata
 # preparation intentionally does not infer project from these aliases; host

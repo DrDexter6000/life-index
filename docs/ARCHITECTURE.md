@@ -573,10 +573,17 @@ kind)` 按文件种类给出必需字段；**读取分类由文件名决定**（
 里声明的 `kind` 决定一个 fragment 受到哪种**写入保护**：`tools/lib/journal_files.py`
 的 `is_new_form_fragment(path, frontmatter)`（文件名判定为 fragment、frontmatter
 `kind: fragment`、`id` 为非空字符串，三者同时成立）认定这是**新形态原始碎片**，
-`edit` 对它采用**封闭白名单**：只有事实字段 `location` / `date` / `links` /
-`attachments` 可改，正文、身份字段、解释性字段、`weather` 回填与任何未知键一律
+`edit` 对它采用**封闭白名单**：只有事实字段 `location` / `date` / `links`（恰为 CLI
+为新形态碎片暴露的 `--set-location` / `--set-date` / `--set-links`）可改，正文、身份
+字段、解释性字段、`weather` 回填、`attachments` 与任何未知键一律
 `E0505` 拒绝（契约在
-`docs/API.md` 的 edit_journal 一节）；`write` 一律拒绝 payload 里出现 `kind`
+`docs/API.md` 的 edit_journal 一节）；白名单内的值也在锁内、任何重写之前校验：
+`date` 是 fragment 唯一必需字段，不能清空/删除，也不能改成非真实日历日期
+（`tools/lib/schema.py` 的 `fragment_date_problem` 是这条值规则的唯一实现），
+`location` 只能经空值（`null` / 空串 / 纯空白）删除且非空时必须是单行字符串，
+`links` 只能经空值（`null` / 空串 / 空数组）删除且非空时必须是逗号分隔字符串或
+单行字符串列表——违反一律 `E0001`（`details.field` 指明字段），文件字节不变；
+`write` 一律拒绝 payload 里出现 `kind`
 （`write` 写出的 journal 永远不带 `kind`），也不接受 `id` / `notes_boundary`。
 完整规则只在本节描述，其他文档指向本节：
 
@@ -593,7 +600,9 @@ kind)` 按文件种类给出必需字段；**读取分类由文件名决定**（
   `revision` 是整数 ≥ 1、`date` 恰为 `YYYY-MM-DD` 且等于文件名日期、`day_boundary`
   是规范 `HH:MM`、`inputs` 的每项恰好 `{id, path, sha256}`、`written_at` 是带
   offset 的 ISO 8601 日期时间、`written_by` 是 `persona`/`harness`/`model` 中 1–3
-  个单行非空字符串。
+  个单行非空字符串。`date` 与文件名日期都必须是**真实日历日期**（`date.fromisoformat`）：
+  `digest_2026-02-30.md` 无论 frontmatter 写什么，都是一个被点名的问题文件，
+  绝不是任何工具会匹配的 digest。
 - **derived_index / unknown**：本包未定义规则，询问即抛 `ValueError`。
 - 不传 kind 时按 fragment 处理（既有调用方的默认）。
 - fragment 的 `date` 形状检查（警告级，不做日历校验）接受：`YYYY-MM-DD`，或其后

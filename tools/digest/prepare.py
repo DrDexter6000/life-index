@@ -619,7 +619,7 @@ def day_digest_placement_problems(
 ) -> list[dict[str, Any]]:
     """The placement / duplicate problems of one day's digest rel_paths.
 
-    The one decision rule behind :func:`find_day_digest_conflicts`, kept pure
+    The one decision rule behind :func:`scan_day_digest_conflicts`, kept pure
     so a reader that already walked the archive (``digest pending``) reaches
     the same verdict from its own walk without a second one:
 
@@ -640,17 +640,42 @@ def day_digest_placement_problems(
     return problems
 
 
-def find_day_digest_conflicts(day: str) -> list[dict[str, Any]]:
+@dataclass(frozen=True)
+class DigestConflictScan:
+    """One day-digest placement walk plus everything the walk could not list.
+
+    ``conflicts`` are the placement / duplicate problems of the day's digest
+    files (:func:`day_digest_placement_problems`); ``unreadable_paths`` are
+    the data-relative paths the walk could not list or inspect. A non-empty
+    ``unreadable_paths`` means the answer is partial: a misplaced day digest
+    may be hiding behind a directory that could not be read, so a caller must
+    treat the day's digest state as unknown instead of free to write.
+    """
+
+    conflicts: tuple[dict[str, Any], ...]
+    unreadable_paths: tuple[str, ...]
+
+    @property
+    def complete(self) -> bool:
+        return not self.unreadable_paths
+
+
+def scan_day_digest_conflicts(day: str) -> DigestConflictScan:
     """Placement / duplicate problems of ``day``'s digest files, from one walk.
 
     The one shared guard for "does this day already have a digest file, and is
     it exactly one file in its canonical ``Journals/YYYY/MM/`` folder":
     ``digest prepare`` (through :func:`existing_digest_report`),
-    ``digest write`` and ``digest pending`` all report the same two problems
-    instead of each re-deriving them. Both are reported, never resolved. The
-    check is path-only: a misplaced or duplicated file is named even when its
-    bytes cannot be read. A file whose filename date is not a real calendar
-    date is never ``day``'s digest.
+    ``digest write`` and ``digest pending`` all report the same problems
+    instead of each re-deriving them. Placement and duplicate conflicts are
+    reported, never resolved. The check is path-only: a misplaced or
+    duplicated file is named even when its bytes cannot be read. A file whose
+    filename date is not a real calendar date is never ``day``'s digest.
+
+    Unlike :func:`find_day_digest_conflicts`, the walk's own failures are
+    kept: every directory the walk could not list is reported in
+    ``unreadable_paths`` so a caller can fail closed instead of silently
+    treating the archive as fully seen.
     """
     found: list[str] = []
     walk_unreadable: list[Path] = []
@@ -661,30 +686,65 @@ def find_day_digest_conflicts(day: str) -> list[dict[str, Any]]:
         if filename_date is None or filename_date != day:
             continue
         found.append(rel_path_of(path))
-    return day_digest_placement_problems(day, found)
+    unreadable_paths = tuple(sorted({rel_path_of(path) for path in walk_unreadable}))
+    return DigestConflictScan(
+        conflicts=tuple(day_digest_placement_problems(day, found)),
+        unreadable_paths=unreadable_paths,
+    )
+
+
+def find_day_digest_conflicts(day: str) -> list[dict[str, Any]]:
+    """Placement / duplicate problems of ``day``'s digest files (conflicts only).
+
+    Backward-compatible view of :func:`scan_day_digest_conflicts` for callers
+    that only need the conflict list; prefer the scan itself when a caller
+    must also know whether the walk saw the whole archive.
+    """
+    return list(scan_day_digest_conflicts(day).conflicts)
 
 
 def existing_digest_report(
-    day: str, *, conflicts: Sequence[Mapping[str, Any]] | None = None
+    day: str,
+    *,
+    conflicts: Sequence[Mapping[str, Any]] | None = None,
+    conflict_unreadable: Sequence[str] | None = None,
 ) -> dict[str, Any] | None:
     """The ``existing`` object of the prepare envelope, or ``None``.
 
     Information only, never a precondition by itself: it carries the current
     revision's identity, its body (so a rewrite needs no second read) and
     whatever structural problems the file carries. A misplaced or duplicated
-    day digest is reported here too (``find_day_digest_conflicts``): the day
-    then has digest files, so ``existing`` is never ``null`` as if the day
-    were free to write. A caller that already computed the conflicts passes
-    them in ``conflicts`` so the archive is walked once, not twice.
+    day digest is reported here too (:func:`scan_day_digest_conflicts`): the
+    day then has digest files, so ``existing`` is never ``null`` as if the day
+    were free to write. A caller that already computed the conflict scan
+    passes its results in ``conflicts`` / ``conflict_unreadable`` so the
+    archive is walked once, not twice.
+
+    An incomplete conflict scan is reported like a conflict: the canonical
+    digest may be hidden behind a directory the walk could not list, so the
+    day's digest state is unknown — ``existing`` carries a
+    ``conflict_scan_incomplete`` problem (and is never ``null``) until the
+    directory becomes readable again, instead of claiming a free day.
     """
-    if conflicts is None:
-        conflicts = find_day_digest_conflicts(day)
+    if conflicts is None or conflict_unreadable is None:
+        conflict_scan = scan_day_digest_conflicts(day)
+        conflicts = conflict_scan.conflicts if conflicts is None else conflicts
+        if conflict_unreadable is None:
+            conflict_unreadable = conflict_scan.unreadable_paths
+    conflict_items: list[dict[str, Any]] = [dict(conflict) for conflict in conflicts]
+    if conflict_unreadable:
+        conflict_items.append(
+            {
+                "kind": "conflict_scan_incomplete",
+                "unreadable_paths": list(conflict_unreadable),
+            }
+        )
     path = digest_path(day)
     if not path.exists():
-        if not conflicts:
+        if not conflict_items:
             return None
-        # The day has digest files, but none at the canonical path: report
-        # them instead of pretending the day has no digest at all.
+        # The day has digest files (or the scan cannot prove it has none):
+        # report what is known instead of pretending the day has no digest.
         return {
             "id": None,
             "revision": None,
@@ -695,7 +755,7 @@ def existing_digest_report(
             "written_at": None,
             "written_by": None,
             "body": "",
-            "problems": conflicts,
+            "problems": conflict_items,
         }
     try:
         existing = read_digest_file(path)
@@ -715,13 +775,13 @@ def existing_digest_report(
             "body": "",
             "problems": [
                 {"kind": "unreadable_file", "detail": str(exc)},
-                *conflicts,
+                *conflict_items,
             ],
         }
     existing_problems: list[dict[str, Any]] = [
         dict(problem) for problem in existing.problems
     ]
-    existing_problems.extend(dict(conflict) for conflict in conflicts)
+    existing_problems.extend(conflict_items)
     return {
         "id": existing.id,
         "revision": existing.revision,
@@ -797,27 +857,49 @@ def prepare_day(day_text: Any) -> dict[str, Any]:
             "pass --date as a calendar date in YYYY-MM-DD form",
         )
 
-    # A misplaced or duplicated day digest is a day problem in its own right:
+    # A misplaced or duplicated day digest — or a conflict scan that could
+    # not list every digest directory — is a day problem in its own right:
     # the envelope names it (and `existing` carries it too), so the day is
-    # never reported as cleanly writable while its digest files conflict.
-    conflicts = find_day_digest_conflicts(day)
-    existing = existing_digest_report(day, conflicts=conflicts)
+    # never reported as cleanly writable while its digest files conflict or
+    # the archive view is partial.
+    conflict_scan = scan_day_digest_conflicts(day)
+    conflict_items: list[dict[str, Any]] = list(conflict_scan.conflicts)
+    if not conflict_scan.complete:
+        conflict_items.append(
+            {
+                "kind": "conflict_scan_incomplete",
+                "unreadable_paths": list(conflict_scan.unreadable_paths),
+            }
+        )
+    existing = existing_digest_report(
+        day,
+        conflicts=conflict_scan.conflicts,
+        conflict_unreadable=conflict_scan.unreadable_paths,
+    )
     if existing is not None and not existing["problems"]:
         day_boundary = canonical_day_boundary(existing["day_boundary"])
     else:
         day_boundary = DEFAULT_DAY_BOUNDARY
 
     snapshot = scan_day(day, day_boundary)
+    scan = snapshot.to_scan_dict()
+    # The conflict walk sees the same archive; what it could not list is part
+    # of what the scan could not see, so `scan.complete` is the AND of both
+    # walks and `unreadable_paths` their union.
+    scan["complete"] = scan["complete"] and conflict_scan.complete
+    scan["unreadable_paths"] = sorted(
+        set(scan["unreadable_paths"]) | set(conflict_scan.unreadable_paths)
+    )
     return success_envelope(
         {
             "date": day,
             "day_boundary": day_boundary,
             "snapshot": snapshot.to_write_snapshot(write_snapshot_existing(existing)),
             "fragments": snapshot.to_fragments(),
-            "problems": [*snapshot.to_problems(), *conflicts],
+            "problems": [*snapshot.to_problems(), *conflict_items],
             "inputs_total": len(snapshot.inputs),
             "existing": existing,
-            "scan": snapshot.to_scan_dict(),
+            "scan": scan,
         }
     )
 
@@ -825,6 +907,7 @@ def prepare_day(day_text: Any) -> dict[str, Any]:
 __all__ = [
     "ArchiveScan",
     "DaySnapshot",
+    "DigestConflictScan",
     "FragmentInput",
     "day_differences",
     "day_digest_placement_problems",
@@ -837,6 +920,7 @@ __all__ = [
     "prepare_day",
     "scan_archive",
     "scan_day",
+    "scan_day_digest_conflicts",
     "snapshot_inputs_by_path",
     "write_snapshot_existing",
 ]

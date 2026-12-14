@@ -375,3 +375,112 @@ def test_prepare_refuses_a_non_calendar_day(isolated_data_dir: Path, bad):
     assert prepared["success"] is False
     assert prepared["error"]["code"] == "E0001"
     assert prepared["error"]["details"]["field"] == "date"
+
+
+# ---------------------------------------------------------------------------
+# M1-fix2: the folder month is judged from the FULL path relative to the
+# journals tree — only Journals/YYYY/MM/<file> is the canonical YYYY/MM key
+# ---------------------------------------------------------------------------
+
+
+class TestFolderMonthOfFullRelativePath:
+    """``Journals/import/2026/04/file.md`` is NOT the canonical ``2026/04``."""
+
+    def test_canonical_depth_yields_the_month_key(self, isolated_data_dir):
+        from tools.digest.attribution import folder_month_of
+
+        path = isolated_data_dir / "Journals" / "2026" / "04" / "life-index_2026-04-01_001.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x\n", encoding="utf-8")
+
+        assert folder_month_of(path) == "2026/04"
+
+    def test_prefix_directory_is_the_full_relative_folder(self, isolated_data_dir):
+        from tools.digest.attribution import folder_month_of
+
+        path = (
+            isolated_data_dir
+            / "Journals"
+            / "import"
+            / "2026"
+            / "04"
+            / "life-index_2026-04-01_001.md"
+        )
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x\n", encoding="utf-8")
+
+        assert folder_month_of(path) == "import/2026/04"
+
+    def test_nested_subdirectory_is_the_full_relative_folder(self, isolated_data_dir):
+        from tools.digest.attribution import folder_month_of
+
+        path = (
+            isolated_data_dir
+            / "Journals"
+            / "2026"
+            / "04"
+            / "import"
+            / "life-index_2026-04-01_001.md"
+        )
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x\n", encoding="utf-8")
+
+        assert folder_month_of(path) == "2026/04/import"
+
+    def test_file_directly_in_journals_has_no_folder_key(self, isolated_data_dir):
+        from tools.digest.attribution import folder_month_of
+
+        path = isolated_data_dir / "Journals" / "loose-file.md"
+        path.write_text("x\n", encoding="utf-8")
+
+        assert folder_month_of(path) == ""
+
+    def test_explicit_journals_dir_overrides_the_resolved_root(self, tmp_path):
+        from tools.digest.attribution import folder_month_of
+
+        root = tmp_path / "Other-Journals"
+        path = root / "2026" / "04" / "life-index_2026-04-01_001.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x\n", encoding="utf-8")
+
+        assert folder_month_of(path, journals_dir=root) == "2026/04"
+        # An absolute path outside the declared root keeps the legacy
+        # two-segment fallback (unchanged contract for out-of-tree callers).
+        assert folder_month_of(path, journals_dir=tmp_path / "Elsewhere") == "2026/04"
+
+    def test_bare_relative_three_segment_path_resolves_as_a_month_key(self):
+        """Isolated callers passing ``2026/04/file.md`` keep the old reading."""
+        from tools.digest.attribution import folder_month_of
+
+        assert folder_month_of(Path("2026/04/life-index_2026-04-01_001.md")) == "2026/04"
+
+    def test_bare_relative_deeper_path_keeps_its_full_parent(self):
+        from tools.digest.attribution import folder_month_of
+
+        assert (
+            folder_month_of(Path("import/2026/04/life-index_2026-04-01_001.md"))
+            == "import/2026/04"
+        )
+
+
+class TestAttributionAgreesWithTheFullRelativePath:
+    """Every attribution of a buried fragment carries the non-canonical key."""
+
+    def test_buried_fragment_folder_month_is_non_canonical(self, isolated_data_dir):
+        from tests.unit.digest_test_support import write_fragment
+
+        fragment = write_fragment(
+            isolated_data_dir,
+            wall_day="2026-04-01",
+            seq=1,
+            content=fragment_content(
+                fragment_id=FRAGMENT_A_ID, wall="2026-04-01T09:15:00", text="buried"
+            ),
+            folder_month="import/2026/04",
+        )
+        metadata, _body = parse_frontmatter(fragment.read_text(encoding="utf-8"))
+
+        attribution = attribute_fragment(fragment, metadata, "00:00")
+
+        assert attribution.folder_month == "import/2026/04"
+        assert attribution.day == "2026-04-01"

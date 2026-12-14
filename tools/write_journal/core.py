@@ -1199,11 +1199,14 @@ def write_journal(data: Dict[str, Any], dry_run: bool = False) -> Dict[str, Any]
         if not date_str:
             date_str = current_local_date_iso()
             data["date"] = date_str
-            field_sources = data.get("field_sources")
-            if not isinstance(field_sources, dict):
-                field_sources = {}
-                data["field_sources"] = field_sources
-            field_sources["date"] = "auto"
+            # Shallow-copy the caller's `field_sources` before adding the auto
+            # date: the caller's own dict never gains a key from a write call
+            # (the same rule `_resolve_location_and_weather` applies when it
+            # drops a stale location source).
+            existing_sources = data.get("field_sources")
+            copied_sources = dict(existing_sources) if isinstance(existing_sources, dict) else {}
+            copied_sources["date"] = "auto"
+            data["field_sources"] = copied_sources
 
         logger.info(f"开始写入日志：date={date_str}, title={data.get('title', 'N/A')}")
 

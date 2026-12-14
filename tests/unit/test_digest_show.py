@@ -778,3 +778,113 @@ def _digest_id() -> str:
     from tools.digest.files import read_digest_file
 
     return str(read_digest_file(digest_path(DAY)).id)
+
+
+# ---------------------------------------------------------------------------
+# M1-fix2: a digest named for a day that does not exist is a problem file —
+# show refuses it with a structured envelope instead of crashing
+# ---------------------------------------------------------------------------
+
+
+def _plant_impossible_digest(data_dir: Path) -> str:
+    """``digest_2026-02-30.md`` with valid-looking frontmatter (quoted date)."""
+    digest_id = "5bad8594aa11bb22cc33dd44ee55ff66"
+    target = data_dir / "Journals" / "2026" / "02" / "digest_2026-02-30.md"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    block = (
+        "---\n"
+        "schema_version: 3\n"
+        'kind: "digest"\n'
+        'level: "day"\n'
+        f'id: "{digest_id}"\n'
+        "revision: 1\n"
+        'day_boundary: "00:00"\n'
+        "inputs:\n"
+        f"  - id: {digest_id}\n"
+        "    path: Journals/2026/02/life-index_2026-02-28_001.md\n"
+        "    sha256: " + "0" * 64 + "\n"
+        'written_at: "2026-03-01T10:00:00+08:00"\n'
+        'date: "2026-02-30"\n'
+        "---\n"
+        "\n"
+        "A day that does not exist.\n"
+    )
+    target.write_bytes(block.encode("utf-8"))
+    return digest_id
+
+
+def test_show_by_id_refuses_an_impossible_day_digest_without_crashing(
+    isolated_data_dir: Path,
+):
+    """The impossible day digest is a reported problem, never a matched digest."""
+    digest_id = _plant_impossible_digest(isolated_data_dir)
+
+    result = show_digest(id_text=digest_id)
+
+    assert result["success"] is False
+    # Structured refusal with no ValueError escaping.
+    assert result["error"]["code"] == "E0909"  # DIGEST_LOOKUP_INCOMPLETE
+    assert result["error"]["details"]["id"] == digest_id
+    assert result["error"]["details"]["unreadable_paths"] == [
+        "Journals/2026/02/digest_2026-02-30.md"
+    ]
+
+
+def test_show_by_date_refuses_an_impossible_day_as_invalid_input(
+    isolated_data_dir: Path,
+):
+    from tools.lib.errors import ErrorCode
+
+    _plant_impossible_digest(isolated_data_dir)
+
+    result = show_digest(date_text="2026-02-30")
+
+    assert result["success"] is False
+    assert result["error"]["code"] == ErrorCode.INVALID_INPUT
+
+
+def test_resolved_day_digest_guard_refuses_an_unresolvable_filename(
+    isolated_data_dir: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Defensive: show returns a structured refusal, never a ValueError crash.
+
+    Every matched digest already passes the filename shape, so the guard is
+    unreachable through the normal path; this pins the promise directly.
+    """
+    from tools.digest.files import digest_path, read_digest_bytes
+    from tools.lib.entry_id import new_entry_id
+
+    day = "2026-03-07"
+    target = digest_path(day)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    block = (
+        "---\n"
+        "schema_version: 3\n"
+        'kind: "digest"\n'
+        'level: "day"\n'
+        f'id: "{new_entry_id()}"\n'
+        "revision: 1\n"
+        'day_boundary: "00:00"\n'
+        "inputs: []\n"
+        'written_at: "2026-03-08T10:00:00+08:00"\n'
+        f"date: {day}\n"
+        "---\n"
+        "\n"
+        "body\n"
+    )
+    digest = read_digest_bytes(block.encode("utf-8"), target)
+
+    def fake_find_by_id(digest_id):
+        # Pretend the resolver matched a file whose filename day is not a
+        # real calendar date: the guard must refuse instead of crashing.
+        return read_digest_bytes(
+            block.encode("utf-8"),
+            isolated_data_dir / "Journals" / "2026" / "02" / "digest_2026-02-30.md",
+        )
+
+    monkeypatch.setattr("tools.digest.show._find_by_id", fake_find_by_id)
+
+    result = show_digest(id_text=digest.id)
+
+    assert result["success"] is False
+    assert result["error"]["code"] == "E0905"  # DIGEST_FILE_INVALID

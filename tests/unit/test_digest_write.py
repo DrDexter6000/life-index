@@ -495,3 +495,69 @@ def test_write_refuses_a_duplicate_day_digest_even_for_a_replay(
     }
     assert problem_kinds == {"misplaced_digest", "duplicate_day_digest"}
     assert digest_path(DAY).read_bytes() == before
+
+
+# ---------------------------------------------------------------------------
+# M1-fix2: a digest conflict scan that cannot list the whole archive fails
+# closed — a fresh write and an idempotent replay are both refused (E0900)
+# ---------------------------------------------------------------------------
+
+
+def _patch_digest_walk_to_fail(monkeypatch: pytest.MonkeyPatch, locked_dir: Path) -> None:
+    """Every digest-kind walk reports ``locked_dir`` unreadable and sees nothing."""
+    import tools.digest.prepare as prepare_module
+
+    real_iter = prepare_module.iter_journal_files_of_kind
+
+    def flaky(journals_dir, kinds=(prepare_module.JournalFileKind.FRAGMENT,), unreadable=None):
+        if prepare_module.JournalFileKind.DIGEST in frozenset(kinds):
+            if unreadable is not None:
+                unreadable.append(locked_dir)
+            return iter(())
+        return real_iter(journals_dir, kinds, unreadable)
+
+    monkeypatch.setattr(prepare_module, "iter_journal_files_of_kind", flaky)
+
+
+def test_fresh_write_refused_when_conflict_scan_is_incomplete(
+    isolated_data_dir: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A misplaced digest may hide behind an unlistable directory: refuse."""
+    _one_fragment(isolated_data_dir)
+    locked_dir = isolated_data_dir / "Journals" / "locked"
+    _patch_digest_walk_to_fail(monkeypatch, locked_dir)
+
+    payload = write_payload(prepare_day(DAY), _first_body())
+    result = write_digest(payload)
+
+    assert result["success"] is False
+    assert result["error"]["code"] == "E0900"
+    assert result["error"]["details"]["problems"] == [
+        {"kind": "conflict_scan_incomplete", "unreadable_paths": ["Journals/locked"]}
+    ]
+    assert result["error"]["details"]["unreadable_paths"] == ["Journals/locked"]
+    # Zero files were written anywhere in the journals tree.
+    assert list((isolated_data_dir / "Journals").rglob("digest_*.md")) == []
+
+
+def test_replay_refused_too_when_conflict_scan_is_incomplete(
+    isolated_data_dir: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Even a byte-identical replay is refused from a partial archive view."""
+    _one_fragment(isolated_data_dir)
+    payload = write_payload(prepare_day(DAY), _first_body())
+    first = write_digest(payload)
+    assert first["success"] is True, first
+    before = digest_path(DAY).read_bytes()
+
+    locked_dir = isolated_data_dir / "Journals" / "locked"
+    _patch_digest_walk_to_fail(monkeypatch, locked_dir)
+    replay = write_digest(payload)
+
+    assert replay["success"] is False
+    assert replay["error"]["code"] == "E0900"
+    assert replay["error"]["details"]["problems"] == [
+        {"kind": "conflict_scan_incomplete", "unreadable_paths": ["Journals/locked"]}
+    ]
+    # The stored digest is byte-for-byte untouched.
+    assert digest_path(DAY).read_bytes() == before

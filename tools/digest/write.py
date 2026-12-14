@@ -76,8 +76,8 @@ from .prepare import (
     DaySnapshot,
     FragmentInput,
     day_differences,
-    find_day_digest_conflicts,
     scan_day,
+    scan_day_digest_conflicts,
 )
 from .quotes import QuoteParse, parse_quotes, resolve_marker
 
@@ -715,9 +715,33 @@ def _write_locked(request: WriteRequest, timer: Timer) -> dict[str, Any]:
     # undecidable: writing here would create or move a second digest file for
     # one day. Refused before anything else — including the replay check —
     # so a conflicted day can never be written, not even idempotently.
-    conflicts = find_day_digest_conflicts(request.day)
-    if conflicts:
-        return _invalid_digest_envelope(rel_path, conflicts)
+    conflict_scan = scan_day_digest_conflicts(request.day)
+    if conflict_scan.conflicts:
+        return _invalid_digest_envelope(rel_path, list(conflict_scan.conflicts))
+    # A conflict scan that could not list every digest directory proves even
+    # less: a misplaced digest may be hidden behind the unreadable directory
+    # and reappear once it becomes readable. Fail closed before the replay
+    # check and before publish — a replay, like a fresh write, must not be
+    # answered from an archive view the tool could not fully see.
+    if not conflict_scan.complete:
+        return error_envelope(
+            ErrorCode.DIGEST_SNAPSHOT_INCOMPLETE,
+            "the day's digest conflict scan could not list the whole archive;"
+            " nothing was written",
+            {
+                "date": request.day,
+                "problems": [
+                    {
+                        "kind": "conflict_scan_incomplete",
+                        "unreadable_paths": list(conflict_scan.unreadable_paths),
+                    }
+                ],
+                "unreadable_paths": list(conflict_scan.unreadable_paths),
+            },
+            "Restore the named directory's readability and re-run `digest prepare`;"
+            " a day whose digest files cannot be fully listed is unknown, not free"
+            " to write, and no digest is published from a partial view",
+        )
 
     if existing is not None:
         day_boundary = canonical_day_boundary(existing.day_boundary)

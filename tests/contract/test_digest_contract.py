@@ -564,7 +564,13 @@ def test_unreadable_fragment_marks_incomplete(isolated_data_dir: Path):
 def test_unlisted_directory_marks_scan_incomplete(
     isolated_data_dir: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    """A month folder the walk cannot list makes the answer explicitly partial."""
+    """A folder the walks cannot list makes the answer explicitly partial.
+
+    The conflict scan walks the same archive: with the journals root hidden
+    behind an unlistable directory, the day's digest state is unknown too, so
+    `existing` is never null and the day is never reported as cleanly
+    writable (M1-fix2: fail closed on a partial conflict scan).
+    """
     import tools.digest.prepare as prepare_module
 
     _fragment(isolated_data_dir)
@@ -580,9 +586,19 @@ def test_unlisted_directory_marks_scan_incomplete(
     monkeypatch.setattr(prepare_module, "iter_journal_files_of_kind", real_iter)
 
     assert prepared["snapshot"]["complete"] is False
+    assert prepared["snapshot"]["existing"] is None
     assert prepared["scan"]["complete"] is False
-    assert prepared["scan"]["unreadable_paths"] == ["Journals/2026/03"]
-    assert prepared["problems"] == [{"kind": "unreadable_directory", "path": "Journals/2026/03"}]
+    assert prepared["scan"]["unreadable_paths"] == ["Journals", "Journals/2026/03"]
+    assert prepared["existing"] is not None
+    assert prepared["existing"]["id"] is None
+    assert prepared["existing"]["problems"] == [
+        {"kind": "conflict_scan_incomplete", "unreadable_paths": ["Journals"]},
+    ]
+    incomplete = {"kind": "conflict_scan_incomplete", "unreadable_paths": ["Journals"]}
+    assert prepared["problems"] == [
+        {"kind": "unreadable_directory", "path": "Journals/2026/03"},
+        incomplete,
+    ]
 
 
 def test_empty_day_prepare_then_write_refused(isolated_data_dir: Path):

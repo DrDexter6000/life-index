@@ -11,8 +11,9 @@ is on disk (changing ``kind`` in the same call cannot bypass them):
   field and the ``weather`` backfill with ``E0505``: raw fragments keep only
   the original words and facts; corrections belong in ``fragment note``,
   interpretation and the day's weather belong in the ``digest``. Legitimate
-  factual updates (``location``, ``date``, ``links``, ``attachments``) keep
-  working.
+  factual updates (``location``, ``date``, ``links`` — exactly the fields the
+  CLI exposes) keep working; ``attachments`` has no CLI flag for raw
+  fragments and is refused like every other key outside the allowlist.
 """
 
 from __future__ import annotations
@@ -187,7 +188,7 @@ class TestNewFormFragmentFactualUpdatesKeepWorking:
         metadata, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
         assert metadata["location"] == "Beijing, China"
 
-    def test_date_links_and_attachments_are_accepted(self, data_dir):
+    def test_date_and_links_are_accepted(self, data_dir):
         path = _new_form_fragment(data_dir)
 
         result = edit_journal(
@@ -195,7 +196,6 @@ class TestNewFormFragmentFactualUpdatesKeepWorking:
             {
                 "date": "2026-01-05",
                 "links": ["https://example.com/a"],
-                "attachments": [{"filename": "old.png", "rel_path": "../../../attachments/x.png"}],
             },
         )
 
@@ -203,11 +203,24 @@ class TestNewFormFragmentFactualUpdatesKeepWorking:
         metadata, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
         assert metadata["date"] == "2026-01-05"
         assert metadata["links"] == ["https://example.com/a"]
-        assert metadata["attachments"][0]["filename"] == "old.png"
         # The raw fragment's protected fields are untouched.
         assert metadata["kind"] == "fragment"
         assert metadata["id"] == STORED_ID
         assert metadata["expressed_at"] == "2026-01-05T21:30:00+08:00"
+
+    def test_attachments_is_refused_like_the_closed_allowlist_says(self, data_dir):
+        """``attachments`` has no CLI flag for raw fragments, so Python refuses too."""
+        path = _new_form_fragment(data_dir)
+        before = path.read_bytes()
+
+        result = edit_journal(
+            path, {"attachments": [{"filename": "old.png", "rel_path": "../../../attachments/x.png"}]}
+        )
+
+        assert result["success"] is False
+        assert result["error"]["code"] == "E0505"
+        assert result["error"]["details"]["field"] == "attachments"
+        assert path.read_bytes() == before
 
     @pytest.mark.parametrize("field", ["expressed_at", "source", "reply_to", "ingested_at"])
     def test_identity_fields_stay_refused_with_E0505(self, data_dir, field: str):
@@ -235,11 +248,11 @@ class TestNewFormFragmentFactualUpdatesKeepWorking:
 class TestNewFormFragmentClosedAllowlist:
     """sol audit 2: the editable surface is a closed allowlist, not a blocklist.
 
-    Exactly ``location`` / ``date`` / ``links`` / ``attachments`` may be
-    edited; every other key — identity, interpretation, weather, or any key
-    the old blocklist never named — is refused inside the lock with ``E0505``,
-    so CLI and Python callers cannot drift apart and a malformed value cannot
-    sneak in under an unanticipated name.
+    Exactly ``location`` / ``date`` / ``links`` may be edited; every other key
+    — identity, interpretation, weather, attachments, or any key the old
+    blocklist never named — is refused inside the lock with ``E0505``, so CLI
+    and Python callers cannot drift apart and a malformed value cannot sneak
+    in under an unanticipated name.
     """
 
     @pytest.mark.parametrize(
@@ -308,9 +321,9 @@ class TestNewFormFragmentClosedAllowlist:
         assert result["error"]["details"]["field"] == "expressed_at"
         assert path.read_bytes() == before
 
-    def test_the_allowlist_itself_is_exactly_the_four_factual_fields(self):
+    def test_the_allowlist_itself_is_exactly_the_three_factual_fields(self):
         from tools.edit_journal import _NEW_FORM_FRAGMENT_ALLOWED_EDIT_FIELDS
 
         assert _NEW_FORM_FRAGMENT_ALLOWED_EDIT_FIELDS == frozenset(
-            {"location", "date", "links", "attachments"}
+            {"location", "date", "links"}
         )

@@ -32,6 +32,12 @@
    - `digest_problems`：读不出、放错位置（不在 canonical `Journals/YYYY/MM/`
      目录）、或同一天多份的 day digest——只报告，绝不静默取舍；文件名日期不是
      真实日历日的 `digest_YYYY-MM-DD.md` 也在这里点名。
+   - `scan`（`scan.complete` / `scan.problems` / `scan.unreadable_paths`）：
+     `scan.complete == false` 或 `scan.problems` 非空（如 `unreadable_directory`、
+     `unreadable_file`、`raw_fragment_invalid_id`、`orphaned_by_legacy_boundary`）
+     意味着归档视图不完整或有损坏的原始碎片——把这些 problem 如实报告给用户，
+     **绝不把缺失的覆盖面当成"没有待写"**；`scan.unreadable_paths` 点名列不出/
+     读不出的路径。
    哪一天该写由你判断（比如今天还没过完，你可以等）。**若作为每日定时回顾执行，只处理
    当前归属日（及如有遗漏的昨天，最多近 1–2 天）；遇到大量历史积压日期时不要自动批量
    补写，仅在汇报末尾轻提积压天数即可。**
@@ -42,6 +48,9 @@
      顺序就是写入顺序；
    - `problems`：这一天的结构问题（缺 id、id 格式错、重复 id、文件读不出）；
    - `existing`：这一天已有的 digest（正文、修订号、结构问题），没有则为 `null`。
+   **`existing.problems` 或 `problems` 含 `conflict_scan_incomplete`（或
+   `scan.complete == false`）时，这一天不处于可安全写入状态**：先把这些原因告诉用户
+   （列出的目录读不出，工具无法确认当天是否已有 digest），不要写。
 3. **写正文**：只读 `fragments` 里的材料。引用规则见下一节。
 4. **提交**：
 

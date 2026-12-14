@@ -888,3 +888,50 @@ def test_digest_and_steward_playbooks_teach_natural_day_and_no_config_reading() 
     assert "04:00" not in steward
     assert "自然日历日" in steward
     assert "无需设置任何 `day_boundary`" in steward
+
+
+def test_skill_documents_raw_fragment_edit_rules_with_byte_identical_mirror() -> None:
+    """M1-fix2: SKILL.md tells the host how `edit` differs per file kind.
+
+    Workflow 3 must separate structured journals (coupled location+weather)
+    from raw fragments (factual fields only, `--set-weather` refused with
+    E0505, corrections via `fragment note`), and the delivered mirror stays
+    byte-identical to the canonical SKILL.md while the line budget holds.
+    """
+    skill = _read("SKILL.md")
+    mirror = REPO_ROOT / "tools" / "_skill_artifacts" / "SKILL.md"
+
+    assert mirror.read_bytes() == skill.encode("utf-8")
+    assert len(skill.splitlines()) <= 290
+
+    flattened = " ".join(skill.split())
+    assert "原始碎片（`kind: fragment`）" in skill
+    assert "`--set-location` / `--set-date` / `--set-links`" in flattened
+    assert "禁止传 `--set-weather`" in flattened
+    assert "E0505" in flattened
+    assert "`life-index fragment note`" in flattened
+    # The structured-journal coupling rule is kept for write-generated journals.
+    assert "结构化日志（`write` 生成，无 `kind: fragment`）" in skill
+
+
+def test_digest_playbook_documents_scan_problems_with_byte_identical_mirror() -> None:
+    """M1-fix2: DIGEST_PLAYBOOK.md teaches the host to read the scan report.
+
+    `digest pending` must surface `scan.complete` / `scan.problems` /
+    `scan.unreadable_paths` (incomplete coverage is never "nothing pending"),
+    and `digest prepare` must treat `conflict_scan_incomplete` as not safely
+    writable. The delivered mirror stays byte-identical.
+    """
+    digest_playbook = _read("references/DIGEST_PLAYBOOK.md")
+    mirror = REPO_ROOT / "tools" / "_skill_artifacts" / "references" / "DIGEST_PLAYBOOK.md"
+
+    assert mirror.read_bytes() == digest_playbook.encode("utf-8")
+
+    flattened = " ".join(digest_playbook.split())
+    assert "`scan`（`scan.complete` / `scan.problems` / `scan.unreadable_paths`）" in flattened
+    assert "unreadable_directory" in flattened
+    assert "raw_fragment_invalid_id" in flattened
+    assert "orphaned_by_legacy_boundary" in flattened
+    assert "绝不把缺失的覆盖面当成" in flattened
+    assert "conflict_scan_incomplete" in flattened
+    assert "这一天不处于可安全写入状态" in flattened
