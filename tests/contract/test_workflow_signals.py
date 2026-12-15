@@ -162,3 +162,17 @@ class TestDeriveWriteOutcome:
             )
             == WriteOutcome.SUCCESS_DEGRADED
         )
+
+
+class TestWriteCliHelpDocumentsOutcomes:
+    """`life-index write --help` must stay aligned with WriteOutcome and --dry-run."""
+
+    def test_write_help_lists_all_write_outcomes_and_dry_run_note(self):
+        from tools.write_journal.__main__ import _WRITE_EPILOG
+
+        for outcome in WriteOutcome:
+            assert (
+                outcome.value in _WRITE_EPILOG
+            ), f"Missing WriteOutcome {outcome.value!r} in write --help"
+        assert "--dry-run" in _WRITE_EPILOG
+        assert "needs_confirmation" in _WRITE_EPILOG
