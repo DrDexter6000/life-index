@@ -5,7 +5,7 @@ import sys
 
 from ..lib.c8_documents import USER_PROFILE, c8_payload_error, load_c8_payload
 from ..lib.help_fields import render_field_help
-from ..lib.json_output import emit_json
+from ..lib.json_output import add_json_compat_flag, emit_json
 from ..steward.write import STEWARD_WRITE_FIELDS
 from .show import show_user_profile
 from .write import write_user_profile
@@ -19,6 +19,7 @@ def main() -> None:
             "(for entity-graph profiles, use `life-index entity profile`)."
         ),
     )
+    add_json_compat_flag(parser)
     commands = parser.add_subparsers(dest="command", required=True)
     show = commands.add_parser("show", help="Read the user profile")
     show.add_argument(
@@ -27,6 +28,7 @@ def main() -> None:
         default="full",
         help="Use --view session at session start. Use default full show before calling write.",
     )
+    add_json_compat_flag(show)
     write = commands.add_parser(
         "write",
         help="Replace the profile from a full show",
@@ -40,6 +42,7 @@ def main() -> None:
     inputs = write.add_mutually_exclusive_group(required=True)
     inputs.add_argument("--data", help="JSON payload, - for stdin, or @file")
     inputs.add_argument("--data-file", help="Path to a UTF-8 JSON payload")
+    add_json_compat_flag(write)
     args = parser.parse_args()
     if args.command == "show":
         result = show_user_profile(args.view)

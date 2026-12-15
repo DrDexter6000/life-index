@@ -20,7 +20,7 @@ from typing import Any, Dict
 from ..lib.config import ensure_dirs
 from ..lib.errors import ErrorCode
 from ..lib.help_fields import render_field_help
-from ..lib.json_output import emit_json
+from ..lib.json_output import add_json_compat_flag, emit_json
 from ..lib.stdin_text import read_stdin_utf8
 from .files import error_envelope
 from .pending import pending_digests
@@ -285,6 +285,7 @@ Examples:
     life-index digest show --id <digest id> --revision 1
         """,
     )
+    add_json_compat_flag(parser)
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     pending_parser = subparsers.add_parser(
@@ -300,6 +301,7 @@ Examples:
         "--range",
         help="Only report days inside A..B (inclusive calendar days, YYYY-MM-DD..YYYY-MM-DD)",
     )
+    add_json_compat_flag(pending_parser)
     pending_parser.set_defaults(func=_cmd_pending)
 
     prepare_parser = subparsers.add_parser(
@@ -312,6 +314,7 @@ Examples:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     prepare_parser.add_argument("--date", required=True, help="The day to prepare, YYYY-MM-DD")
+    add_json_compat_flag(prepare_parser)
     prepare_parser.set_defaults(func=_cmd_prepare)
 
     write_parser = subparsers.add_parser(
@@ -326,6 +329,7 @@ Examples:
         "--data", help="JSON payload; '-' reads the payload from stdin, '@file' from a file"
     )
     input_group.add_argument("--data-file", help="Read the JSON payload from a file")
+    add_json_compat_flag(write_parser)
     write_parser.set_defaults(func=_cmd_write)
 
     show_parser = subparsers.add_parser(
@@ -341,6 +345,7 @@ Examples:
     show_parser.add_argument(
         "--revision", help="Serve this stored revision instead of the live file (integer >= 1)"
     )
+    add_json_compat_flag(show_parser)
     show_parser.set_defaults(func=_cmd_show)
 
     args = parser.parse_args()

@@ -12,6 +12,7 @@ from typing import Any, Dict
 from ..lib.config import ensure_dirs
 from ..lib.errors import ErrorCode, create_error_response
 from ..lib.help_fields import render_field_help
+from ..lib.json_output import add_json_compat_flag
 from ..lib.paths import get_journals_dir, get_user_data_dir
 from ..lib.stdin_text import read_stdin_utf8
 from .core import FRAGMENT_ADD_FIELDS
@@ -225,6 +226,7 @@ Examples:
     life-index fragment note --data @note.json
         """,
     )
+    add_json_compat_flag(parser)
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     add_parser = subparsers.add_parser(
@@ -239,6 +241,7 @@ Examples:
         "--data", help="JSON payload; '-' reads the payload from stdin, '@file' from a file"
     )
     input_group.add_argument("--data-file", help="Read the JSON payload from a file")
+    add_json_compat_flag(add_parser)
     add_parser.set_defaults(func=_cmd_add)
 
     note_parser = subparsers.add_parser(
@@ -253,6 +256,7 @@ Examples:
         "--data", help="JSON payload; '-' reads the payload from stdin, '@file' from a file"
     )
     note_group.add_argument("--data-file", help="Read the JSON payload from a file")
+    add_json_compat_flag(note_parser)
     note_parser.set_defaults(func=_cmd_note)
 
     args = parser.parse_args()

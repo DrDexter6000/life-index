@@ -10,9 +10,20 @@ this one object.
 
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 from typing import Any, Mapping
+
+
+def add_json_compat_flag(parser: argparse.ArgumentParser) -> None:
+    """Register ``--json`` as a compatibility no-op flag on JSON-only commands."""
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        default=False,
+        help="Output JSON (default behavior; accepted for CLI flag consistency)",
+    )
 
 
 def emit_json(payload: Mapping[str, Any]) -> None:
@@ -26,4 +37,4 @@ def emit_json(payload: Mapping[str, Any]) -> None:
     print(text)
 
 
-__all__ = ["emit_json"]
+__all__ = ["add_json_compat_flag", "emit_json"]

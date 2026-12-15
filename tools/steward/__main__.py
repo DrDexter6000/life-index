@@ -18,7 +18,7 @@ import sys
 from ..lib.c8_documents import STEWARD, c8_payload_error, load_c8_payload
 from ..lib.config import ensure_dirs
 from ..lib.help_fields import render_field_help
-from ..lib.json_output import emit_json
+from ..lib.json_output import add_json_compat_flag, emit_json
 from .show import show_steward
 from .write import STEWARD_WRITE_FIELDS, write_steward
 
@@ -142,6 +142,7 @@ Examples:
     life-index steward write --data-file alfred.json
         """,
     )
+    add_json_compat_flag(parser)
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     show_parser = subparsers.add_parser(
@@ -159,6 +160,7 @@ Examples:
         default="full",
         help="Use --view session at session start. Use default full show before calling write.",
     )
+    add_json_compat_flag(show_parser)
     show_parser.set_defaults(func=_cmd_show)
 
     write_parser = subparsers.add_parser(
@@ -175,6 +177,7 @@ Examples:
         "--data", help="JSON payload; '-' reads the payload from stdin, '@file' from a file"
     )
     input_group.add_argument("--data-file", help="Read the JSON payload from a file")
+    add_json_compat_flag(write_parser)
     write_parser.set_defaults(func=_cmd_write)
 
     args = parser.parse_args()
