@@ -69,6 +69,8 @@
    }
    ```
 
+   无论处于何种相处模式，每次 `digest write` 都应显式填写 `written_by` 署名；正文素材严格仅限当日碎片（挂起事项等待办放在晚间回顾回复里提示，绝不混入整理稿正文）。语气与互动差异见 [Alfred role playbook](ALFRED_ROLE.md)。
+
 5. **看结果**：`success: true` 即已落盘。`deduplicated: true` 表示同一个请求之前已经
    存过（什么都没写）。`fragments_not_quoted` 列出这一版没有任何引用声明的碎片（只是
    信息），`unchecked_blockquotes` 列出没有被当作引用检查的块引用（见下一节）。

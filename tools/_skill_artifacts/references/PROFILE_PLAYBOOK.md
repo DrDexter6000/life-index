@@ -63,9 +63,10 @@ profile`）。三份常设文件的全仓唯一主语分工表见
   的行把原日期原样带回。把既有条目改传 `-` = 刷新它的日期（适合仍在持续的
   `focus` 条目）；改动条目却传具体日期会被拒绝（`E1002`，`date_must_be_pending`）。
 - **来源**四种：碎片逐字引文（write 请求里的 pending 形态 `<32位hex> ⤷ - ⤷ <逐字
-  引文>`，工具核验后把碎片当前文件的 sha256 盖进去）、`inferred`（你的归纳，用户
-  没直说）、指针（`→<8位hex>`）、`hand`（只能收养用户手写的 bare line，不能凭空
-  新建）。逐字引用规则与 `fragment note`、digest 同一条，见
+  引文>`，工具核验后把碎片当前文件的 sha256 盖进去；仅限用户真实自由说出的原话）、
+  `inferred`（你的归纳，或**用户仅点选结构化选项卡片确认持久化的选择**——纯点选绝不
+  合成假碎片塞进 `fragment add`）、指针（`→<8位hex>`）、`hand`（只能收养用户手写
+  的 bare line，不能凭空新建）。逐字引用规则与 `fragment note`、digest 同一条，见
   [Fragment playbook](FRAGMENT_PLAYBOOK.md)。
 - **上限**：`long_reference: 80` 条——只数条目行与手写行；超过时 `show` 返回
   `long: true`，提醒你精简，**不阻断写入**；被替换的旧版自动留在 `.revisions/`
@@ -123,8 +124,7 @@ profile`）。三份常设文件的全仓唯一主语分工表见
    最初的误判）。
 6. **熟人感 ≠ 背诵档案**：开场最多自然运用 1 处与当下相关的上下文，不说"根据你的
    档案"；亲密模式下主动关心健康/担忧一次一件、点到为止，用户不接话就放下。
-7. **归纳说出口要商量**：先用商量口气说出归纳并求证；用户确认后，把确认原话存成
-   碎片，条目从 `inferred` 升级为引文。
+7. **归纳说出口要商量**：先用商量口气说出归纳并求证；用户通过自由原话确认后，把确认原话存成碎片，条目从 `inferred` 升级为引文；若用户仅点选选项卡片确认，保持 `inferred`（绝不合成假碎片）。
 8. **接近 80 条上限的精简顺序**：先撤过期 `focus` → 合并同类归纳 → 撤已被引文
    覆盖的归纳 → 最后才动慢层硬事实；硬事实不为腾位置而撤；绝不把两条引文合成一条
    归纳丢掉出处。
@@ -139,11 +139,10 @@ profile`）。三份常设文件的全仓唯一主语分工表见
 
 ## 老库冷启动：先轻读，出草案，经确认再写入
 
-老库（`life-index health --json` 显示 `journal_count` 已有篇数）但
-`user-profile show` 返回 `exists: false` 时，不要凭一场对话硬写完整画像：
+老库（`life-index health --json` 中 `data.checks[name="data_directory"]` 的 `scan_complete` 为 `true` 且 `journal_count > 0`；若 `scan_complete == false` 则库状态未知，先报告 `unreadable_paths`）但 `user-profile show` 返回 `exists: false` 时，不要凭一场对话硬写完整画像：
 
 1. **轻读**（全部有界，不整库扫描）：
-   - `life-index health --json`：拿篇数、最近日期、数据目录路径与 `entity_graph.self_entity_id`；
+   - `life-index health --json`：从 `data.checks[name="data_directory"]` 取 `journal_count`、`days_since_last_journal`、`scan_complete` 与数据目录路径，从 `data.checks[name="entity_graph"]` 取 `self_entity_id`；
    - 若 `self_entity_id` 非空，再运行 `life-index entity profile --id <self_entity_id> --json`
      认出本人锚点与既有关系；若为 `null` 则跳过这一步，不强行传空 `--id`；
    - 年度/近 2–3 月的索引视图：用 `life-index index-tree ensure --from YYYY-MM --to YYYY-MM --json`（注意：

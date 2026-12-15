@@ -29,6 +29,12 @@
 | 仅提供 location | **原样保留进 frontmatter（verbatim，不改写）**；仅天气 API 查询用规范化后的地点名 | 调用天气 API 查询 |
 | 仅提供 weather | 使用配置默认地点（未配置则为空地点） | 直接使用用户值 |
 
+**宿主传入 `location` 优先级**（在回退到工具默认之前）：
+
+1. 当次用户明确提及的地点 / 设备地点（最优先，原样传入 `location`）
+2. 经用户授权且适用于本次的 `user_profile.md` 常驻城市（由宿主作为结构化 `location` 显式传入，覆盖旧环境/配置文件默认值）
+3. 均未提供时省略 `location`，交由工具执行下方 fallback 顺序
+
 **location 缺省时的 fallback 顺序**（由配置与环境决定）：
 
 1. 环境变量 `LIFE_INDEX_DEFAULT_LOCATION`

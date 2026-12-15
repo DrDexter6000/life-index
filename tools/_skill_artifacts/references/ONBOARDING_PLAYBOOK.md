@@ -4,7 +4,7 @@
 
 ## 1. 开口前静默只读自检（不问机器已经知道的事）
 
-1. `life-index health --json`：读 `data_directory.journal_count`（区分老库/新库）、`data_directory.days_since_last_journal`、`entity_graph.has_self_anchor`、`entity_graph.self_entity_id`。
+1. `life-index health --json`：从 `data.checks` 数组中按 `name` 查找对应检查项——`data.checks[name="data_directory"]` 读 `journal_count`（区分老库/新库）、`days_since_last_journal` 与 `scan_complete`（**若 `scan_complete == false`，`journal_count` 仅是部分计数，绝不以 `0` 判作新空库，视为库状态未知并先报告 `unreadable_paths`**）；`data.checks[name="entity_graph"]` 读 `has_self_anchor`、`self_entity_id`。
 2. `life-index user-profile show --view session`：O(1) 单文件轻读（不扫碎片与修订目录，不打开实体图）。
 3. 若 `has_self_anchor == true` 且 `self_entity_id` 非空：运行 `life-index entity profile --id <self_entity_id> --json` 认出既有用户，自然带出称呼与关系入口，不把老用户当陌生人重新认识一遍。
 4. day digest 固定按**自然日历日（`00:00`）**整理，无需设置任何 `day_boundary`，绝不读取或建议修改任何配置文件；老库已存非 `00:00` 日界的整理稿由工具按其自身存储值评估。
@@ -18,13 +18,14 @@
 
 用两三句温和简练的大白话打招呼，点明库现状（老库报既有篇数，新库一句话说明日常直接说即可记下）。不把每日回顾说成架构上的强制前提；轻松自然地一次只对齐以下最多 2 问，绝不搞多轮审讯，也绝不预设性别、称呼、家庭结构或固定人设：
 
-1. **相处模式（严格平权，严禁标“推荐”）**：`亲密模式（管家朋友，可轻访谈并关心个人近况）` vs `保守模式（边界感优先，安静记录不追问）`；可顺带留一句可选的“希望怎么称呼您”自由补充（不强制）。结果记入 `alfred.md` 的 `rules`（`相处模式：亲密` 或 `相处模式：保守`，全档仅一条）。
+1. **相处模式（严格平权，严禁标“推荐”）**：`亲密模式（管家朋友，可轻访谈并关心个人近况）` vs `保守模式（边界感优先，安静记录不追问）`。结果记入 `alfred.md` 的 `rules`（`相处模式：亲密` 或 `相处模式：保守`，全档仅一条）。
 2. **每日回顾节奏（操作类，可标推荐默认项）**：沿用本机时区给出具体选项，例如每晚 `21:00`（推荐）/ 调早 / 调晚 / 手动触发不要定时；若选择建立定时，一并把模型选择（默认模型 vs 轻量快速模型）与会话方式（每次新开干净对话 vs 复用同一回顾对话）放进带推荐项的选项。若宿主不支持定时，如实说明并约定手动触发。
 
 留到后续按需触发的可选项（绝不塞进首轮 2 问）：
 
+- **称呼与沟通语气**：用户后续日常交代时再写入 `alfred.md`，不塞进首轮两问。
 - **常驻城市**：日常聊到、或首次显式写标题日志需要天气时，再记入 `user_profile.md`（见 [Profile playbook](PROFILE_PLAYBOOK.md)）。
-- **本人锚定**（老库且 `has_self_anchor == false`）：后续合适时机再提议 `life-index entity --set-self`（见 [Entity maintenance playbook](ENTITY_MAINTENANCE_PLAYBOOK.md)）。
+- **本人锚定**（老库且 `has_self_anchor == false`）：后续合适时机按 [Entity maintenance playbook](ENTITY_MAINTENANCE_PLAYBOOK.md) 提议 `life-index entity --set-self --id <ENTITY_ID> --json`。
 - **老库冷启动画像草案**（老库且 `user_profile.md` 不存在）：作为可选后续任务，经用户同意后再按 [Profile playbook](PROFILE_PLAYBOOK.md) 轻读精选 10–15 篇、出 ≤12 条草案，先给用户修改/确认再写入。
 
 ## 4. 废除选项卡片合成假碎片（证据诚实红线）
@@ -39,8 +40,8 @@
 3. **试跑方式必须与定时落盘配置完全一致**：例如试跑用 UTF-8 临时文件 + `--data-file` 通过，落盘配置必须保持完全一致，绝不改成未经验证的管道写法。
 4. **由用户本人确认启用**：清晰列出触发时间、范围与最小权限，引导用户确认并开启。
 
-## 6. 换新宿主 / 定时缺位巡检（`alfred.md` 已存在）
+## 6. 换新宿主 / 定时任务交接（`alfred.md` 已存在）
 
 - 先看 `alfred.md` 的 `rules` 是否已记录“手动触发、无需定时”。
-- 若未记录且宿主支持查看定时配置：检查本环境是否已有每日回顾定时；缺位时温和提醒，并给出带推荐项的选项（补建定时 / 改为手动触发并记住不再提醒）。宿主不支持定时则如实说明。
+- 若未记录且宿主支持查看定时配置：检查本环境是否已有每日回顾定时；缺位时**按定时任务交接处理**——先向用户确认旧宿主上是否仍有每日回顾或沉默关怀定时在运行，**只有确认旧宿主的定时已停用或已迁移，才启用新宿主的定时任务**（避免双宿主同时触发，违反唯一每日唤醒约定）；若暂时无法核实旧宿主状态，先保持手动触发，待确认后再启用。宿主不支持定时则如实说明。
 - 用户明确选择“手动触发、不要定时”后，按第 4 节存证规则写进 `rules`（自由口述先存碎片再引用；点选选项卡片直接用 `inferred`），此后新会话不再反复追问。

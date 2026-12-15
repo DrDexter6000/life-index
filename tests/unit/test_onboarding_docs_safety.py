@@ -467,7 +467,8 @@ def test_weather_flow_fallback_order_puts_env_var_first() -> None:
     env_pos = weather.index("环境变量 `LIFE_INDEX_DEFAULT_LOCATION`")
     config_pos = weather.index("`config.yaml` 的 `defaults.location`")
     empty_pos = weather.index("均未配置 → 空地点")
-    assert env_pos < config_pos < empty_pos
+    profile_pos = weather.index("`user_profile.md` 常驻城市")
+    assert profile_pos < env_pos < config_pos < empty_pos
     assert "工具内置代码默认值" not in weather
     assert "不使用任何内置城市默认值" in weather
     assert "`location_auto_filled: false`" in weather
@@ -770,7 +771,10 @@ def test_alfred_role_playbook_is_the_sole_behavioral_ssot() -> None:
     ):
         assert token in alfred, f"ALFRED_ROLE.md missing subject-split token: {token}"
 
-    # Record routing ruler: default to fragments, never ask fragment-vs-journal.
+    # Record routing ruler: check recording intent first (never archive casual
+    # chat silently), then default to fragments without asking fragment-vs-journal.
+    assert "先判记录意图" in alfred
+    assert "不静默归档" in alfred
     assert "一律 `fragment add`" in alfred
     assert "**默认 `fragment add`**" in alfred
     assert "绝不反问" in alfred
@@ -797,6 +801,12 @@ def test_alfred_role_playbook_is_the_sole_behavioral_ssot() -> None:
         "用户画像维护",
     ):
         assert scenario in alfred, f"ALFRED_ROLE.md mode matrix missing scenario: {scenario}"
+
+    # Both modes share the same digest material boundary and always pass
+    # written_by; pending items live in the review reply, not the digest body.
+    digest_row = next(line for line in alfred.splitlines() if line.startswith("| 晚间整理稿"))
+    assert digest_row.count("`written_by`") >= 2
+    assert "绝不把 `open` 待办写进整理稿" in digest_row
 
     # Stateless silence-care cadence: 1-7 daily, 14/21 weekly, 30/60/90
     # monthly; day 28 must never appear as a knock day.
@@ -850,27 +860,43 @@ def test_onboarding_playbook_structural_contract() -> None:
     assert "21:00" in onboarding
     assert "轻量快速模型" in onboarding
 
-    # Deferred optional items stay out of the first round.
+    # Deferred optional items stay out of the first round (including full
+    # executable `--set-self --id <ENTITY_ID> --json` spelling, never bare
+    # `--set-self`).
     for token in (
+        "称呼与沟通语气",
         "常驻城市",
-        "`life-index entity --set-self`",
+        "`life-index entity --set-self --id <ENTITY_ID> --json`",
         "冷启动画像草案",
         "10–15 篇",
         "≤12 条",
     ):
         assert token in onboarding, f"ONBOARDING_PLAYBOOK.md missing deferred item: {token}"
+    assert "`life-index entity --set-self`" not in onboarding
+    mode_line = next(line for line in onboarding.splitlines() if "相处模式（严格平权" in line)
+    assert "称呼" not in mode_line
 
-    # Quiet read-only pre-flight and existing-user recognition.
+    # Quiet read-only pre-flight uses the real `data.checks` array paths and
+    # treats `scan_complete == false` as unknown archive state.
     for token in (
+        'data.checks[name="data_directory"]',
+        'data.checks[name="entity_graph"]',
+        "scan_complete",
+        "unreadable_paths",
         "has_self_anchor",
         "self_entity_id",
         "life-index entity profile --id <self_entity_id> --json",
-        "entity_graph.self_entity_id",
         "exists: false",
         "life-index health --json",
         "user-profile show --view session",
     ):
         assert token in onboarding, f"ONBOARDING_PLAYBOOK.md missing pre-flight token: {token}"
+    assert "entity_graph.self_entity_id" not in onboarding
+    assert "data_directory.journal_count" not in onboarding
+
+    # New-host scheduler handoff prevents duplicate daily reviews across hosts.
+    assert "定时任务交接" in onboarding
+    assert "只有确认旧宿主的定时已停用或已迁移，才启用新宿主的定时任务" in onboarding
 
     # Option-card picks never synthesize fake user fragments.
     assert "严禁拼凑或合成一条假的用户原话塞进 `fragment add`" in onboarding
@@ -918,10 +944,12 @@ def test_steward_playbook_delegates_onboarding_and_role_policy() -> None:
     assert "[Alfred role playbook](ALFRED_ROLE.md)" in steward
     assert "[Profile playbook](PROFILE_PLAYBOOK.md)" in steward
 
-    # Pure alfred.md storage/transaction contract stays intact.
+    # Pure alfred.md storage/transaction contract stays intact, including the
+    # pure option-card -> inferred rule (no fake fragments).
     for token in (
         "steward show --view session",
         "user-profile show --view session",
+        "严禁为纯点选合成假碎片塞进 `fragment add`",
         "`expected_sha256`",
         "`withdrawn`",
         "E1000",
@@ -1048,8 +1076,14 @@ def test_profile_playbook_documents_user_profile_surface_and_stays_neutral() -> 
     assert "life-index health --json" in profile
     assert "life-index aggregate" in profile
 
-    # Legacy cold-start: bounded light read, <=12-item draft, user confirmation.
+    # Legacy cold-start: bounded light read via real data.checks array paths,
+    # scan_complete guard, <=12-item draft, user confirmation, and no fake
+    # fragments on pure option-card picks.
     assert "冷启动" in profile
+    assert 'data.checks[name="data_directory"]' in profile
+    assert 'data.checks[name="entity_graph"]' in profile
+    assert "scan_complete" in profile
+    assert "绝不合成假碎片" in profile
     assert "≤12 条" in profile
     assert "life-index entity profile --id <self_entity_id> --json" in profile
     assert "life-index journal batch-get" in profile
@@ -1114,7 +1148,8 @@ def test_skill_and_playbooks_route_user_profile_session_view() -> None:
         assert token in onboarding, f"ONBOARDING_PLAYBOOK.md missing onboarding token: {token}"
     assert "life-index entity profile --id <self_entity_id> --json" in onboarding
     assert "冷启动" in onboarding
-    assert "entity_graph.self_entity_id" in onboarding
+    assert 'data.checks[name="entity_graph"]' in onboarding
+    assert "self_entity_id" in onboarding
 
     # Regression for friction 2026-12-14_1625: PROFILE_PLAYBOOK index-tree flags
     # must match the real CLI (--from/--to), never non-existent --level/--range.
