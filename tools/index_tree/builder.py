@@ -21,7 +21,7 @@ from tools.lib.frontmatter import (
     normalize_indexable_metadata,
     parse_frontmatter,
 )
-from tools.lib.journal_files import display_label
+from tools.lib.journal_files import display_label, is_live_fragment_path
 from tools.lib.paths import get_user_data_dir
 
 NAVIGABLE_SIGNALS = ("topic", "people", "project")
@@ -81,7 +81,11 @@ def _journal_files_for_node(node: IndexNode, data_dir: Path) -> list[Path]:
         return []
     if not scope_dir.exists():
         return []
-    return sorted(scope_dir.rglob("life-index_*.md"))
+    return sorted(
+        path
+        for path in scope_dir.rglob("life-index_*.md")
+        if is_live_fragment_path(path, journals_dir)
+    )
 
 
 def _entry_node_ref(node: IndexNode) -> dict[str, str] | None:

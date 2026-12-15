@@ -1147,3 +1147,73 @@ class TestDeletedDigestClearsGeneratedIndexes:
         assert result["digest_count"] == 1
         content = (sandbox / "INDEX.md").read_text(encoding="utf-8")
         assert "[2026](Journals/2026/index_2026.md)" in content
+
+    def test_review_with_internal_horizontal_rule_preserved_and_unreadable_aborts(
+        self, sandbox: Path
+    ) -> None:
+        from tools.generate_index import generate_monthly_index
+
+        journals_dir = sandbox / "Journals"
+        fragment = _write_new_form_fragment(journals_dir, "2026-03-01", "碎片。", seq=1)
+        _write_digest_for(journals_dir, day="2026-03-01", fragment_paths=[fragment], title="三月")
+        generate_monthly_index(2026, 3)
+        month_index = _month_index_path(journals_dir, 2026, 3)
+        rich_review = "前半段回顾。\n\n---\n\n分隔线后半段回顾，绝不能被截断。"
+        _replace_placeholder(month_index, MONTHLY_PLACEHOLDER, rich_review)
+
+        res = generate_monthly_index(2026, 3)
+        assert res["success"] is True
+        content = month_index.read_text(encoding="utf-8")
+        assert "前半段回顾。" in content
+        assert "分隔线后半段回顾，绝不能被截断。" in content
+
+        # An unreadable existing index aborts regeneration instead of wiping.
+        corrupt_bytes = b"\xff\xfeinvalid-utf8"
+        month_index.write_bytes(corrupt_bytes)
+        aborted = generate_monthly_index(2026, 3)
+        assert aborted["success"] is False
+        assert month_index.read_bytes() == corrupt_bytes
+
+    def test_pre_v2_bare_hex_source_signature_forces_recompute(self, sandbox: Path) -> None:
+        from tools.generate_index import _read_month_summary
+
+        journals_dir = sandbox / "Journals"
+        month_dir = journals_dir / "2026" / "03"
+        month_dir.mkdir(parents=True, exist_ok=True)
+        (month_dir / "life-index_2026-03-14_001.md").write_text(
+            '---\ntitle: "Paris"\ndate: 2026-03-14\nlocation: "Paris, France"\n---\n\nbody\n',
+            encoding="utf-8",
+        )
+        # Simulate a B.1-era bare-hex signature with corrupted comma-split location.
+        month_index = _month_index_path(journals_dir, 2026, 3)
+        month_index.write_text(
+            "---\n"
+            "year: 2026\n"
+            "month: 3\n"
+            "entries: 1\n"
+            "digests: 0\n"
+            "locations: [Paris, France]\n"
+            'source_signature: "0123456789abcdef"\n'
+            "---\n\n# 2026-03\n",
+            encoding="utf-8",
+        )
+
+        fallback_journals, summary = _read_month_summary(2026, month_dir)
+        assert len(fallback_journals) == 1
+        assert summary["locations"] == ["Paris, France"]
+
+    def test_deleting_last_digest_in_archive_clears_obsolete_root_index(
+        self, sandbox: Path
+    ) -> None:
+        from tools.generate_index import generate_root_index
+
+        digest = _digest_only_month(sandbox)
+        generate_root_index()
+        root_index = sandbox / "INDEX.md"
+        assert root_index.exists()
+
+        digest.unlink()
+        res = generate_root_index()
+        assert res["success"] is True
+        assert res["updated"] is True
+        assert not root_index.exists()

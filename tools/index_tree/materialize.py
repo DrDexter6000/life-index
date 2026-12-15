@@ -189,13 +189,13 @@ def _parse_frontmatter(path: Path) -> tuple[dict[str, Any], str, str]:
         raw = path.read_bytes()
     except OSError:
         return {}, "", "missing"
+    raw_sha256 = hashlib.sha256(raw).hexdigest()
     try:
         # Universal newlines, exactly like the previous text read: a CRLF file
         # must parse identically while the hash stays the raw bytes' hash.
         text = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
     except UnicodeDecodeError:
-        return {}, "", "missing"
-    raw_sha256 = hashlib.sha256(raw).hexdigest()
+        return {}, "", raw_sha256
     if not text.startswith("---\n"):
         return {}, "", raw_sha256
     try:
@@ -700,28 +700,56 @@ def _manifest_path(data_dir: Path) -> Path:
     return data_dir / INDEX_B_DIR / INDEX_B_MANIFEST
 
 
+def _scope_in_range(scope_key: str, date_from: str | None, date_to: str | None) -> bool:
+    """Whether one Index B scope key falls within ``[date_from, date_to]``.
+
+    Narrowing a query/materialization window must not treat still-valid scopes
+    outside that window as deleted sources.
+    """
+    if scope_key == "root":
+        return True
+    if scope_key.startswith("month:"):
+        month_str = scope_key[len("month:") :]
+        if date_from is not None and month_str < date_from:
+            return False
+        if date_to is not None and month_str > date_to:
+            return False
+        return True
+    if scope_key.startswith("year:"):
+        year_str = scope_key[len("year:") :]
+        if date_from is not None and year_str < date_from[:4]:
+            return False
+        if date_to is not None and year_str > date_to[:4]:
+            return False
+        return True
+    return True
+
+
 def _unlink_obsolete_scope_docs(
     data_dir: Path,
     manifest: dict[str, Any] | None,
     removed_scopes: Iterable[str],
     *,
     dry_run: bool,
-) -> list[str]:
+) -> tuple[list[str], set[str]]:
     """Remove the Index B docs of scopes the current sources no longer produce.
 
     Only a doc path the previous manifest itself recorded is a candidate, and
     only inside ``.life-index/index-b/`` (never the manifest, never a user
     file): an obsolete year/month doc left on disk would otherwise keep serving
-    stale pointers while ``freshness`` reported the scope removed. Returns the
-    data-root-relative paths that are gone (or would be, in a dry run).
+    stale pointers while ``freshness`` reported the scope removed. Returns
+    ``(unlinked_rel_paths, failed_scope_keys)``; any scope whose file could not
+    be unlinked stays tracked in the new manifest so the next freshness/ensure
+    pass still sees it as stale and retries cleanup.
     """
     if manifest is None:
-        return []
+        return [], set()
     scopes = manifest.get("scopes")
     if not isinstance(scopes, dict):
-        return []
+        return [], set()
     root = (data_dir / INDEX_B_DIR).resolve()
     unlinked: list[str] = []
+    failed_keys: set[str] = set()
     for key in sorted(removed_scopes):
         record = scopes.get(key)
         doc_rel = record.get("doc") if isinstance(record, dict) else None
@@ -741,9 +769,10 @@ def _unlink_obsolete_scope_docs(
             try:
                 target.unlink()
             except OSError:
+                failed_keys.add(key)
                 continue
         unlinked.append(doc_rel)
-    return unlinked
+    return unlinked, failed_keys
 
 
 def _read_manifest(data_dir: Path) -> dict[str, Any] | None:
@@ -828,10 +857,13 @@ def _compare_freshness(
         else:
             fresh_scopes.append(spec.key)
 
-    # A scope the manifest still records but the current sources no longer
-    # produce (for example the month of a deleted last digest) is stale: its doc
-    # would otherwise stay on disk with obsolete pointers while `fresh` lied.
-    removed_scopes = sorted(set(scopes) - expected_keys)
+    # Only scopes inside the requested [date_from, date_to] range whose
+    # sources are genuinely gone count as removed_scopes: narrowing a query
+    # window must never mark valid out-of-range materialized scopes for
+    # deletion.
+    removed_scopes = sorted(
+        key for key in (set(scopes) - expected_keys) if _scope_in_range(key, date_from, date_to)
+    )
     for key in removed_scopes:
         stale_scopes.append(key)
         reasons[key] = "scope_removed"
@@ -936,10 +968,12 @@ def build_materialize_payload(
         _write_text(spec.path, spec.text, dry_run=dry_run)
         written_docs.append(spec.rel_path)
 
-    # A scope the sources no longer produce (the deleted last digest of a
-    # digest-only month, say) has its obsolete Index B doc removed, so no stale
-    # pointers stay readable on disk.
-    unlinked_docs = _unlink_obsolete_scope_docs(
+    # A scope inside the current window whose sources are gone (the deleted
+    # last digest of a digest-only month, say) has its obsolete Index B doc
+    # removed, so no stale pointers stay readable on disk. Any scope whose
+    # unlink failed stays recorded in the new manifest so the next freshness /
+    # ensure check still sees it as stale and retries cleanup.
+    unlinked_docs, failed_cleanup_scopes = _unlink_obsolete_scope_docs(
         data_dir, manifest, freshness["removed_scopes"], dry_run=dry_run
     )
 
@@ -950,6 +984,11 @@ def build_materialize_payload(
         specs=specs,
         canonicalizer=canonicalizer,
     )
+    if manifest is not None and isinstance(manifest.get("scopes"), dict):
+        prev_scopes = manifest["scopes"]
+        for key in sorted(failed_cleanup_scopes):
+            if key in prev_scopes and key not in new_manifest["scopes"]:
+                new_manifest["scopes"][key] = prev_scopes[key]
     manifest_path = _manifest_path(data_dir)
     if not dry_run:
         _write_text(

@@ -18,8 +18,10 @@
   `.revisions/` 里，`digest show --revision N` 可以读回。
 - 现役有效 digest 会被确定性投影进可重建的 Index B 与月/年索引（例如
   `index-tree navigate` 的 `digests[]`、`index_YYYY-MM.md` 的 `[整理稿]` 行）：
-  带描述字段的 digest 投影它自己的 title/topic/mood 等 facet 值；**没有描述字段的
-  遗留 10 字段 digest 同样投影**——展示标签由正文推出，不贡献任何 facet 值。
+  带描述字段的 digest 在 Index B 投影其 6 个分面值（`weather`/`location`/`topic`/
+  `project`/`tag`/`people`），并在月/年索引展示 `title`、`topic`、`mood`、`location`、
+  `people`、`tags` 等描述元数据；**没有描述字段的遗留 10 字段 digest 同样投影**——
+  展示标签由正文推出，不贡献任何 facet 值。
   过期的 digest 在被重写前继续投影，任何索引都不会标它 `stale`；碎片之后的改动
   是否触发重写仍由你判断（`digest pending` 会列出）。
 - 正文写什么、写多长、用什么结构、注意到哪些事，都是**你自己的判断**——本 playbook

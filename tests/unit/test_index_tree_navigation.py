@@ -910,3 +910,12 @@ class TestDigestOnlyScopeNodes:
         stale = {node.node_id: node for node in enumerate_index_nodes(level="all")}
         assert stale["month:2026-03"].freshness == "stale"
         assert stale["year:2026"].freshness == "stale"
+
+    def test_digest_only_archive_root_node_is_not_empty(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _patch_nav_roots(monkeypatch, tmp_path)
+        _digest_only_month(tmp_path, ["2026-03-01"])
+
+        root = enumerate_index_nodes(level="root")[0]
+        assert root.freshness == "missing_index"

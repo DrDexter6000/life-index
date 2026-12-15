@@ -242,7 +242,7 @@ def month_source_signature(
         signature.update(b"\0")
         signature.update(raw)
         signature.update(b"\0")
-    return signature.hexdigest()
+    return f"v2:{signature.hexdigest()}"
 
 
 @dataclass(frozen=True, slots=True)

@@ -208,42 +208,45 @@ def _write_index_atomic(index_path: Path, text: str) -> None:
         raise
 
 
+class _ExistingIndexReadError(OSError):
+    """Raised when an existing generated index cannot be read safely before overwrite."""
+
+
+_TRAILING_FOOTER_RE = re.compile(r"\r?\n---\r?\n\*Total:[^\r\n]*\*\r?\n?$")
+
+
 def _existing_review_body(index_path: Path, heading: str, placeholder: str) -> Optional[str]:
     """The stored review section body of an existing index file, verbatim.
 
-    The body is everything between ``heading`` and the trailing ``---`` footer
-    separator, with only the surrounding blank lines trimmed; every remaining
-    line is kept exactly as stored. ``None`` when the file, the heading, an
-    actual body, or a non-placeholder body is missing — there is then nothing
-    the user wrote to preserve.
+    Locates ``heading`` and strips only the generator's own trailing footer
+    (``---`` followed by ``*Total: ...*`` at EOF), so Markdown horizontal rules
+    (``---``) and formatting inside the user's review body are never truncated.
+    Raises :class:`_ExistingIndexReadError` if an existing file cannot be read
+    so a caller never overwrites an unreadable file and risks losing a review.
     """
     if not index_path.is_file():
         return None
     try:
-        text = index_path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        with index_path.open("r", encoding="utf-8", newline="") as handle:
+            text = handle.read()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise _ExistingIndexReadError(f"无法安全读取既有索引以保留回顾正文：{exc}") from exc
+
+    heading_match = re.search(rf"(?m)^{re.escape(heading)}[ \t]*\r?$", text)
+    if heading_match is None:
         return None
-    lines = text.split("\n")
-    start: Optional[int] = None
-    for position, line in enumerate(lines):
-        if line.strip() == heading:
-            start = position + 1
-            break
-    if start is None:
+    after_heading = text[heading_match.end() :]
+    footer_match = _TRAILING_FOOTER_RE.search(after_heading)
+    section = after_heading[: footer_match.start()] if footer_match is not None else after_heading
+    # Strip only the single structural blank line after the heading and before
+    # the footer separator (the exact framing generate_*_index_content writes),
+    # preserving any additional leading/trailing blank lines or CRLF inside the
+    # user's own review text.
+    section = re.sub(r"^\r?\n(?:\r?\n)?", "", section, count=1)
+    section = re.sub(r"(?:\r?\n)$", "", section, count=1)
+    if not section.strip() or section.strip() == placeholder.strip():
         return None
-    body_lines: List[str] = []
-    for line in lines[start:]:
-        if line.strip() == _INDEX_FOOTER_SEPARATOR:
-            break
-        body_lines.append(line)
-    while body_lines and not body_lines[0].strip():
-        body_lines.pop(0)
-    while body_lines and not body_lines[-1].strip():
-        body_lines.pop()
-    body = "\n".join(body_lines)
-    if not body.strip() or body.strip() == placeholder.strip():
-        return None
-    return body
+    return section
 
 
 def _index_needs_cleanup(index_path: Path) -> bool:
@@ -263,7 +266,7 @@ def _index_needs_cleanup(index_path: Path) -> bool:
         text = index_path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return False
-    return "](digest_" in text
+    return "](digest_" in text or "](./digest_" in text
 
 
 def _clear_obsolete_month_index(
@@ -622,8 +625,9 @@ def _mood_counts_from_metadata(metadata: Dict[str, Any]) -> Dict[str, int]:
 
 
 def _read_month_summary(year: int, month_dir: Path) -> tuple[list[Dict[str, Any]], Dict[str, Any]]:
-    from ..lib.journal_files import is_new_form_fragment
+    from ..lib.journal_files import is_live_fragment_path, is_new_form_fragment
 
+    journals_dir = _get_journals_dir()
     month = month_dir.name
     index_path = month_dir / f"index_{year}-{month}.md"
     digests = _month_digests(month_dir)
@@ -668,6 +672,8 @@ def _read_month_summary(year: int, month_dir: Path) -> tuple[list[Dict[str, Any]
 
     journals = []
     for journal_file in sorted(month_dir.glob("life-index_*.md")):
+        if not is_live_fragment_path(journal_file, journals_dir):
+            continue
         metadata = parse_frontmatter(journal_file)
         if metadata:
             journals.append(
@@ -766,16 +772,19 @@ def _count_topic_entries(topic_name: str) -> int:
 
 def collect_month_journals(year: int, month: int) -> list[Dict[str, Any]]:
     """Collect all journals in a given month."""
-    from ..lib.journal_files import is_new_form_fragment
+    from ..lib.journal_files import is_live_fragment_path, is_new_form_fragment
 
     journals: list[Dict[str, Any]] = []
-    month_dir = _get_journals_dir() / str(year) / f"{month:02d}"
+    journals_dir = _get_journals_dir()
+    month_dir = journals_dir / str(year) / f"{month:02d}"
 
     if not month_dir.exists():
         logger.debug(f"目录不存在：{month_dir}")
         return journals
 
     for journal_file in sorted(month_dir.glob("life-index_*.md")):
+        if not is_live_fragment_path(journal_file, journals_dir):
+            continue
         metadata = parse_frontmatter(journal_file)
         if metadata:
             journals.append(
@@ -799,10 +808,11 @@ def collect_month_journals(year: int, month: int) -> list[Dict[str, Any]]:
 
 def collect_year_journals(year: int) -> list[Dict[str, Any]]:
     """Collect all journals in a given year."""
-    from ..lib.journal_files import is_new_form_fragment
+    from ..lib.journal_files import is_live_fragment_path, is_new_form_fragment
 
     journals: list[Dict[str, Any]] = []
-    year_dir = _get_journals_dir() / str(year)
+    journals_dir = _get_journals_dir()
+    year_dir = journals_dir / str(year)
 
     if not year_dir.exists():
         logger.debug(f"目录不存在：{year_dir}")
@@ -812,6 +822,8 @@ def collect_year_journals(year: int) -> list[Dict[str, Any]]:
         if not month_dir.is_dir() or not month_dir.name.isdigit():
             continue
         for journal_file in sorted(month_dir.glob("life-index_*.md")):
+            if not is_live_fragment_path(journal_file, journals_dir):
+                continue
             metadata = parse_frontmatter(journal_file)
             if metadata:
                 journals.append(
@@ -1266,8 +1278,16 @@ def generate_root_index(dry_run: bool = False) -> Dict[str, Any]:
         result["journal_count"] = total_entries
         result["digest_count"] = total_digests
         if total_entries == 0 and total_digests == 0:
+            if output_path.is_file():
+                if not dry_run:
+                    with contextlib.suppress(OSError):
+                        output_path.unlink()
+                result["output_path"] = str(output_path)
+                result["updated"] = True
+                result["message"] = f"已无日志记录，过期根索引已清理：{output_path}"
+            else:
+                result["message"] = "没有日志记录"
             result["success"] = True
-            result["message"] = "没有日志记录"
             return result
 
         years = sorted((summary["year"] for summary in yearly_summaries))

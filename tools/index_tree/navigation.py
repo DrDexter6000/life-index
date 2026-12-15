@@ -18,6 +18,7 @@ from tools.digest.admission import AdmittedDigest, scan_digest_admission
 from tools.lib.frontmatter import parse_frontmatter
 from tools.lib.journal_files import (
     JournalFileKind,
+    is_live_fragment_path,
     iter_journal_files_of_kind,
     month_source_signature,
 )
@@ -121,8 +122,11 @@ def _parse_file_frontmatter(file_path: Path) -> dict:
 
 
 def _collect_month_journals_from_dir(month_dir: Path) -> list[dict]:
+    journals_dir = get_journals_dir()
     journals = []
     for journal_file in sorted(month_dir.glob("life-index_*.md")):
+        if not is_live_fragment_path(journal_file, journals_dir):
+            continue
         metadata = _parse_file_frontmatter(journal_file)
         if metadata:
             journals.append(metadata)
@@ -281,6 +285,8 @@ def _build_root_node() -> IndexNode:
     user_data_dir = get_user_data_dir()
     journals_dir = get_journals_dir()
     index_path = user_data_dir / "INDEX.md"
+    digest_facts = _collect_digest_scope_facts()
+    total_digests = sum(len(items) for items in digest_facts.by_month.values())
 
     fm = _parse_index_frontmatter(index_path)
     if fm:
@@ -297,7 +303,9 @@ def _build_root_node() -> IndexNode:
         date_range = ""
         has_index = False
 
-    freshness = _compute_freshness(index_path, journals_dir, entry_count)
+    freshness = _compute_freshness(
+        index_path, journals_dir, entry_count, digest_count=total_digests
+    )
 
     return IndexNode(
         node_id="root",

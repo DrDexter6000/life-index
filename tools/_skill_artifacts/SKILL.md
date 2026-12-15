@@ -96,7 +96,7 @@ Choose the route once here; later workflows add only task-specific execution rul
 | Time-scoped, facet, count, enumeration, or cross-facet | Load the [Full grounded query playbook](references/GROUNDED_QUERY_PLAYBOOK.md); use `index-tree ensure`, then `ensure` -> `discover` -> `navigate` before bounded journal reads |
 | Magazine-style analysis or explicit `GROUNDED` / `PARTIAL` / `UNGROUNDED` status | Load the same Full grounded query playbook; its magazine answer shape/status rules apply only when this row is selected |
 
-**`navigate` 的整理稿通道**：`digest_pointers` / `digests[]` 与 `entry_pointers` 分列、各自归属（`digests[]` 带 `id` / `revision` / `inputs[]`）；读整理稿用 `life-index digest show --date YYYY-MM-DD`，再顺着 `inputs[]` 用 `journal batch-get` 读原文——**绝不把整理稿路径传给 `journal batch-get`**。完整规则见 [Grounded query playbook](references/GROUNDED_QUERY_PLAYBOOK.md) 与 [Digest playbook](references/DIGEST_PLAYBOOK.md)。
+**`navigate` 的整理稿通道**：`digest_pointers` / `digests[]` 与 `entry_pointers` 分列、各自归属（`navigate.digests[]` 带 `id` / `revision` / `input_paths`）；读整理稿用 `life-index digest show --date YYYY-MM-DD`（返回完整 `digest.inputs[]` 与实时 `stale_reasons`），再顺着其中的碎片路径用 `journal batch-get` 读原文——**绝不把整理稿路径传给 `journal batch-get`**。完整规则见 [Grounded query playbook](references/GROUNDED_QUERY_PLAYBOOK.md) 与 [Digest playbook](references/DIGEST_PLAYBOOK.md)。
 
 **计数 vs 观测序列选择**:
 

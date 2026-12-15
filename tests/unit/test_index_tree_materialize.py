@@ -750,3 +750,69 @@ def test_deleting_the_last_digest_removes_the_obsolete_scope_docs(tmp_path, monk
     assert not year_doc.exists()
     root_doc = (data_dir / ".life-index" / "index-b" / "INDEX.md").read_text(encoding="utf-8")
     assert "Journals/2026/index.md" not in root_doc
+
+
+def test_narrowed_scope_query_never_deletes_out_of_range_materialized_docs(
+    tmp_path, monkeypatch
+) -> None:
+    from tools.index_tree import core, materialize
+
+    data_dir = tmp_path / "Life-Index"
+    monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(data_dir))
+    _write_digest(data_dir, day="2026-03-10")
+    _write_digest(data_dir, day="2026-04-10")
+
+    materialize.build_materialize_payload()
+    april_doc = data_dir / ".life-index" / "index-b" / "Journals" / "2026" / "04" / "index.md"
+    assert april_doc.exists()
+
+    # Narrowing discover to March must NEVER unlink April's valid materialized doc.
+    discovered = core.build_discover_payload(date_from="2026-03", date_to="2026-03")
+    assert discovered["data"]["digest_count"] == 1
+    assert april_doc.exists()
+
+
+def test_failed_unlink_keeps_removed_scope_tracked_for_retry(tmp_path, monkeypatch) -> None:
+    from tools.index_tree import materialize
+
+    data_dir = tmp_path / "Life-Index"
+    monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(data_dir))
+    digest = _digest_only_month(data_dir)
+    materialize.build_materialize_payload(date_from="2026-04", date_to="2026-04")
+    month_doc = data_dir / ".life-index" / "index-b" / "Journals" / "2026" / "04" / "index.md"
+    assert month_doc.exists()
+
+    digest.unlink()
+    real_unlink = Path.unlink
+
+    def _fail_month_unlink(self: Path, *args, **kwargs):
+        if self == month_doc:
+            raise PermissionError("locked")
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", _fail_month_unlink)
+    materialize.build_materialize_payload(date_from="2026-04", date_to="2026-04")
+    assert month_doc.exists()
+
+    # Next freshness check MUST still report stale because cleanup failed.
+    freshness = materialize.build_freshness_payload(date_from="2026-04", date_to="2026-04")
+    assert freshness["fresh"] is False
+    assert "month:2026-04" in freshness["removed_scopes"]
+
+
+def test_invalid_utf8_entries_keep_distinct_raw_byte_hashes(tmp_path, monkeypatch) -> None:
+    from tools.index_tree import materialize
+
+    data_dir = tmp_path / "Life-Index"
+    monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(data_dir))
+    month_dir = data_dir / "Journals" / "2026" / "05"
+    month_dir.mkdir(parents=True, exist_ok=True)
+    f1 = month_dir / "life-index_2026-05-01_001.md"
+    f2 = month_dir / "life-index_2026-05-02_001.md"
+    f1.write_bytes(b"\xff\xfeAAA")
+    f2.write_bytes(b"\xff\xfeBBB")
+
+    _, _, h1 = materialize._parse_frontmatter(f1)
+    _, _, h2 = materialize._parse_frontmatter(f2)
+    assert h1 != "missing" and h2 != "missing"
+    assert h1 != h2
