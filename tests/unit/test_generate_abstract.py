@@ -320,28 +320,12 @@ class TestYearlyIndex:
     def test_generate_yearly_index_trusts_a_month_summary_that_matches_the_month(
         self, tmp_path: Path
     ) -> None:
+        from tools.lib.journal_files import month_source_signature
+
         year_dir = tmp_path / "Journals" / "2026"
         jan_dir = year_dir / "01"
         jan_dir.mkdir(parents=True)
 
-        (jan_dir / "index_2026-01.md").write_text(
-            "\n".join(
-                [
-                    "---",
-                    "year: 2026",
-                    "month: 1",
-                    "entries: 1",
-                    "moods: [专注]",
-                    "locations: [Chongqing]",
-                    "notable_tags: [假期]",
-                    'date_range: "2026-01-01 — 2026-01-31"',
-                    "---",
-                    "",
-                    "# 2026-01 月度索引",
-                ]
-            ),
-            encoding="utf-8",
-        )
         _write_journal(
             jan_dir / "life-index_2026-01-05_001.md",
             title="一月记录",
@@ -351,6 +335,27 @@ class TestYearlyIndex:
             location='"Shenzhen"',
             people="[]",
             tags='["重构"]',
+        )
+        sig = month_source_signature(jan_dir)
+        (jan_dir / "index_2026-01.md").write_text(
+            "\n".join(
+                [
+                    "---",
+                    "year: 2026",
+                    "month: 1",
+                    "entries: 1",
+                    "digests: 0",
+                    "moods: {专注: 1}",
+                    "locations: [Chongqing]",
+                    "notable_tags: [假期]",
+                    'date_range: "2026-01-01 — 2026-01-31"',
+                    f'source_signature: "{sig}"',
+                    "---",
+                    "",
+                    "# 2026-01 月度索引",
+                ]
+            ),
+            encoding="utf-8",
         )
 
         with patch("tools.generate_index.get_journals_dir", return_value=tmp_path / "Journals"):

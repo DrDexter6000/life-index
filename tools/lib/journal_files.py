@@ -147,29 +147,26 @@ def days_since_journal_date(latest_date: str | None, *, as_of: date | None = Non
     return max((reference - date.fromisoformat(latest_date)).days, 0)
 
 
-def _link_target_kind(path: Path) -> JournalFileKind | None:
-    """The kind a symbolic link's resolved target names.
+def _link_target_kind(path: Path) -> tuple[bool, JournalFileKind | None]:
+    """Return ``(is_link, resolved_kind)`` when ``path`` is a symbolic link.
 
-    ``None`` when ``path`` is not a symbolic link (the common case: a real file
-    costs one ``lstat`` and no resolution), and :attr:`JournalFileKind.UNKNOWN`
-    when the platform cannot resolve the link at all.
+    ``(False, None)`` for non-links; ``(True, None)`` when link resolution fails
+    (fail closed).
     """
     try:
         if not os.path.islink(path):
-            return None
+            return False, None
     except OSError:
-        return JournalFileKind.UNKNOWN
+        return True, None
     try:
         resolved = Path(path).resolve(strict=False)
     except (OSError, RuntimeError):
-        # A link loop or an unreadable component: the target is unknowable, so
-        # the caller must treat the path as not-a-fragment (fail closed).
-        return JournalFileKind.UNKNOWN
-    return classify_journal_path(resolved)
+        return True, None
+    return True, classify_journal_path(resolved)
 
 
 def is_live_fragment_target(path: Path) -> bool:
-    """Whether a fragment-named path's resolved target is itself a fragment.
+    """Whether a fragment-named path avoids resolving to a digest or derived index.
 
     The zero-leakage guard every fragment consumer shares: a symbolic link named
     ``life-index_YYYY-MM-DD_NNN.md`` whose target classifies as a digest or a
@@ -179,12 +176,16 @@ def is_live_fragment_target(path: Path) -> bool:
     may ever serve digest text as the user's own words.
 
     A real file is never resolved; only a symbolic link is. A link that cannot
-    be resolved is refused (fail closed).
+    be resolved is refused (fail closed). Symlinks pointing to non-digest
+    outside files are left to each command's own symlink/containment refusal
+    (e.g. ``edit_journal`` returns ``E0200``).
     """
-    kind = _link_target_kind(path)
-    if kind is None:
+    is_link, kind = _link_target_kind(path)
+    if not is_link:
         return True
-    return kind is JournalFileKind.FRAGMENT
+    if kind is None:
+        return False
+    return kind not in (JournalFileKind.DIGEST, JournalFileKind.DERIVED_INDEX)
 
 
 def is_live_fragment_path(path: Path, journals_dir: Path) -> bool:

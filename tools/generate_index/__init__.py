@@ -12,8 +12,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional
 
-import yaml
-
 if TYPE_CHECKING:
     from ..digest.admission import AdmittedDigest, DigestAdmissionScan
 
@@ -120,53 +118,46 @@ def _last_day(year: int, month: int) -> int:
     return calendar.monthrange(year, month)[1]
 
 
-class _IndexFrontmatterDumper(yaml.SafeDumper):
-    """The generated-index YAML layout: block top level, flow nested collections.
-
-    The top-level mapping stays one ``key: value`` per line and its string
-    values are double-quoted (the layout a generated index always had); every
-    collection inside a value is written in flow style (``{...}`` / ``[...]``).
-    The YAML emitter quotes a nested scalar itself whenever flow context needs
-    it (``[Paris, France]`` becomes ``['Paris, France']``), so every value comes
-    back from ``parse_frontmatter`` exactly as written.
-    """
-
-    _mapping_depth = 0
-
-    def represent_mapping(self, tag: str, mapping: Any, flow_style: Optional[bool] = None) -> Any:
-        is_root = self._mapping_depth == 0
-        self._mapping_depth += 1
-        try:
-            node = super().represent_mapping(
-                tag,
-                mapping,
-                flow_style=False if is_root else True,
-            )
-        finally:
-            self._mapping_depth -= 1
-        if is_root and isinstance(node, yaml.nodes.MappingNode):
-            # Root string values keep the explicit double quotes of the
-            # historical layout; keys stay plain scalars.
-            for _key_node, value_node in node.value:
-                if (
-                    isinstance(value_node, yaml.nodes.ScalarNode)
-                    and value_node.tag == "tag:yaml.org,2002:str"
-                ):
-                    value_node.style = '"'
-        return node
-
-    def represent_sequence(self, tag: str, sequence: Any, flow_style: Optional[bool] = None) -> Any:
-        return super().represent_sequence(tag, sequence, flow_style=True)
-
-
 def _build_frontmatter(data: Dict[str, Any]) -> str:
     """Render one generated index front-matter block as round-trippable YAML.
 
-    ``yaml.safe_dump`` (never a hand-rolled serializer) writes the block, so a
-    value such as ``"Paris, France"`` or ``"calm: reflective"`` comes back from
-    ``parse_frontmatter`` exactly as written instead of being split on a comma
-    or breaking the block.
+    Imports ``yaml`` lazily (matching the rest of this module so ``--json``
+    stdout purity guards run before any third-party import) and uses a
+    ``SafeDumper`` subclass (never a hand-rolled serializer), so values such as
+    ``"Paris, France"`` or ``"calm: reflective"`` round-trip identically.
     """
+    import yaml
+
+    class _IndexFrontmatterDumper(yaml.SafeDumper):
+        _mapping_depth = 0
+
+        def represent_mapping(
+            self, tag: str, mapping: Any, flow_style: Optional[bool] = None
+        ) -> Any:
+            is_root = self._mapping_depth == 0
+            self._mapping_depth += 1
+            try:
+                node = super().represent_mapping(
+                    tag,
+                    mapping,
+                    flow_style=False if is_root else True,
+                )
+            finally:
+                self._mapping_depth -= 1
+            if is_root and isinstance(node, yaml.nodes.MappingNode):
+                for _key_node, value_node in node.value:
+                    if (
+                        isinstance(value_node, yaml.nodes.ScalarNode)
+                        and value_node.tag == "tag:yaml.org,2002:str"
+                    ):
+                        value_node.style = '"'
+            return node
+
+        def represent_sequence(
+            self, tag: str, sequence: Any, flow_style: Optional[bool] = None
+        ) -> Any:
+            return super().represent_sequence(tag, sequence, flow_style=True)
+
     dumped = yaml.dump(
         data,
         Dumper=_IndexFrontmatterDumper,
