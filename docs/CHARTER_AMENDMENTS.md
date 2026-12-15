@@ -5,7 +5,7 @@
 
 ---
 
-## 一、修订总览（修订 1–18）
+## 一、修订总览（修订 1–19）
 
 *本宪章首次批准于 Round 17 · Task 1*
 *修订 1：Round 17 Phase 6-B — §4.5 搜索性能 SLO（2026-05-01）*
@@ -26,6 +26,7 @@
 *修订 16：2026-12-11 — APEX 第 6 点新增「范围」说明：向权威数据写入时的结构校验（标明出自某条碎片的用户原话必须逐字存在于该碎片的原文中、所引的编号必须存在、文件必须合乎其种类的格式）不属于评估，校验不通过的写入可以被拒绝；除此之外的任何把关仍适用第 6 点；§4.2 明确保存 C8 常设文档旧版的 `.revisions/` 目录属于增补；本修订仅落条文，不授权任何实现*
 *修订 17：2026-12-13 — Owner 批准将 `CHARTER.md` 收束为现行不变量核心（v1.16.0 → v1.17.0）：将历次 §5.2 审批档案与修订流水逐字迁入本登记册；将重复或操作性内容收归各自权威文档（`docs/API.md`、`docs/CI_HARD_CHECKS.md`、`AGENTS.md`）；将固定季度评审日期改为按项目开发节奏触发（见 §5.1）。§5.3 保护条款一字未弱化*
 *修订 18：2026-12-14 — Owner 批准将 `user_profile.md` 列入 §1.10 C8 用户拥有的常设文档清单（`docs/ARCHITECTURE.md` §4.1，标记“已批准，待实现”），定位为带参考条目上限与运行时双向指针感知的独立用户画像文档；不修改任何 §5.3 保护条款，也不在本修订中落实现*
+*修订 19：2026-12-15 — Owner 批准增补 §1.10 C1 / C3 范围说明：允许日整理稿（day digest）携带可选的、由宿主撰写并署名的日级描述元数据（含 `written_by` 下的 `mood` 提议），并允许 C3 将现役有效日稿确定性投影进可重建的 Index B 导航树（含 `entry_count` / `digest_count` / `day_count`）与人类月/年索引（独立计数、独立指针），同时严格维持 FTS5、`content_term`、实体候选/邻居、C8 原话与 `journal get/batch-get` 的零进入隔离；不弱化任何 §5.3 保护条款，本修订仅落条文，待 M3 实施*
 
 ---
 
@@ -293,3 +294,75 @@ This ratification lands D0 Charter authority only. It does not implement #163,
   pointers with explicit agent signpost hints, and user-chosen intimacy modes
   in writing on 2026-12-14. The decision is the Owner's own; only the
   transcription was done by the agent.
+
+### 修订 19 · C1/C3 日整理稿元数据与导航投影范围说明（2026-12-15）
+
+**Substantive-gate ratification record (C1/C3 day-digest descriptive metadata and rebuildable index projection)**:
+
+- **Current rule**: `CHARTER.md §1.10` C1 scope notes cover day digests solely as
+  verbatim attributed narratives with a closed 10-key provenance frontmatter
+  (`docs/ARCHITECTURE.md` §4.4 / §4.8), and §4.8 excludes digests from all
+  derived stores including Index B facet navigation and generated monthly/yearly
+  indexes.
+- **Target rule**: Under `CHARTER.md §1.10`, C1 permits a day digest to carry
+  optional, Host-Agent-authored, attributed day-level descriptive fields
+  (`title`, `abstract`, `location` as single string, `weather`, `project`,
+  `topic`, `mood`, `tags`, `people`, requiring `written_by` when any optional
+  descriptive field is present; closed key set preserved, prior values kept in
+  `.revisions/`, Core performs shape validation and verbatim storage only). C3
+  permits deterministic projection of current, structurally valid day digests
+  into rebuildable navigation and generated time indexes (`Index B` carrying
+  `entry_count` / `digest_count` / `day_count` and monthly/yearly indexes
+  carrying separate digest counts and structured presentation) via attributed
+  digest pointers read through `digest show`. Digests remain strictly excluded
+  from FTS5, per-fragment metadata cache, `content_term` vocabularies, entity
+  candidates/neighbors, C8 verbatim evidence, and `journal get/batch-get`.
+  Digest staleness stays computed on read and is never materialized into indexes.
+- **Triggering real scenario and evidence**: On real fragment-first usage where
+  an entire month consists of zero-friction raw fragments (`fragment add`, which
+  deliberately carries no interpretive metadata) plus evening day digests,
+  monthly indexes rendered empty metadata columns across every fragment row while
+  omitting the day digest entirely, and Index B facet navigation (`discover` /
+  `navigate`) could not locate fragment-day topics, tags, people, or locations.
+- **Executed deterministic verification**: Updated expectations in
+  `tests/contract/test_platform_ssot_absorption.py`, `tests/contract/test_core_command_classification.py`,
+  and `.github/scripts/check_doc_sync.py` verify the governance commit; full
+  M3 implementation and cross-platform gate (`scripts/gate.py`) follow in
+  dedicated M3 implementation commits.
+- **Rationale**: Close the fragment-first retrieval loop across both machine
+  facet navigation (`Index B`) and human monthly/yearly browsing (`index_YYYY-MM.md`
+  / `index_YYYY.md`) without sacrificing zero-friction raw capture or polluting
+  verbatim user-word evidence and entry counts.
+- **Opposition addressed**: (1) "Proposed `mood` is subjective emotional
+  attribution and risks being mistaken for user-authored fact." Addressed by
+  storing `mood` strictly on `written_by`-attributed day digests presented for
+  evening review (revisions preserved in `.revisions/` on correction), marking
+  digest provenance separately in indexes, keeping `mood` out of Index B machine
+  facets in M3, and keeping verbatim/C8 evidence exclusively on fragments.
+  (2) "Projecting digests into C3 creates a second retrieval channel that could
+  double-count entries or break `journal batch-get` consumers." Addressed by
+  preserving existing `count` / `entries` / `entry_pointers` semantics strictly
+  for user journal entries, exposing separate `digest_count` / `day_count` /
+  `digest_pointers` dereferenced via `digest show`, and explicitly excluding
+  digests from FTS5, `content_term`, entity candidates/neighbors, and
+  `batch-get`.
+  (3) "Older binaries enforce a closed 10-key digest schema and will reject new
+  metadata-bearing digests with `unexpected_fields`." Addressed as safe fail-closed
+  rejection (zero data loss); release notes and rollback guidance require
+  upgrading readers before enabling metadata writes and retaining the updated
+  reader schema if projection behavior is ever rolled back.
+- **Impact**: `CHARTER.md` (v1.18.0 → v1.19.0, revision 19; C1/C3 scope notes
+  only, zero weakening of §5.3-protected clauses), `docs/CHARTER_AMENDMENTS.md`,
+  `docs/ARCHITECTURE.md` (§4.4 / §4.8 target notes marked pending M3
+  implementation), and `tests/contract/test_platform_ssot_absorption.py`. No
+  runtime or data-format change in this governance commit; M3 implementation
+  lands in the following commits per §4.3.
+- **Rollback**: `git revert` of this governance commit restores `CHARTER.md`
+  v1.18.0 and prior `docs/ARCHITECTURE.md` text with zero data impact.
+- **Human Owner ack**: COMPLETE — 2026-12-15; the Human Owner explicitly
+  approved the C1/C3 day-digest descriptive metadata scope notes (including
+  Host-Agent-proposed `mood` under `written_by`), flat write payload keys (D1),
+  two-section monthly index layout (D2), Index B `digest_count` + `day_count`
+  (D3), and post-commit non-blocking refresh for both monthly/yearly indexes
+  and Index B (D4) in writing on 2026-12-15. The decision is the Owner's own;
+  only the transcription was done by the agent.

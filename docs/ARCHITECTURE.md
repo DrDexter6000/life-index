@@ -602,7 +602,10 @@ kind)` 按文件种类给出必需字段；**读取分类由文件名决定**（
   offset 的 ISO 8601 日期时间、`written_by` 是 `persona`/`harness`/`model` 中 1–3
   个单行非空字符串。`date` 与文件名日期都必须是**真实日历日期**（`date.fromisoformat`）：
   `digest_2026-02-30.md` 无论 frontmatter 写什么，都是一个被点名的问题文件，
-  绝不是任何工具会匹配的 digest。
+  绝不是任何工具会匹配的 digest。（**已获 §5.2 批准，待 M3 实现**：修订 19
+  已批准在封闭键集内增补 9 个可选的宿主署名日级描述字段
+  `title`/`abstract`/`location`/`weather`/`project`/`topic`/`mood`/`tags`/`people`，
+  携带任一新增字段时要求 `written_by`；当前运行时仍为上述 10 键，将在 M3 同步落盘。）
 - **derived_index / unknown**：本包未定义规则，询问即抛 `ValueError`。
 - 不传 kind 时按 fragment 处理（既有调用方的默认）。
 - fragment 的 `date` 形状检查（警告级，不做日历校验）接受：`YYYY-MM-DD`，或其后
@@ -821,6 +824,11 @@ note 区损坏的文件：`fragment note` 拒绝在其后追加（E0209），原
 - **不入派生存储**：digest 不产生 FTS 行、metadata cache 行、生成索引条目、entity
   候选或 `pending_writes` 条目；它不被搜索（`journal_files` 的 kinds 规则与
   `is_live_fragment_path()` 准入谓词），`digest write` 也不碰任何派生存储。
+  （**已获 §5.2 批准，待 M3 实现**：修订 19 已批准 C3 将现役有效日稿的署名元数据
+  确定性投影进可重建的 Index B 与月/年索引，并由 `digest write` 触发非阻断
+  `post_commit` 刷新，同时继续严格排除在 FTS5、metadata cache、`content_term`、
+  entity 候选/邻居、C8 原话与 `journal get/batch-get` 之外；当前运行时尚未启用，
+  将在 M3 同步落盘。）
 
 ### 4.9 Digest 引用语法（digest quote grammar）
 

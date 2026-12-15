@@ -31,9 +31,9 @@ RATIFIED_CORE_DOMAINS = (
     ("C8", "User-owned standing documents"),
 )
 EXPECTED_CHARTER_METADATA = {
-    "版本": "v1.18.0",
-    "批准日期": "2026-12-14",
-    "修订次数": "18",
+    "版本": "v1.19.0",
+    "批准日期": "2026-12-15",
+    "修订次数": "19",
 }
 EXPECTED_CHARTER_DATA_SOVEREIGNTY_RULE_BLOCK = "\n".join(
     (
@@ -266,7 +266,21 @@ EXPECTED_CORE_ADMISSION_DOMAINS = "\n".join(
         "  day/month/year narrative. Core stores a digest verbatim, validates its",
         "  structure, lists the fragments it covers, and keeps its versions. Core never",
         "  forms, edits, or owns the interpretation a digest contains, and a digest is",
-        "  never treated as the user's own words.",
+        "  never treated as the user's own words. A day digest may carry optional",
+        "  Host-Agent-authored, attributed day-level descriptive fields (`title`,",
+        "  `abstract`, `location`, `weather`, `project`, `topic`, `mood`, `tags`,",
+        "  `people` — including proposed `mood` under `written_by`). Core validates",
+        "  their closed shape, stores and reads them verbatim, and preserves prior",
+        "  values in `.revisions/`; Core never infers, edits, or owns those",
+        "  interpretations.",
+        "- C3 may deterministically project the stored descriptive fields of a current,",
+        "  structurally valid day digest into rebuildable navigation and generated time",
+        "  indexes (`Index B` and monthly/yearly indexes) as attributed digest pointers",
+        "  counted separately from journal entries. A digest never enters FTS5,",
+        "  per-fragment metadata cache, `content_term` vocabularies, entity",
+        "  candidates/neighbors, C8 verbatim evidence, or `journal get/batch-get`",
+        "  (digests are read via `digest show`). Digest staleness remains computed on",
+        "  read and is never materialized into indexes.",
         "- C8 covers plain-text documents that the user owns and that must outlive any",
         "  runtime or module. Core reads and writes them, verifies that quoted user words",
         "  exist in the cited fragment, and keeps their versions; it performs no",
@@ -561,8 +575,8 @@ def test_charter_header_records_latest_owner_ratification() -> None:
     assert "31-route" not in charter
 
     latest_revision = _charter_metadata_value(charter, "最近修订")
-    assert latest_revision.startswith("2026-12-14")
-    assert "user_profile.md" in latest_revision
+    assert latest_revision.startswith("2026-12-15")
+    assert "day-digest" in latest_revision
     assert "docs/CHARTER_AMENDMENTS.md" in latest_revision
     assert "owner" in latest_revision.casefold()
 
@@ -723,6 +737,26 @@ def test_admission_block_records_single_source_pointers_gate_record() -> None:
     row = next(line for line in architecture.splitlines() if line.startswith("| `user_profile.md`"))
     assert "已实现" in row
 
+    # Revision 19 approves C1/C3 day-digest descriptive metadata and rebuildable index projection.
+    rev19_heading = (
+        "**Substantive-gate ratification record "
+        "(C1/C3 day-digest descriptive metadata and rebuildable index projection)**:"
+    )
+    assert amendments.count(rev19_heading) == 1
+    rev19_record = amendments[amendments.index(rev19_heading) + len(rev19_heading) :]
+    for gate_record in (
+        "**Current rule**:",
+        "**Target rule**:",
+        "**Triggering real scenario and evidence**:",
+        "**Executed deterministic verification**:",
+        "**Rationale**:",
+        "**Opposition addressed**:",
+        "**Impact**:",
+        "**Rollback**:",
+        "**Human Owner ack**: COMPLETE — 2026-12-15",
+    ):
+        assert gate_record in rev19_record
+
 
 def test_charter_protected_clauses_and_amendment_register_are_verbatim_and_ordered() -> None:
     """Pin §5.3-protected clauses in CHARTER.md and append-only register history."""
@@ -804,6 +838,7 @@ def test_charter_protected_clauses_and_amendment_register_are_verbatim_and_order
         "目录属于增补；本修订仅落条文，不授权任何实现*",
         "*修订 17：2026-12-13 —",
         "*修订 18：2026-12-14 —",
+        "*修订 19：2026-12-15 —",
         "**触发场景与起源**：v1.2.0 cycle2 absorption 跑出 eval baseline 后",
         "### 修订 10 · C1–C7 闭合 Core 准入域（2026-07-10）",
         "- **Human Owner ack**: COMPLETE — on 2026-07-10 the Human Owner substantively",
@@ -812,6 +847,7 @@ def test_charter_protected_clauses_and_amendment_register_are_verbatim_and_order
         "### 修订 14 · 单一事实源指针原则（2026-11-12）",
         "### 修订 17 · 宪章瘦身与历史修订登记册分离（2026-12-13）",
         "### 修订 18 · C8 增补 user_profile.md（2026-12-14）",
+        "### 修订 19 · C1/C3 日整理稿元数据与导航投影范围说明（2026-12-15）",
     )
     cursor = -1
     for marker in ordered_markers:

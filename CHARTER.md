@@ -1,12 +1,12 @@
 # Life Index Charter | 生命索引宪章
 
-> **版本**：v1.18.0
-> **批准日期**：2026-12-14
+> **版本**：v1.19.0
+> **批准日期**：2026-12-15
 > **批准人**：Life Index Developer
 > **下次评审**：随项目开发节奏触发（见 §5.1）
-> **修订次数**：18
-> **最近修订**：2026-12-14 — Owner approved admitting `user_profile.md` as the second C8 user-owned standing document in `docs/ARCHITECTURE.md` §4.1 (pending implementation); see `docs/CHARTER_AMENDMENTS.md`
-> **历史修订**：完整修订 1–18 流水与历次 §5.2 审批档案见 [docs/CHARTER_AMENDMENTS.md](./docs/CHARTER_AMENDMENTS.md)
+> **修订次数**：19
+> **最近修订**：2026-12-15 — Owner approved C1/C3 scope notes for optional Host-Agent-authored day-digest descriptive fields (including proposed `mood` under `written_by`) and deterministic rebuildable digest projection into Index B and monthly/yearly indexes (pending M3 implementation); see `docs/CHARTER_AMENDMENTS.md`
+> **历史修订**：完整修订 1–19 流水与历次 §5.2 审批档案见 [docs/CHARTER_AMENDMENTS.md](./docs/CHARTER_AMENDMENTS.md)
 
 ---
 
@@ -316,7 +316,21 @@ Every added Core domain requires new Human Owner substantive approval.
   day/month/year narrative. Core stores a digest verbatim, validates its
   structure, lists the fragments it covers, and keeps its versions. Core never
   forms, edits, or owns the interpretation a digest contains, and a digest is
-  never treated as the user's own words.
+  never treated as the user's own words. A day digest may carry optional
+  Host-Agent-authored, attributed day-level descriptive fields (`title`,
+  `abstract`, `location`, `weather`, `project`, `topic`, `mood`, `tags`,
+  `people` — including proposed `mood` under `written_by`). Core validates
+  their closed shape, stores and reads them verbatim, and preserves prior
+  values in `.revisions/`; Core never infers, edits, or owns those
+  interpretations.
+- C3 may deterministically project the stored descriptive fields of a current,
+  structurally valid day digest into rebuildable navigation and generated time
+  indexes (`Index B` and monthly/yearly indexes) as attributed digest pointers
+  counted separately from journal entries. A digest never enters FTS5,
+  per-fragment metadata cache, `content_term` vocabularies, entity
+  candidates/neighbors, C8 verbatim evidence, or `journal get/batch-get`
+  (digests are read via `digest show`). Digest staleness remains computed on
+  read and is never materialized into indexes.
 - C8 covers plain-text documents that the user owns and that must outlive any
   runtime or module. Core reads and writes them, verifies that quoted user words
   exist in the cited fragment, and keeps their versions; it performs no
@@ -700,4 +714,4 @@ Presentation（呈现层）：按调用方需求截断、格式化
 
 ---
 
-*本宪章首次批准于 2026-04-23；完整修订 1–18 流水与历次 §5.2 审批档案见 [docs/CHARTER_AMENDMENTS.md](./docs/CHARTER_AMENDMENTS.md)。*
+*本宪章首次批准于 2026-04-23；完整修订 1–19 流水与历次 §5.2 审批档案见 [docs/CHARTER_AMENDMENTS.md](./docs/CHARTER_AMENDMENTS.md)。*
