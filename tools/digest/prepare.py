@@ -706,8 +706,10 @@ def existing_digest_report(
     """The ``existing`` object of the prepare envelope, or ``None``.
 
     Information only, never a precondition by itself: it carries the current
-    revision's identity, its body (so a rewrite needs no second read) and
-    whatever structural problems the file carries. A misplaced or duplicated
+    revision's identity, its body (so a rewrite needs no second read), its
+    stored optional descriptive fields (so a rewrite that keeps the day's
+    metadata can reuse them instead of silently dropping them) and whatever
+    structural problems the file carries. A misplaced or duplicated
     day digest is reported here too (:func:`scan_day_digest_conflicts`): the
     day then has digest files, so ``existing`` is never ``null`` as if the day
     were free to write. A caller that already computed the conflict scan
@@ -748,6 +750,7 @@ def existing_digest_report(
             "file_sha256": None,
             "written_at": None,
             "written_by": None,
+            "descriptive": {},
             "body": "",
             "problems": conflict_items,
         }
@@ -766,6 +769,7 @@ def existing_digest_report(
             "file_sha256": None,
             "written_at": None,
             "written_by": None,
+            "descriptive": {},
             "body": "",
             "problems": [
                 {"kind": "unreadable_file", "detail": str(exc)},
@@ -786,6 +790,7 @@ def existing_digest_report(
         "file_sha256": existing.file_sha256,
         "written_at": existing.written_at,
         "written_by": existing.written_by,
+        "descriptive": dict(existing.descriptive),
         "body": existing.body,
         "problems": existing_problems,
     }

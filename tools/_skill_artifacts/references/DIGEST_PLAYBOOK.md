@@ -64,6 +64,9 @@
    {
      "date": "2026-03-07",
      "body": "## 一天的开头\n\n> 今天下雨了，我带了伞。\n> 〔15c1cf2c〕\n",
+     "title": "雨天的暂停（可选描述字段，全部 9 个见下一节）",
+     "mood": ["calm"],
+     "topic": ["life"],
      "written_by": {"persona": "host-agent", "model": "<模型名，可选>"},
      "snapshot": { "...": "digest prepare 返回的 snapshot，原样粘贴" }
    }
@@ -81,6 +84,39 @@
      的 `inputs` / `existing` 去"凑"过检查——那样即使写成功，记录的也是错的来源。
    - `E0900`（当天有结构问题）、`E0905`（既有 digest 文件本身不是可读的 day digest）：
      把原因告诉用户，不要手改文件。
+
+## 一天的描述字段
+
+`digest write` 的 payload 支持 9 个**可选**的日级描述字段（平铺顶层键，与 `date` /
+`body` 并列，原样存入 frontmatter）：
+
+| 字段 | 类型 | 规则 |
+|------|------|------|
+| `title` | string | 单行非空字符串（去首尾空白后必须非空、不得含换行） |
+| `abstract` | string | 同上 |
+| `location` | string | 同上 |
+| `weather` | string | 同上 |
+| `project` | string | 同上 |
+| `topic` | string 或 string[] | 单个 topic 或非空列表；**每项**必须属于词表：`work` / `learn` / `health` / `relation` / `think` / `create` / `life`（发送字符串会自动归一成列表） |
+| `mood` | string[] | 非空列表，每项单行非空字符串（**不要发裸字符串**，会被 `E0001` 拒绝） |
+| `tags` | string[] | 同 `mood` |
+| `people` | string[] | 同 `mood` |
+
+- 这些字段是**你署名的描述**，不是用户原话：携带任意一个时必须同时给 `written_by`
+  （否则 `E0001`）。Core 只校验形状并原样存读，绝不推断、修改或拥有这些解释。
+  事实字段（当天天气、位置）只能取自 `digest prepare` 的
+  `fragments[].weather` / `fragments[].location`（碎片里存了就原样用），其余是你
+  自己的概括。
+- **`mood` 是你在晚间回顾里提出的归因提案**：随 digest 写入并附 `written_by` 署名，
+  默认在晚间回顾时呈现给用户、无异议即视为接受；用户提出更正时，用修正后的值
+  **重写一个新修订**（不要手改文件），旧值保留在 `.revisions/` 里。
+- **重写是全量替换**：重写时省略某个描述字段，即从新修订中移除它；给出新值即替换。
+  只想改正文时，先看 `digest prepare` 的 `existing.descriptive`（已有 digest 存储的
+  描述字段），把要保留的原样带上，不要让一次正文改写静默丢掉整天的元数据。
+- **先升级工具，再写带元数据的 digest**：旧版本二进制不认识这些键，会把带元数据的
+  digest 当成 `unexpected_fields` 问题文件拒绝读取与重写（`E0905`）。宿主环境先确认
+  `life-index` 已升级到携带本特性的版本（**升级顺序：先升级读取方，再写元数据**），
+  再发送带描述字段的请求。
 
 ## 引用
 

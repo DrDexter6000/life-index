@@ -9,6 +9,7 @@ Round 6 新增：链式迁移注册表 + MigrationResult dataclass。
 """
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass as _dataclass
 from dataclasses import field as _field
 from datetime import date, datetime
@@ -16,6 +17,7 @@ from typing import Any, Callable
 
 from tools.lib.entry_id import is_valid_entry_id
 from tools.lib.journal_files import JournalFileKind
+from tools.lib.topics import VALID_TOPICS
 
 # Schema 版本（用于未来格式变更的向后兼容）
 SCHEMA_VERSION = 3
@@ -23,6 +25,24 @@ SCHEMA_VERSION = 3
 # ---------------------------------------------------------------------------
 # Digest front-matter rule (docs/ARCHITECTURE.md, *每种类的必需字段*)
 # ---------------------------------------------------------------------------
+
+# Optional Host-Agent-authored, attributed day-level descriptive fields
+# (CHARTER v1.19.0 Revision 19). They are part of the closed key set: a digest
+# may carry them, never any other key. A digest carrying any of them must also
+# carry a valid ``written_by`` — the attribution is what keeps them the Host
+# Agent's words and never the user's.
+DIGEST_SCALAR_DESCRIPTIVE_FIELDS: tuple[str, ...] = (
+    "title",
+    "abstract",
+    "location",
+    "weather",
+    "project",
+)
+DIGEST_LIST_DESCRIPTIVE_FIELDS: tuple[str, ...] = ("topic", "mood", "tags", "people")
+DIGEST_DESCRIPTIVE_FIELDS: tuple[str, ...] = (
+    *DIGEST_SCALAR_DESCRIPTIVE_FIELDS,
+    *DIGEST_LIST_DESCRIPTIVE_FIELDS,
+)
 
 # The closed set of front-matter keys a day digest ever carries. A digest file
 # carrying any other key is refused for rewrite instead of silently losing it.
@@ -38,6 +58,7 @@ DIGEST_FIELDS = frozenset(
         "inputs",
         "written_by",
         "written_at",
+        *DIGEST_DESCRIPTIVE_FIELDS,
     }
 )
 
@@ -304,6 +325,66 @@ def _digest_written_by_issues(value: Any) -> list[dict[str, str]]:
     return issues
 
 
+def _digest_descriptive_scalar_problem(field: str, value: Any) -> str | None:
+    """Why one optional descriptive scalar is not a non-empty single-line string."""
+    if not isinstance(value, str):
+        return f"{field} must be a single non-empty single-line string"
+    if not value.strip() or "\n" in value or "\r" in value:
+        return f"{field} must be a single non-empty single-line string"
+    return None
+
+
+def _digest_descriptive_list_issues(field: str, value: Any) -> list[dict[str, str]]:
+    """Issues of one optional descriptive list field.
+
+    The value must be a non-empty list of non-empty single-line strings; every
+    ``topic`` item must additionally belong to the topic taxonomy
+    (``tools.lib.topics.VALID_TOPICS``). A bare string is a bad value, never a
+    one-item list: the shared serializer would otherwise split it on commas
+    when rewriting, silently changing the stored value.
+    """
+    if not isinstance(value, list) or not value:
+        return [
+            _digest_issue(
+                "bad_field", field, f"{field} must be a non-empty list of non-empty strings"
+            )
+        ]
+    issues: list[dict[str, str]] = []
+    for index, item in enumerate(value):
+        if not isinstance(item, str) or not item.strip() or "\n" in item or "\r" in item:
+            issues.append(
+                _digest_issue(
+                    "bad_field",
+                    field,
+                    f"{field} items must be non-empty single-line strings ({field}[{index}])",
+                )
+            )
+    if field == "topic":
+        for index, item in enumerate(value):
+            if isinstance(item, str) and item.strip() and "\n" not in item and "\r" not in item:
+                if item not in VALID_TOPICS:
+                    issues.append(
+                        _digest_issue(
+                            "bad_field",
+                            field,
+                            f"{field}[{index}] is not a valid topic: {item}",
+                        )
+                    )
+    return issues
+
+
+def digest_descriptive_fields(metadata: Mapping[str, Any]) -> dict[str, Any]:
+    """The optional descriptive fields one digest front-matter mapping carries.
+
+    The one extraction every reader shares (``prepare``, ``write``, ``show``
+    and the replay test): each of the nine optional descriptive keys that is
+    present is reported exactly as stored, absent keys are omitted, and no
+    value is guessed or defaulted. Presence alone is not validity — the shape
+    rule is :func:`validate_digest_metadata`.
+    """
+    return {field: metadata[field] for field in DIGEST_DESCRIPTIVE_FIELDS if field in metadata}
+
+
 def validate_digest_metadata(
     metadata: dict[str, Any], *, filename_date: str | None = None
 ) -> list[dict[str, str]]:
@@ -321,7 +402,10 @@ def validate_digest_metadata(
     filename date must be real calendar dates (``date.fromisoformat``) — a
     ``digest_2026-02-30.md`` whose frontmatter repeats the impossible day is
     a problem file, never a digest the tools match on. An unknown key is an
-    issue in its own right: the digest key set is closed.
+    issue in its own right: the digest key set is closed. The nine optional
+    descriptive fields (:data:`DIGEST_DESCRIPTIVE_FIELDS`) carry strict
+    per-field shapes, and any of them present requires a valid ``written_by``
+    (a legacy digest with none of them still allows omitting it).
     """
     issues: list[dict[str, str]] = []
     for key in sorted(str(item) for item in metadata):
@@ -428,6 +512,26 @@ def validate_digest_metadata(
 
     if "written_by" in metadata:
         issues.extend(_digest_written_by_issues(metadata["written_by"]))
+
+    descriptive_present = [field for field in DIGEST_DESCRIPTIVE_FIELDS if field in metadata]
+    for field in DIGEST_SCALAR_DESCRIPTIVE_FIELDS:
+        if field in metadata:
+            problem = _digest_descriptive_scalar_problem(field, metadata[field])
+            if problem is not None:
+                issues.append(_digest_issue("bad_field", field, problem))
+    for field in DIGEST_LIST_DESCRIPTIVE_FIELDS:
+        if field in metadata:
+            issues.extend(_digest_descriptive_list_issues(field, metadata[field]))
+    if descriptive_present and "written_by" not in metadata:
+        issues.append(
+            _digest_issue(
+                "missing_fields",
+                "written_by",
+                "a digest carrying descriptive fields"
+                f" ({', '.join(descriptive_present)}) must be attributed: written_by"
+                " is required",
+            )
+        )
 
     return issues
 

@@ -593,8 +593,9 @@ kind)` 按文件种类给出必需字段；**读取分类由文件名决定**（
   legacy `write` journal（无 `kind`）保持 `edit` 的既有可编辑语义，但 `kind`
   同样被冻结（任何 journal 都不允许经 `edit` 设置、替换、清空或删除 `kind`）。
 - **digest**：必需字段是 `schema_version`、`kind`、`level`、`id`、`revision`、
-  `date`、`day_boundary`、`inputs`、`written_at`；可选字段只有 `written_by`。键集
-  是**封闭**的（多出任何键即问题），逐字段的形状规则只在本节与 §4.8 描述，实现是
+  `date`、`day_boundary`、`inputs`、`written_at`；可选字段是 `written_by` 与 9 个
+  宿主署名日级描述字段（修订 19 批准，M3 Slice A 落地）。键集是**封闭**的（多出任何键
+  即问题），逐字段的形状规则只在本节与 §4.8 描述，实现是
   `schema.validate_digest_metadata()`（唯一实现，`verify` 与 digest 命令共用）。
   `kind` 必须恰为 `"digest"`、`level` 恰为 `"day"`、`id` 是 32 位小写十六进制、
   `revision` 是整数 ≥ 1、`date` 恰为 `YYYY-MM-DD` 且等于文件名日期、`day_boundary`
@@ -602,10 +603,14 @@ kind)` 按文件种类给出必需字段；**读取分类由文件名决定**（
   offset 的 ISO 8601 日期时间、`written_by` 是 `persona`/`harness`/`model` 中 1–3
   个单行非空字符串。`date` 与文件名日期都必须是**真实日历日期**（`date.fromisoformat`）：
   `digest_2026-02-30.md` 无论 frontmatter 写什么，都是一个被点名的问题文件，
-  绝不是任何工具会匹配的 digest。（**已获 §5.2 批准，待 M3 实现**：修订 19
-  已批准在封闭键集内增补 9 个可选的宿主署名日级描述字段
-  `title`/`abstract`/`location`/`weather`/`project`/`topic`/`mood`/`tags`/`people`，
-  携带任一新增字段时要求 `written_by`；当前运行时仍为上述 10 键，将在 M3 同步落盘。）
+  绝不是任何工具会匹配的 digest。9 个描述字段（CHARTER §1.10 C1 范围说明 / 修订 19）
+  是 `title`/`abstract`/`location`/`weather`/`project`（各自必须是单行非空字符串）
+  与 `topic`/`mood`/`tags`/`people`（各自必须是非空列表，每项是单行非空字符串；
+  `topic` 的每项还必须属于 topic 词表 `tools/lib/topics.py` 的 `VALID_TOPICS`）。
+  **携带任一描述字段时 `written_by` 必填且必须有效**——署名让这些字段始终是宿主
+  agent 的话，而不是用户原话；不携带任何描述字段的历史 10 键 digest 仍允许省略
+  `written_by`，读、校验、改写都无需迁移。Core 只校验形状并原样存读这些字段
+  （旧值保存在 `.revisions/`），绝不推断、编辑或拥有其中的解释。
 - **derived_index / unknown**：本包未定义规则，询问即抛 `ValueError`。
 - 不传 kind 时按 fragment 处理（既有调用方的默认）。
 - fragment 的 `date` 形状检查（警告级，不做日历校验）接受：`YYYY-MM-DD`，或其后
@@ -798,11 +803,22 @@ note 区损坏的文件：`fragment note` 拒绝在其后追加（E0209），原
   片一项，键恰好 `id` / `path` / `sha256`，顺序见 §4.10；`sha256` 是碎片**原始字
   节**的 sha256）、`written_by`（可选，`persona` / `harness` / `model` 中 1–3 个
   键，自报，除形状外不再校验）、`written_at`（带 offset 的 ISO 8601 日期时间，秒精
-  度，本机时区）。文件字面上多出任何其他键即拒绝重写，而不是静默丢掉它。
-- **序列化顺序**由共享序列化器决定（`schema_version` 最前，然后 `FIELD_ORDER` 里
-  的 `date`，然后其余键按写入顺序）：`schema_version`、`date`、`kind`、`level`、
-  `id`、`revision`、`day_boundary`、`inputs`、`written_by?`、`written_at`；`date`
-  不加引号，其余字符串加双引号，`inputs` 是每项一行的 flow 风格列表。
+  度，本机时区），以及 9 个可选的日级描述字段（形状见 §4.4：`title`/`abstract`/
+  `location`/`weather`/`project` 单行非空字符串，`topic`/`mood`/`tags`/`people`
+  非空单行字符串列表，`topic` 每项属于 `VALID_TOPICS`；**携带任一字段时
+  `written_by` 必填**）。它们是宿主署名的描述元数据，按存储原样作为**平铺的顶层键**
+  写入 frontmatter（请求里给了哪些键就写哪些键，没有就不写）；写请求对这些字段是
+  **全量替换**：重写时省略某个描述字段，即从新修订中移除它。文件字面上多出任何其他键
+  即拒绝重写，而不是静默丢掉它。
+- **序列化顺序**由共享序列化器决定（`schema_version` 最前，然后 `FIELD_ORDER` 中
+  出现的键按其表序——9 个描述字段按 `title`、`location`、`weather`、`mood`、
+  `people`、`tags`、`project`、`topic`、`abstract` 的相对顺序排在 `date` 与
+  `kind`/`level`/`id` 之间（`title` 在 `date` 之前）——最后其余键按写入顺序）：
+  `schema_version`、`title?`、`date`、`location?`、`weather?`、`mood?`、`people?`、
+  `tags?`、`project?`、`topic?`、`abstract?`、`kind`、`level`、`id`、`revision`、
+  `day_boundary`、`inputs`、`written_by?`、`written_at`（带 `?` 的键只在有值时
+  出现）；`date` 不加引号，其余字符串加双引号，`inputs` 是每项一行的 flow 风格
+  列表。
 - **写前自检**（任何发布动作之前）：既有文件的 frontmatter 必须能被
   `frontmatter_rewrite_blocker` 无损写回（否则 `E0202`）；渲染出的字节必须能被
   `split_journal_bytes` 切开、切出的区块与重新渲染的区块逐字节相同、重新解析得到
@@ -824,11 +840,11 @@ note 区损坏的文件：`fragment note` 拒绝在其后追加（E0209），原
 - **不入派生存储**：digest 不产生 FTS 行、metadata cache 行、生成索引条目、entity
   候选或 `pending_writes` 条目；它不被搜索（`journal_files` 的 kinds 规则与
   `is_live_fragment_path()` 准入谓词），`digest write` 也不碰任何派生存储。
-  （**已获 §5.2 批准，待 M3 实现**：修订 19 已批准 C3 将现役有效日稿的署名元数据
-  确定性投影进可重建的 Index B 与月/年索引，并由 `digest write` 触发非阻断
-  `post_commit` 刷新，同时继续严格排除在 FTS5、metadata cache、`content_term`、
-  entity 候选/邻居、C8 原话与 `journal get/batch-get` 之外；当前运行时尚未启用，
-  将在 M3 同步落盘。）
+  （**已获 §5.2 批准，待 M3 投影切片实现**：修订 19 已批准 C3 将现役有效日稿的
+  署名描述元数据确定性投影进可重建的 Index B 与月/年索引，并由 `digest write` 触发
+  非阻断 `post_commit` 刷新，同时继续严格排除在 FTS5、metadata cache、
+  `content_term`、entity 候选/邻居、C8 原话与 `journal get/batch-get` 之外；描述
+  字段本身的存储、写入与读取已在 M3 Slice A 落地，仅派生投影尚未启用。）
 
 ### 4.9 Digest 引用语法（digest quote grammar）
 

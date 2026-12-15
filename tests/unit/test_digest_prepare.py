@@ -170,3 +170,63 @@ def test_find_day_digest_conflicts_delegates_to_the_scan(isolated_data_dir: Path
 
 def _one_fragment_path(data_dir: Path) -> Path:
     return data_dir / "Journals" / "2026" / "03" / f"life-index_{DAY}_001.md"
+
+
+# ---------------------------------------------------------------------------
+# M3 Slice A: the existing report carries the stored descriptive metadata
+# ---------------------------------------------------------------------------
+
+
+def test_existing_report_carries_the_stored_descriptive_fields(isolated_data_dir: Path):
+    """``existing.descriptive`` is exactly what the digest stores, so a
+    body-only rewrite can preserve the day's metadata instead of dropping it."""
+    from tools.digest.write import write_digest
+    from tests.unit.digest_test_support import marker, write_payload
+
+    _one_fragment(isolated_data_dir)
+    prepared = prepare_day(DAY)
+    assert prepared["existing"] is None  # no digest yet: nothing to report
+
+    payload = write_payload(prepared, f"## The day\n\n{FRAGMENT_TEXT} {marker(FRAGMENT_A_ID)}\n")
+    payload.update({"title": "A kept title", "mood": ["calm"], "topic": ["work"]})
+    assert write_digest(payload)["success"] is True
+
+    reprepared = prepare_day(DAY)
+    existing = reprepared["existing"]
+    assert existing is not None
+    assert existing["problems"] == []
+    assert existing["descriptive"] == {
+        "title": "A kept title",
+        "mood": ["calm"],
+        "topic": ["work"],
+    }
+    # The strict write precondition stays the {id, revision, file_sha256} triple.
+    assert reprepared["snapshot"]["existing"] == {
+        "id": existing["id"],
+        "revision": existing["revision"],
+        "file_sha256": existing["file_sha256"],
+    }
+
+
+def test_existing_report_descriptive_is_empty_without_a_digest(isolated_data_dir: Path):
+    """The no-digest and unreadable-file reports carry an empty mapping."""
+    _one_fragment(isolated_data_dir)
+    from tools.digest.write import write_digest
+    from tests.unit.digest_test_support import marker, write_payload
+
+    # A digest exists, then its frontmatter is made unreadable.
+    payload = write_payload(prepare_day(DAY), f"## The day\n\n{marker(FRAGMENT_A_ID)}\n")
+    assert write_digest(payload)["success"] is True
+    target = (
+        isolated_data_dir / "Journals" / "2026" / "03" / f"digest_{DAY}.md"
+    )
+    target.write_bytes(b"\xff\xfe not utf-8")
+
+    reprepared = prepare_day(DAY)
+    existing = reprepared["existing"]
+    assert existing is not None
+    assert {"kind": "unreadable_file"} in [
+        {key: problem[key] for key in ("kind",) if key in problem}
+        for problem in existing["problems"]
+    ]
+    assert existing["descriptive"] == {}

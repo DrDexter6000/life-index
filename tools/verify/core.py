@@ -207,9 +207,11 @@ def _digest_check() -> tuple[Dict[str, Any], int]:
 
     One issue per digest file the shared digest rule refuses: a name that is not
     ``digest_YYYY-MM-DD.md``, unreadable bytes, or any of the ``E0905``
-    structural problems (closed key set, ``kind``/``level``, ``id``,
+    structural problems (closed key set including the nine optional descriptive
+    fields with their per-field shapes, ``kind``/``level``, ``id``,
     ``revision``, ``date`` against the filename, ``day_boundary``, ``inputs``,
-    ``written_at``, ``written_by``). Staleness is not an integrity issue — it is
+    ``written_at``, ``written_by`` — required whenever a descriptive field is
+    carried). Staleness is not an integrity issue — it is
     computed on read — and a stored revision is not a journal or a digest.
     """
     check = CheckResult(name="digest_files", status="ok", count=0)

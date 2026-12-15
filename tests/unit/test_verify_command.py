@@ -961,7 +961,7 @@ class TestVerifyDigests:
         digest = self._write_digest(data_dir)
         digest.write_text(
             digest.read_text(encoding="utf-8").replace(
-                "written_at:", 'mood: "happy"\nwritten_at:', 1
+                "written_at:", 'zebra_field: "nope"\nwritten_at:', 1
             ),
             encoding="utf-8",
             newline="",
@@ -970,6 +970,75 @@ class TestVerifyDigests:
         digest_check = _check(result, "digest_files")
         assert digest_check["status"] == "warning"
         assert any("unexpected_fields" in issue for issue in digest_check["issues"])
+
+    def test_digest_with_malformed_descriptive_field_reported(
+        self, verify_paths: dict[str, Path]
+    ) -> None:
+        """A recognized descriptive key with a broken shape is an issue too."""
+        data_dir = verify_paths["base_dir"]
+        digest = self._write_digest(data_dir)
+        digest.write_text(
+            digest.read_text(encoding="utf-8").replace(
+                "written_at:", 'mood: "happy"\nwritten_at:', 1
+            ),
+            encoding="utf-8",
+            newline="",
+        )
+        result = run_verify()
+        digest_check = _check(result, "digest_files")
+        assert digest_check["status"] == "warning"
+        assert any("bad_field" in issue for issue in digest_check["issues"])
+
+    def test_digest_with_descriptive_fields_missing_written_by_reported(
+        self, verify_paths: dict[str, Path]
+    ) -> None:
+        """Descriptive fields without an attribution are flagged by ``verify``."""
+        data_dir = verify_paths["base_dir"]
+        digest = self._write_digest(data_dir)
+        text = digest.read_text(encoding="utf-8")
+        # Drop the written_by block and add a descriptive field in its place.
+        replaced = text.replace(
+            "written_by:\n  persona: host-agent\n  harness: example-harness\n"
+            "  model: example-model\n",
+            'mood: ["calm", "focused"]\n',
+            1,
+        )
+        assert replaced != text
+        digest.write_text(replaced, encoding="utf-8", newline="")
+        result = run_verify()
+        digest_check = _check(result, "digest_files")
+        assert digest_check["status"] == "warning"
+        assert any("missing_fields" in issue for issue in digest_check["issues"])
+        assert result["success"] is False
+
+    def test_digest_with_valid_descriptive_fields_is_not_an_issue(
+        self, verify_paths: dict[str, Path]
+    ) -> None:
+        """A well-formed metadata-bearing digest verifies clean."""
+        data_dir = verify_paths["base_dir"]
+        digest = self._write_digest(data_dir)
+        digest.write_text(
+            digest.read_text(encoding="utf-8").replace(
+                "written_at:",
+                'title: "A day reset"\n'
+                'abstract: "One meeting moved; the rest held."\n'
+                'location: "home office"\n'
+                'weather: "小雨"\n'
+                'project: "life-index"\n'
+                'topic: ["work", "learn"]\n'
+                'mood: ["calm"]\n'
+                'tags: ["meeting"]\n'
+                'people: ["李雷"]\n'
+                "written_at:",
+                1,
+            ),
+            encoding="utf-8",
+            newline="",
+        )
+        result = run_verify()
+        digest_check = _check(result, "digest_files")
+        assert digest_check["status"] == "ok", digest_check["issues"]
+        assert digest_check["issues"] == []
 
     def test_stored_revision_is_not_counted_as_a_journal_or_digest(
         self, verify_paths: dict[str, Path]

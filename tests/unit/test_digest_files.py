@@ -206,3 +206,114 @@ class TestClosedKeys:
 
         metadata["extra"] = "nope"
         assert closed_key_violations(metadata) == ["extra"]
+
+
+DESCRIPTIVE_INPUTS = [
+    {
+        "id": VALID_ID,
+        "path": "Journals/2026/03/life-index_2026-03-07_001.md",
+        "sha256": "0" * 64,
+    }
+]
+
+
+def _base_metadata_kwargs() -> dict:
+    return {
+        "day": "2026-03-07",
+        "digest_id": VALID_ID,
+        "revision": 1,
+        "day_boundary": "00:00",
+        "inputs": DESCRIPTIVE_INPUTS,
+        "written_by": {"persona": "host-agent"},
+        "written_at": "2026-03-08T10:00:00+08:00",
+    }
+
+
+class TestDescriptiveSerialization:
+    """``digest_metadata`` carries the optional descriptive fields verbatim."""
+
+    def test_no_descriptive_fields_keeps_the_ten_field_layout(self):
+        plain = digest_metadata(**_base_metadata_kwargs())
+        text = render_digest(plain, "A day.\n").decode("utf-8")
+        assert text.startswith(
+            "---\n"
+            "schema_version: 3\n"
+            "date: 2026-03-07\n"
+            'kind: "digest"\n'
+            'level: "day"\n'
+            f'id: "{VALID_ID}"\n'
+            "revision: 1\n"
+        )
+
+    def test_present_keys_are_emitted_flat_in_serializer_order(self):
+        metadata = digest_metadata(
+            **_base_metadata_kwargs(),
+            descriptive={
+                "topic": ["work"],
+                "title": "Monday reset",
+                "mood": ["calm", "focused"],
+                "people": ["李雷"],
+                "abstract": "One meeting moved.",
+            },
+        )
+        text = render_digest(metadata, "A day.\n").decode("utf-8")
+        # The shared serializer's FIELD_ORDER decides placement: the
+        # descriptive keys sit between schema_version/title and date/kind.
+        block = text.split("---\n")[1]
+        order = [
+            line.split(":", 1)[0]
+            for line in block.splitlines()
+            if line and not line.startswith(" ")
+        ]
+        assert order == [
+            "schema_version",
+            "title",
+            "date",
+            "mood",
+            "people",
+            "topic",
+            "abstract",
+            "kind",
+            "level",
+            "id",
+            "revision",
+            "day_boundary",
+            "inputs",
+            "written_by",
+            "written_at",
+        ]
+        assert "location:" not in text
+        assert "weather:" not in text
+        assert 'mood: ["calm", "focused"]' in text
+
+    def test_rendered_descriptive_digest_round_trips_and_reads_back(self):
+        descriptive = {
+            "title": "Monday reset",
+            "location": "home office",
+            "weather": "小雨",
+            "project": "life-index",
+            "topic": ["work", "learn"],
+            "mood": ["calm"],
+            "tags": ["meeting"],
+            "people": ["李雷"],
+            "abstract": "One meeting moved.",
+        }
+        metadata = digest_metadata(**_base_metadata_kwargs(), descriptive=descriptive)
+        body = "## The day\n\nText.\n"
+        new_bytes = render_digest(metadata, body)
+
+        assert verify_rendered_digest(new_bytes, metadata, body) is None
+        digest = read_digest_bytes(new_bytes, digest_path("2026-03-07"))
+        assert digest.problems == ()
+        assert digest.body == body.strip()
+        assert digest.descriptive == descriptive
+
+    def test_digestfile_descriptive_reports_exactly_the_stored_keys(self):
+        raw = render_digest(
+            digest_metadata(**_base_metadata_kwargs(), descriptive={"mood": ["calm"]}),
+            "A day.\n",
+        )
+        digest = read_digest_bytes(raw, digest_path("2026-03-07"))
+        assert digest.descriptive == {"mood": ["calm"]}
+        assert digest.metadata["mood"] == ["calm"]
+        assert "title" not in digest.descriptive

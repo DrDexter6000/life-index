@@ -46,7 +46,12 @@ from ..lib.revisions import (
     digest_revision_path,
     publish_digest_revision,
 )
-from ..lib.schema import DIGEST_INPUT_PATH_RE
+from ..lib.schema import (
+    DIGEST_INPUT_PATH_RE,
+    DIGEST_LIST_DESCRIPTIVE_FIELDS,
+    DIGEST_SCALAR_DESCRIPTIVE_FIELDS,
+    VALID_TOPICS,
+)
 from ..lib.search_config import FILE_LOCK_TIMEOUT_DEFAULT
 from ..lib.staging import fsync_directory, stage_bytes, unlink_quietly
 from ..lib.timing import Timer
@@ -128,15 +133,35 @@ _SNAPSHOT_FIELDS: tuple[FieldHelp, ...] = (
 )
 _SNAPSHOT_KEYS = frozenset(field.name for field in _SNAPSHOT_FIELDS)
 
+# The optional day-level descriptive fields (CHARTER v1.19.0 Revision 19):
+# flat top-level payload keys, stored verbatim as flat front-matter keys. A
+# request carrying any of them must also carry written_by. Omitting one on a
+# rewrite removes it: the payload always describes the whole new revision.
+_DESCRIPTIVE_TOPIC_RULE = (
+    "one valid topic or a non-empty list of them" f" ({'/'.join(sorted(VALID_TOPICS))})"
+)
+_DESCRIPTIVE_SCALAR_FIELDS: tuple[FieldHelp, ...] = tuple(
+    FieldHelp(name, "string", "optional", "one non-empty single-line string")
+    for name in DIGEST_SCALAR_DESCRIPTIVE_FIELDS
+)
+_DESCRIPTIVE_LIST_FIELDS: tuple[FieldHelp, ...] = (
+    FieldHelp("topic", "string or array", "optional", _DESCRIPTIVE_TOPIC_RULE),
+    FieldHelp("mood", "array", "optional", "non-empty list of non-empty single-line strings"),
+    FieldHelp("tags", "array", "optional", "non-empty list of non-empty single-line strings"),
+    FieldHelp("people", "array", "optional", "non-empty list of non-empty single-line strings"),
+)
+
 DIGEST_WRITE_FIELDS: tuple[FieldHelp, ...] = (
     FieldHelp("date", "string", "required", "the digest's day, YYYY-MM-DD"),
     FieldHelp(
         "body", "string", "required", "the Markdown narrative; LF endings, trimmed non-empty"
     ),
+    *_DESCRIPTIVE_SCALAR_FIELDS,
+    *_DESCRIPTIVE_LIST_FIELDS,
     FieldHelp(
         "written_by",
         "object",
-        "optional",
+        "optional; required with any descriptive field",
         "who wrote it; the field is omitted entirely when absent",
         _WRITTEN_BY_FIELDS,
     ),
@@ -160,11 +185,18 @@ _WRITTEN_BY_THE_TOOL = "written by the tool: a caller never supplies it in a dig
 
 @dataclass(frozen=True)
 class WriteRequest:
-    """One shape-validated ``digest write`` request."""
+    """One shape-validated ``digest write`` request.
+
+    ``descriptive`` is the normalized mapping of the optional descriptive
+    fields the caller supplied (absent keys omitted, ``topic`` normalized to
+    ``list[str]``, scalars trimmed): the exact shape serialized to the stored
+    frontmatter, replay-compared, and never re-derived.
+    """
 
     day: str
     body: str
     written_by: dict[str, str] | None
+    descriptive: dict[str, Any]
     snapshot_day_boundary: str
     snapshot_inputs: tuple[dict[str, str], ...]
     snapshot_existing: dict[str, Any] | None
@@ -253,6 +285,111 @@ def _validate_written_by(value: Any) -> dict[str, str] | None:
 
 def _is_sha256(value: str) -> bool:
     return len(value) == 64 and all(char in "0123456789abcdef" for char in value)
+
+
+# ---------------------------------------------------------------------------
+# Optional descriptive fields (flat payload keys, CHARTER v1.19.0 Revision 19)
+# ---------------------------------------------------------------------------
+
+
+def _validate_descriptive_scalar(field: str, value: Any) -> str:
+    """One non-empty single-line string, trimmed; otherwise ``E0001``."""
+    if not isinstance(value, str):
+        raise _invalid(f"{field} must be a string", {"field": field, "value": value})
+    text = normalize_lf(value).strip()
+    if not text:
+        raise _invalid(
+            f"{field} is empty after trimming; omit the field instead",
+            {"field": field, "value": value},
+        )
+    if "\n" in text:
+        raise _invalid(
+            f"{field} must be one non-empty single line of text",
+            {"field": field, "value": value},
+        )
+    return text
+
+
+def _validate_descriptive_list(field: str, value: Any) -> list[str]:
+    """A non-empty ``list[str]`` of non-empty single-line items, trimmed.
+
+    A bare string is refused (never accepted as a one-item list): the shared
+    serializer would split a stored string on commas when rewriting, so
+    accepting it here could turn one retry into a replay drift.
+    """
+    if not isinstance(value, list):
+        raise _invalid(
+            f"{field} must be a list of strings; a bare string is refused",
+            {"field": field, "value": value},
+        )
+    if not value:
+        raise _invalid(
+            f"{field} must be a non-empty list; omit the field instead",
+            {"field": field, "reason": "empty_list"},
+        )
+    items: list[str] = []
+    for index, item in enumerate(value):
+        if not isinstance(item, str):
+            raise _invalid(
+                f"{field}[{index}] must be a string",
+                {"field": f"{field}[{index}]", "value": item},
+            )
+        text = normalize_lf(item).strip()
+        if not text:
+            raise _invalid(
+                f"{field}[{index}] is empty after trimming; omit the field instead",
+                {"field": f"{field}[{index}]", "value": item},
+            )
+        if "\n" in text:
+            raise _invalid(
+                f"{field}[{index}] must be one non-empty single line of text",
+                {"field": f"{field}[{index}]", "value": item},
+            )
+        items.append(text)
+    return items
+
+
+def _validate_topic(value: Any) -> list[str]:
+    """A valid topic (string or non-empty list), normalized to ``list[str]``.
+
+    Order is preserved and every item must belong to ``VALID_TOPICS``; the
+    normalized list is what the request stores, replay-compares and serializes,
+    so the three shapes can never disagree.
+    """
+    if isinstance(value, str):
+        items = [_validate_descriptive_scalar("topic", value)]
+    elif isinstance(value, list):
+        items = _validate_descriptive_list("topic", value)
+    else:
+        raise _invalid(
+            "topic must be one valid topic string or a non-empty list of them",
+            {"field": "topic", "value": value},
+        )
+    for index, item in enumerate(items):
+        if item not in VALID_TOPICS:
+            raise _invalid(
+                f"topic[{index}] is not a valid topic: {item}",
+                {
+                    "field": f"topic[{index}]",
+                    "value": item,
+                    "valid_topics": sorted(VALID_TOPICS),
+                },
+            )
+    return items
+
+
+def _validate_descriptive(data: dict[str, Any]) -> dict[str, Any]:
+    """The normalized descriptive fields one payload supplies (present keys only)."""
+    descriptive: dict[str, Any] = {}
+    for field in DIGEST_SCALAR_DESCRIPTIVE_FIELDS:
+        if field in data:
+            descriptive[field] = _validate_descriptive_scalar(field, data[field])
+    if "topic" in data:
+        descriptive["topic"] = _validate_topic(data["topic"])
+    for field in DIGEST_LIST_DESCRIPTIVE_FIELDS:
+        if field != "topic" and field in data:
+            descriptive[field] = _validate_descriptive_list(field, data[field])
+    return descriptive
 
 
 def _validate_snapshot_inputs(value: Any) -> tuple[dict[str, str], ...]:
@@ -411,6 +548,18 @@ def validate_request(data: Any) -> WriteRequest:
         raise _invalid("body is required", {"field": "body", "value": None})
     body = _validate_body(data["body"])
     written_by = _validate_written_by(data.get("written_by"))
+    descriptive = _validate_descriptive(data)
+    if descriptive and written_by is None:
+        raise _invalid(
+            "a digest carrying descriptive fields must be attributed:"
+            " written_by is required when any of"
+            " title/abstract/location/weather/project/topic/mood/tags/people is supplied",
+            {
+                "field": "written_by",
+                "reason": "descriptive_fields_require_written_by",
+                "descriptive_fields": sorted(descriptive),
+            },
+        )
     if "snapshot" not in data:
         raise _invalid("snapshot is required", {"field": "snapshot"})
     boundary, inputs, existing = _validate_snapshot(data["snapshot"])
@@ -418,6 +567,7 @@ def validate_request(data: Any) -> WriteRequest:
         day=day,
         body=body,
         written_by=written_by,
+        descriptive=descriptive,
         snapshot_day_boundary=boundary,
         snapshot_inputs=inputs,
         snapshot_existing=existing,
@@ -546,7 +696,12 @@ def _stored_input_triples(digest: DigestFile) -> set[tuple[Any, Any, Any]]:
 
 
 def is_replay(request: WriteRequest, existing: DigestFile | None, day_boundary: str) -> bool:
-    """Whether this exact request is what the existing digest already stores."""
+    """Whether this exact request is what the existing digest already stores.
+
+    The optional descriptive fields are part of the comparison: a pure
+    metadata edit (say, a corrected ``mood`` over an otherwise identical
+    request) is a new revision, never an idempotent replay.
+    """
     if existing is None:
         return False
     if existing.date != request.day:
@@ -557,6 +712,8 @@ def is_replay(request: WriteRequest, existing: DigestFile | None, day_boundary: 
     if existing.day_boundary != day_boundary or request.snapshot_day_boundary != day_boundary:
         return False
     if (existing.written_by or None) != request.written_by:
+        return False
+    if existing.descriptive != request.descriptive:
         return False
     if existing.body != request.body:
         return False
@@ -871,6 +1028,7 @@ def _prepare_write(
         inputs=[item.to_stored_dict() for item in snapshot.inputs],
         written_by=request.written_by,
         written_at=written_at,
+        descriptive=request.descriptive,
     )
     new_bytes = render_digest(metadata, request.body)
     reason = verify_rendered_digest(new_bytes, metadata, request.body)

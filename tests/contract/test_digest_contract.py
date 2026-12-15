@@ -26,6 +26,7 @@ from tests.unit.digest_test_support import (
 )
 from tools.digest.files import digest_path, read_digest_file
 from tools.digest.prepare import prepare_day
+from tools.digest.show import show_digest
 from tools.digest.write import write_digest
 from tools.lib.revisions import digest_revision_path, list_digest_revisions
 
@@ -702,3 +703,222 @@ def test_search_exclusion(isolated_data_dir: Path):
     }
     assert listed_names <= {fragment.name}
     assert digest_path(DAY).name not in listed_names
+
+
+# ---------------------------------------------------------------------------
+# M3 Slice A: optional day-level descriptive metadata, end to end
+# ---------------------------------------------------------------------------
+
+DESCRIPTIVE_FIELDS: dict = {
+    "title": "Monday reset",
+    "abstract": "One meeting moved; the rest held.",
+    "location": "home office",
+    "weather": "小雨",
+    "project": "life-index",
+    "topic": ["work", "learn"],
+    "mood": ["calm", "focused"],
+    "tags": ["meeting"],
+    "people": ["李雷"],
+}
+
+
+def test_write_with_descriptive_fields_stores_the_documented_bytes(
+    isolated_data_dir: Path,
+):
+    """The descriptive keys are flat front-matter keys in serializer order."""
+    fragment = _fragment(isolated_data_dir)
+    prepared = prepare_day(DAY)
+    payload = write_payload(prepared, BODY)
+    payload.update(DESCRIPTIVE_FIELDS)
+    result = write_digest(payload)
+    assert result["success"] is True, result
+
+    raw = digest_path(DAY).read_bytes()
+    expected = (
+        "---\n"
+        "schema_version: 3\n"
+        'title: "Monday reset"\n'
+        f"date: {DAY}\n"
+        'location: "home office"\n'
+        'weather: "小雨"\n'
+        'mood: ["calm", "focused"]\n'
+        'people: ["李雷"]\n'
+        'tags: ["meeting"]\n'
+        'project: "life-index"\n'
+        'topic: ["work", "learn"]\n'
+        'abstract: "One meeting moved; the rest held."\n'
+        'kind: "digest"\n'
+        'level: "day"\n'
+        f'id: "{result["id"]}"\n'
+        "revision: 1\n"
+        'day_boundary: "00:00"\n'
+        'inputs: [{"id": "%s", "path": "%s", "sha256": "%s"}]\n'
+        "written_by:\n"
+        "  persona: host-agent\n"
+        "  harness: example-harness\n"
+        "  model: example-model\n"
+        f'written_at: "{result["written_at"]}"\n'
+        "---\n"
+        "\n"
+        f"{BODY.strip()}\n"
+    ) % (
+        FRAGMENT_A_ID,
+        rel_path(isolated_data_dir, fragment),
+        hashlib.sha256(fragment.read_bytes()).hexdigest(),
+    )
+    assert raw == expected.encode("utf-8")
+
+    stored = read_digest_file(digest_path(DAY))
+    assert stored.problems == ()
+    assert stored.descriptive == DESCRIPTIVE_FIELDS
+
+
+def test_write_with_a_descriptive_subset_round_trips(isolated_data_dir: Path):
+    """Any subset stores; only the supplied keys land in the frontmatter."""
+    _fragment(isolated_data_dir)
+    prepared = prepare_day(DAY)
+    payload = write_payload(prepared, BODY)
+    payload.update({"mood": ["calm"], "topic": "life"})
+    result = write_digest(payload)
+    assert result["success"] is True, result
+
+    raw = digest_path(DAY).read_bytes()
+    assert b"title:" not in raw
+    assert b'mood: ["calm"]' in raw
+    assert b'topic: ["life"]' in raw
+
+    shown = show_digest(date_text=DAY)
+    assert shown["success"] is True, shown
+    assert shown["digest"]["descriptive"] == {"mood": ["calm"], "topic": ["life"]}
+
+    # The replay of the exact payload stays idempotent, and prepare reports
+    # the stored metadata back for a body-only rewrite.
+    assert write_digest(payload)["deduplicated"] is True
+    reprepared = prepare_day(DAY)
+    assert reprepared["existing"]["descriptive"] == {"mood": ["calm"], "topic": ["life"]}
+
+
+def test_legacy_ten_field_digest_still_shows_prepares_and_rewrites(
+    isolated_data_dir: Path,
+):
+    """A hand-planted legacy digest with no descriptive fields keeps working."""
+    from tools.lib.schema import SCHEMA_VERSION
+
+    fragment = _fragment(isolated_data_dir)
+    inputs = json.dumps(
+        [
+            {
+                "id": FRAGMENT_A_ID,
+                "path": rel_path(isolated_data_dir, fragment),
+                "sha256": hashlib.sha256(fragment.read_bytes()).hexdigest(),
+            }
+        ]
+    )
+    target = digest_path(DAY)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    legacy = (
+        "---\n"
+        "schema_version: 3\n"
+        f"date: {DAY}\n"
+        'kind: "digest"\n'
+        'level: "day"\n'
+        f'id: "{FRAGMENT_B_ID}"\n'
+        "revision: 1\n"
+        'day_boundary: "00:00"\n'
+        f"inputs: {inputs}\n"
+        'written_at: "2026-03-08T10:00:00+08:00"\n'
+        "---\n"
+        "\n"
+        f"{BODY.strip()}\n"
+    ).encode("utf-8")
+    target.write_bytes(legacy)
+
+    # Validates: prepare reports it as a clean existing digest.
+    prepared = prepare_day(DAY)
+    existing = prepared["existing"]
+    assert existing is not None
+    assert existing["problems"] == []
+    assert existing["id"] == FRAGMENT_B_ID
+    assert existing["descriptive"] == {}
+    assert existing["written_by"] is None
+
+    # Shows.
+    shown = show_digest(date_text=DAY)
+    assert shown["success"] is True, shown
+    assert shown["digest"]["revision"] == 1
+    assert shown["digest"]["descriptive"] == {}
+    assert shown["stale"] is False
+
+    # Rewrites cleanly; SCHEMA_VERSION stays 3.
+    assert SCHEMA_VERSION == 3
+    rewrite = write_digest(write_payload(prepared, BODY + "\nLegacy rewrite.\n"))
+    assert rewrite["success"] is True, rewrite
+    assert rewrite["revision"] == 2
+    stored = read_digest_file(digest_path(DAY))
+    assert stored.problems == ()
+    assert stored.descriptive == {}
+    assert stored.written_by == WRITTEN_BY
+    assert target.read_bytes().startswith(b"---\nschema_version: 3\n")
+
+
+def test_legacy_ten_field_digest_with_written_by_rewrites_and_replays(
+    isolated_data_dir: Path,
+):
+    """The same legacy shape with written_by keeps its idempotent replay."""
+    fragment = _fragment(isolated_data_dir)
+    inputs = json.dumps(
+        [
+            {
+                "id": FRAGMENT_A_ID,
+                "path": rel_path(isolated_data_dir, fragment),
+                "sha256": hashlib.sha256(fragment.read_bytes()).hexdigest(),
+            }
+        ]
+    )
+    target = digest_path(DAY)
+
+    # Prepare while the day has no digest, then plant a legacy revision 1:
+    # the retry of that payload is then the documented idempotent replay.
+    prepared = prepare_day(DAY)
+    assert prepared["snapshot"]["existing"] is None
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(
+        (
+            "---\n"
+            "schema_version: 3\n"
+            f"date: {DAY}\n"
+            'kind: "digest"\n'
+            'level: "day"\n'
+            f'id: "{FRAGMENT_B_ID}"\n'
+            "revision: 1\n"
+            'day_boundary: "00:00"\n'
+            f"inputs: {inputs}\n"
+            "written_by:\n"
+            "  persona: legacy-agent\n"
+            'written_at: "2026-03-08T10:00:00+08:00"\n'
+            "---\n"
+            "\n"
+            f"{BODY.strip()}\n"
+        ).encode("utf-8")
+    )
+
+    payload = write_payload(prepared, BODY, written_by={"persona": "legacy-agent"})
+    result = write_digest(payload)
+    assert result["success"] is True, result
+    assert result["revision"] == 1  # identical request: an idempotent replay
+    assert result["deduplicated"] is True
+
+    # A rewrite of the legacy digest works too, carrying the attribution.
+    reprepared = prepare_day(DAY)
+    assert reprepared["existing"]["problems"] == []
+    rewrite = write_digest(
+        write_payload(
+            reprepared, BODY + "\nLegacy rewrite.\n", written_by={"persona": "legacy-agent"}
+        )
+    )
+    assert rewrite["success"] is True, rewrite
+    assert rewrite["revision"] == 2
+    stored = read_digest_file(digest_path(DAY))
+    assert stored.problems == ()
+    assert stored.written_by == {"persona": "legacy-agent"}
+    assert stored.descriptive == {}

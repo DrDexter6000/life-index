@@ -524,6 +524,7 @@ def show_digest(
                 "inputs": [dict(item) for item in served.digest.inputs],
                 "written_at": served.digest.written_at,
                 "written_by": served.digest.written_by,
+                "descriptive": dict(served.digest.descriptive),
                 "body": served.digest.body,
                 "parsed": True,
                 "problems": [],

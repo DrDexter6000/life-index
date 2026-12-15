@@ -299,3 +299,67 @@ def test_cli_write_continues_from_the_in_process_document(isolated_data_dir: Pat
     envelope = json.loads(cli.stdout)
     assert envelope["revision"] == 2
     assert (isolated_data_dir / "Journals/2026/03/digest_2026-03-07.md").is_file()
+
+
+# ---------------------------------------------------------------------------
+# M3 Slice A: --help documents every descriptive field; the CLI accepts them
+# ---------------------------------------------------------------------------
+
+
+def test_write_help_documents_every_descriptive_field():
+    """The rendered payload table carries all nine flat descriptive keys."""
+    result = _invoke_main(["digest", "write", "--help"])
+    assert result.returncode == 0
+    for field, kind in (
+        ("title", "string"),
+        ("abstract", "string"),
+        ("location", "string"),
+        ("weather", "string"),
+        ("project", "string"),
+        ("topic", "string or array"),
+        ("mood", "array"),
+        ("tags", "array"),
+        ("people", "array"),
+    ):
+        assert f"{field} ({kind}, optional)" in result.stdout, field
+    assert "required with any descriptive field" in result.stdout
+
+
+def test_cli_write_accepts_a_descriptive_payload(isolated_data_dir: Path):
+    """The CLI route stores the descriptive fields like the module route."""
+    write_fragment(
+        isolated_data_dir,
+        wall_day=DAY,
+        seq=1,
+        content=fragment_content(
+            fragment_id=FRAGMENT_A_ID, wall=f"{DAY}T09:15:00", text="the words"
+        ),
+    )
+    prepared = prepare_day(DAY)
+    payload = write_payload(prepared, f"> the words {marker(FRAGMENT_A_ID)}\n")
+    payload.update(
+        {
+            "title": "CLI day",
+            "mood": ["calm"],
+            "topic": ["work"],
+            "people": ["李雷"],
+        }
+    )
+    payload_path = isolated_data_dir / "payload.json"
+    payload_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+    result = _run(["write", "--data-file", str(payload_path)], isolated_data_dir)
+    assert result.returncode == 0, result.stderr
+    envelope = json.loads(result.stdout)
+    assert envelope["success"] is True
+
+    from tools.digest.files import read_digest_file
+
+    stored = read_digest_file(isolated_data_dir / "Journals/2026/03/digest_2026-03-07.md")
+    assert stored.problems == ()
+    assert stored.descriptive == {
+        "title": "CLI day",
+        "mood": ["calm"],
+        "topic": ["work"],
+        "people": ["李雷"],
+    }

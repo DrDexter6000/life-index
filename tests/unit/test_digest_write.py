@@ -25,6 +25,7 @@ from tests.unit.digest_test_support import (
 )
 from tools.digest.files import digest_metadata, digest_path, read_digest_file, render_digest
 from tools.digest.prepare import prepare_day
+from tools.digest.show import show_digest
 from tools.digest.write import write_digest
 from tools.lib.file_lock import LockTimeoutError
 
@@ -202,17 +203,42 @@ def test_existing_digest_with_extra_key_refused(isolated_data_dir: Path):
 
     target = digest_path(DAY)
     text = target.read_text(encoding="utf-8")
-    target.write_text(text.replace("written_at:", 'mood: "happy"\nwritten_at:'), encoding="utf-8")
+    target.write_text(
+        text.replace("written_at:", 'zebra_field: "nope"\nwritten_at:'), encoding="utf-8"
+    )
 
     stale = prepare_day(DAY)
-    assert stale["existing"]["problems"] == [{"kind": "unexpected_fields", "fields": ["mood"]}]
+    assert stale["existing"]["problems"] == [
+        {"kind": "unexpected_fields", "fields": ["zebra_field"]}
+    ]
     before = target.read_bytes()
     result = write_digest(write_payload(stale, _first_body() + "\nAnother line.\n"))
     assert result["success"] is False
     assert result["error"]["code"] == "E0905"
     assert result["error"]["details"]["problems"] == [
-        {"kind": "unexpected_fields", "fields": ["mood"]}
+        {"kind": "unexpected_fields", "fields": ["zebra_field"]}
     ]
+    assert target.read_bytes() == before
+
+
+def test_existing_digest_with_malformed_descriptive_key_refused(isolated_data_dir: Path):
+    """A recognized descriptive key with a broken shape refuses the rewrite too."""
+    _one_fragment(isolated_data_dir)
+    prepared = prepare_day(DAY)
+    assert write_digest(write_payload(prepared, _first_body()))["success"] is True
+
+    target = digest_path(DAY)
+    text = target.read_text(encoding="utf-8")
+    # ``mood`` is a known key now, but a bare string is not its stored shape.
+    target.write_text(text.replace("written_at:", 'mood: "happy"\nwritten_at:'), encoding="utf-8")
+
+    stale = prepare_day(DAY)
+    assert stale["existing"]["problems"] == [{"kind": "bad_field", "fields": ["mood"]}]
+    before = target.read_bytes()
+    result = write_digest(write_payload(stale, _first_body() + "\nAnother line.\n"))
+    assert result["success"] is False
+    assert result["error"]["code"] == "E0905"
+    assert result["error"]["details"]["problems"] == [{"kind": "bad_field", "fields": ["mood"]}]
     assert target.read_bytes() == before
 
 
@@ -298,6 +324,282 @@ def test_default_written_by_is_accepted_verbatim(isolated_data_dir: Path):
     assert result["success"] is True
     assert result["written_by"] == DEFAULT_WRITTEN_BY
     assert snapshot_payload(prepared)["existing"] is None
+
+
+# ---------------------------------------------------------------------------
+# M3 Slice A: optional day-level descriptive metadata (flat payload keys)
+# ---------------------------------------------------------------------------
+
+FULL_DESCRIPTIVE: dict = {
+    "title": "Monday reset",
+    "abstract": "One meeting moved; the rest held.",
+    "location": "home office",
+    "weather": "小雨",
+    "project": "life-index",
+    "topic": ["work", "learn"],
+    "mood": ["calm", "focused"],
+    "tags": ["meeting"],
+    "people": ["李雷"],
+}
+
+
+def _descriptive_payload(
+    isolated_data_dir: Path, descriptive: dict, **payload_kwargs
+) -> dict:
+    prepared = prepare_day(DAY)
+    payload = write_payload(prepared, _first_body(), **payload_kwargs)
+    payload.update(descriptive)
+    return payload
+
+
+@pytest.mark.parametrize(
+    "field, value, detail_field",
+    [
+        ("location", ["home", "office"], "location"),
+        ("title", 7, "title"),
+        ("title", "", "title"),
+        ("title", "   ", "title"),
+        ("title", "two\nlines", "title"),
+        ("abstract", None, "abstract"),
+        ("mood", "happy", "mood"),
+        ("tags", "meeting", "tags"),
+        ("people", "李雷", "people"),
+        ("mood", [], "mood"),
+        ("mood", [""], "mood[0]"),
+        ("mood", ["   "], "mood[0]"),
+        ("mood", ["two\nlines"], "mood[0]"),
+        ("mood", [7], "mood[0]"),
+        ("mood", [True], "mood[0]"),
+        ("tags", ["ok", None], "tags[1]"),
+    ],
+)
+def test_bad_descriptive_values_are_refused_without_writing(
+    isolated_data_dir: Path, field: str, value, detail_field: str
+):
+    """One broken descriptive field refuses the whole payload with E0001."""
+    _one_fragment(isolated_data_dir)
+    payload = _descriptive_payload(isolated_data_dir, {field: value})
+    result = write_digest(payload)
+    assert result["success"] is False
+    assert result["error"]["code"] == "E0001"
+    assert result["error"]["details"]["field"] == detail_field
+    assert not digest_path(DAY).exists()
+
+
+@pytest.mark.parametrize(
+    "topic, detail_field",
+    [("astronomy", "topic[0]"), (["work", "astronomy"], "topic[1]"), ([], "topic"), (7, "topic")],
+)
+def test_invalid_topic_is_refused_without_writing(
+    isolated_data_dir: Path, topic, detail_field: str
+):
+    """Every ``topic`` item must belong to VALID_TOPICS."""
+    _one_fragment(isolated_data_dir)
+    payload = _descriptive_payload(isolated_data_dir, {"topic": topic})
+    result = write_digest(payload)
+    assert result["success"] is False
+    assert result["error"]["code"] == "E0001"
+    assert result["error"]["details"]["field"] == detail_field
+    assert not digest_path(DAY).exists()
+
+
+def test_descriptive_fields_without_written_by_are_refused(isolated_data_dir: Path):
+    """Any descriptive field requires the written_by attribution."""
+    _one_fragment(isolated_data_dir)
+    payload = _descriptive_payload(
+        isolated_data_dir, {"mood": ["calm"]}, written_by=None
+    )
+    result = write_digest(payload)
+    assert result["success"] is False
+    assert result["error"]["code"] == "E0001"
+    details = result["error"]["details"]
+    assert details["field"] == "written_by"
+    assert details["reason"] == "descriptive_fields_require_written_by"
+    assert details["descriptive_fields"] == ["mood"]
+    assert not digest_path(DAY).exists()
+
+
+def test_written_by_alone_without_descriptive_fields_stays_optional(isolated_data_dir: Path):
+    """The legacy 10-field shape keeps its optional written_by."""
+    _one_fragment(isolated_data_dir)
+    payload = write_payload(prepare_day(DAY), _first_body(), written_by=None)
+    result = write_digest(payload)
+    assert result["success"] is True, result
+    stored = read_digest_file(digest_path(DAY))
+    assert stored.descriptive == {}
+    assert stored.written_by is None
+
+
+def test_topic_string_is_normalized_to_a_list(isolated_data_dir: Path):
+    """A valid topic string stores, replays and reads back as ``list[str]``."""
+    _one_fragment(isolated_data_dir)
+    payload = _descriptive_payload(isolated_data_dir, {"topic": "work"})
+    result = write_digest(payload)
+    assert result["success"] is True, result
+    stored = read_digest_file(digest_path(DAY))
+    assert stored.descriptive == {"topic": ["work"]}
+    assert isinstance(stored.descriptive["topic"], list)
+    # The normalized shape is what makes the retry an idempotent replay.
+    assert write_digest(payload)["deduplicated"] is True
+
+
+def test_write_with_all_nine_descriptive_fields_round_trips(isolated_data_dir: Path):
+    """The full flat payload stores verbatim and reads back through show."""
+    _one_fragment(isolated_data_dir)
+    payload = _descriptive_payload(isolated_data_dir, dict(FULL_DESCRIPTIVE))
+    result = write_digest(payload)
+    assert result["success"] is True, result
+
+    stored = read_digest_file(digest_path(DAY))
+    assert stored.problems == ()
+    assert stored.descriptive == FULL_DESCRIPTIVE
+    text = digest_path(DAY).read_text(encoding="utf-8")
+    assert 'title: "Monday reset"' in text
+    assert 'mood: ["calm", "focused"]' in text
+
+    shown = show_digest(date_text=DAY)
+    assert shown["success"] is True, shown
+    assert shown["digest"]["descriptive"] == FULL_DESCRIPTIVE
+    assert write_digest(payload)["deduplicated"] is True
+
+
+def test_identical_descriptive_fields_replay_idempotently(isolated_data_dir: Path):
+    """Replaying the exact request (descriptive fields included) writes nothing."""
+    _one_fragment(isolated_data_dir)
+    payload = _descriptive_payload(
+        isolated_data_dir, {"title": "t", "tags": ["a"], "topic": ["life"]}
+    )
+    first = write_digest(payload)
+    assert first["success"] is True, first
+    before = digest_path(DAY).read_bytes()
+
+    replay = write_digest(payload)
+    assert replay["success"] is True
+    assert replay["deduplicated"] is True
+    assert replay["revision"] == 1
+    assert digest_path(DAY).read_bytes() == before
+
+
+def test_descriptive_scalars_are_trimmed_before_storage(isolated_data_dir: Path):
+    """Surrounding whitespace is trimmed; a retry with the raw value replays."""
+    _one_fragment(isolated_data_dir)
+    payload = _descriptive_payload(
+        isolated_data_dir, {"title": "  Monday reset\t", "weather": "rain\n"}
+    )
+    result = write_digest(payload)
+    assert result["success"] is True, result
+    stored = read_digest_file(digest_path(DAY))
+    assert stored.descriptive == {"title": "Monday reset", "weather": "rain"}
+    assert write_digest(payload)["deduplicated"] is True
+
+
+def test_pure_metadata_edit_is_a_new_revision_not_a_replay(isolated_data_dir: Path):
+    """Changing only ``mood`` creates revision 2; revision 1 keeps the old mood."""
+    _one_fragment(isolated_data_dir)
+    prepared = prepare_day(DAY)
+    first_payload = write_payload(prepared, _first_body())
+    first_payload.update({"mood": ["calm"], "title": "Same title"})
+    first = write_digest(first_payload)
+    assert first["success"] is True, first
+    assert first["revision"] == 1
+
+    # A prepare that saw revision 1, then only the metadata changes.
+    reprepared = prepare_day(DAY)
+    assert reprepared["existing"]["revision"] == 1
+    second_payload = write_payload(reprepared, _first_body())
+    second_payload.update({"mood": ["focused"], "title": "Same title"})
+    second = write_digest(second_payload)
+    assert second["success"] is True, second
+    assert second["revision"] == 2
+    assert second["deduplicated"] is False
+
+    shown_current = show_digest(date_text=DAY)
+    assert shown_current["digest"]["descriptive"]["mood"] == ["focused"]
+    shown_old = show_digest(date_text=DAY, revision_text=1)
+    assert shown_old["success"] is True, shown_old
+    assert shown_old["digest"]["descriptive"]["mood"] == ["calm"]
+    assert shown_old["digest"]["descriptive"]["title"] == "Same title"
+
+
+def test_stale_snapshot_pure_metadata_edit_refuses(isolated_data_dir: Path):
+    """A metadata-only edit against a stale snapshot hits the normal refusals.
+
+    A snapshot taken before the first write means ``digest_already_exists``
+    (E0902); a snapshot that saw revision 1 while the file moved to 2 means
+    ``revision_mismatch`` (E0903). Either way the metadata change is a new
+    request, never swallowed as a replay.
+    """
+    _one_fragment(isolated_data_dir)
+    prepared0 = prepare_day(DAY)
+    first_payload = write_payload(prepared0, _first_body())
+    first_payload.update({"mood": ["calm"]})
+    assert write_digest(first_payload)["success"] is True
+
+    # The pre-first-write snapshot still claims a free day: E0902, not a replay.
+    rewrite = write_payload(prepared0, _first_body())
+    rewrite.update({"mood": ["focused"]})
+    result = write_digest(rewrite)
+    assert result["success"] is False
+    assert result["error"]["code"] == "E0902"
+    assert result["error"]["details"]["reason"] == "digest_already_exists"
+
+    # A prepare that saw revision 1; the digest then moves to revision 2.
+    prepared = prepare_day(DAY)
+    assert prepared["existing"]["revision"] == 1
+    rewriter = write_payload(prepared, _first_body())
+    rewriter.update({"mood": ["focused"]})
+    assert write_digest(rewriter)["success"] is True
+
+    retry = write_payload(prepared, _first_body())
+    retry.update({"mood": ["tired"]})
+    result = write_digest(retry)
+    assert result["success"] is False
+    assert result["error"]["code"] == "E0903"
+    assert result["error"]["details"]["reason"] == "revision_mismatch"
+
+
+def test_rewrite_omitting_descriptive_fields_removes_them(isolated_data_dir: Path):
+    """Full replacement: omitted descriptive keys leave the new revision."""
+    _one_fragment(isolated_data_dir)
+    prepared = prepare_day(DAY)
+    first_payload = write_payload(prepared, _first_body())
+    first_payload.update({"title": "t", "mood": ["calm"], "people": ["李雷"]})
+    assert write_digest(first_payload)["success"] is True
+
+    reprepared = prepare_day(DAY)
+    second_payload = write_payload(reprepared, _first_body() + "\nMore.\n")
+    assert "title" not in second_payload and "mood" not in second_payload
+    second = write_digest(second_payload)
+    assert second["success"] is True, second
+    assert second["revision"] == 2
+
+    stored = read_digest_file(digest_path(DAY))
+    assert stored.descriptive == {}
+    text = digest_path(DAY).read_text(encoding="utf-8")
+    assert "title:" not in text
+    assert "mood:" not in text
+    assert "people:" not in text
+    # The dropped metadata stays readable in the stored previous revision.
+    old = show_digest(date_text=DAY, revision_text=1)
+    assert old["digest"]["descriptive"] == {"title": "t", "mood": ["calm"], "people": ["李雷"]}
+
+
+def test_rewrite_can_replace_descriptive_values(isolated_data_dir: Path):
+    """Supplying new values replaces them; other keys survive untouched."""
+    _one_fragment(isolated_data_dir)
+    prepared = prepare_day(DAY)
+    first_payload = write_payload(prepared, _first_body())
+    first_payload.update({"title": "t", "mood": ["calm"], "tags": ["a"]})
+    assert write_digest(first_payload)["success"] is True
+
+    reprepared = prepare_day(DAY)
+    second_payload = write_payload(reprepared, _first_body())
+    second_payload.update({"title": "t", "mood": ["focused"], "tags": ["a"]})
+    second = write_digest(second_payload)
+    assert second["success"] is True, second
+    assert second["revision"] == 2
+    stored = read_digest_file(digest_path(DAY))
+    assert stored.descriptive == {"title": "t", "mood": ["focused"], "tags": ["a"]}
 
 
 # ---------------------------------------------------------------------------

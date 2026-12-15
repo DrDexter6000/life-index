@@ -1314,7 +1314,10 @@ python -m tools digest prepare --date 2026-03-07
 ```
 
 一条 **day digest** 是 Host-Agent 为某个“归属日”撰写的叙事稿：正文是 Markdown，
-其中用块引用逐字引用当天碎片的原话；frontmatter 记录它写自哪些碎片字节。存储
+其中用块引用逐字引用当天碎片的原话；frontmatter 记录它写自哪些碎片字节，并可选地
+携带 9 个**宿主署名的日级描述字段**（`title`/`abstract`/`location`/`weather`/
+`project`/`topic`/`mood`/`tags`/`people`，平铺顶层键，形状规则见 `digest write`
+一节与 `docs/ARCHITECTURE.md`）。存储
 形态、引用语法、归属规则与“读时判定过期”的规则只由 `docs/ARCHITECTURE.md` 描述
 （*Day attribution and ordering*、*Digest stored form*、*Digest quote grammar*、
 *Digest staleness on read*、*每种类的必需字段*），本节只写命令契约。
@@ -1523,9 +1526,13 @@ digest 自己存储的 `day_boundary`** 扫描（响应的 `day_boundary` 与
   `YYYY/MM`，其他任何深度给出完整父目录路径（`import/2026/04`、`2026/04/import`），
   用于看出“碎片文件夹与归属日的目录对不上”的情形（`pending` 的
   `misfiled` 用的是同一份信息）。
-- `existing`（顶层）— 该日已有 digest 时为当前修订的身份、正文与结构问题，否则
-  `null`。它只是**信息**，本身不是前置条件；`revisions_available` 含当前修订；
-  `day_boundary` 是该 digest 存储的日界（有结构问题时为 `null`）。该日存在**放错
+- `existing`（顶层）— 该日已有 digest 时为当前修订的身份、正文、存储的 9 个可选
+  描述字段与结构问题，否则 `null`。它只是**信息**，本身不是前置条件；`revisions_available`
+  含当前修订；`day_boundary` 是该 digest 存储的日界（有结构问题时为 `null`）；
+  `descriptive` 是该 digest **存储的描述元数据**（`title`/`abstract`/`location`/
+  `weather`/`project`/`topic`/`mood`/`tags`/`people` 中出现的键，按存储原样返回，
+  未存的键省略，没有任何描述字段时为 `{}`）——只改正文的重写从这里取回已有元数据，
+  不要把它静默丢掉。该日存在**放错
   位置或重复**的 day digest 时 `existing` **绝不为 `null`**：其 `problems` 载有
   `misplaced_digest` / `duplicate_day_digest` 问题（与该日文件自身的结构问题并列，
   形状同 `pending` 的 `digest_problems[].problems`）——日上有 digest 文件这件事
@@ -1553,12 +1560,32 @@ digest 自己存储的 `day_boundary`** 扫描（响应的 `day_boundary` 与
 |------|------|------|------|
 | date | string | 是 | `YYYY-MM-DD`，真实日历日期 |
 | body | string | 是 | 自由 Markdown。行尾归一为 LF、去首尾空白后必须非空（否则 `E0001`）；其余一字不改 |
-| written_by | object | 否 | `persona` / `harness` / `model` 中 1–3 个键，每个是非空单行字符串（禁止换行）；其他键按错误点名；省略则**不写该字段**。值自报，除形状外不再校验 |
+| title | string | 否* | 单行非空字符串（归一 LF、去首尾空白后必须非空、不得含换行），否则 `E0001`。宿主署名的日级描述字段，原样存入 frontmatter |
+| abstract | string | 否* | 同 `title` |
+| location | string | 否* | 同 `title`（列表按 `E0001` 拒绝） |
+| weather | string | 否* | 同 `title` |
+| project | string | 否* | 同 `title` |
+| topic | string \| string[] | 否* | 单个合法 topic 字符串或非空字符串列表（二选一）；**每项都必须属于 topic 词表**（`work`/`learn`/`health`/`relation`/`think`/`create`/`life`），否则 `E0001`。请求期归一为 `list[str]`（保序），请求、重放比较与存储 YAML 三者形状一致 |
+| mood | string[] | 否* | 非空列表，每项是单行非空字符串。**裸字符串按 `E0001` 拒绝**（绝不当作单项列表接受——共享序列化器会把存储的字符串按逗号拆开，重放比较会因此漂移） |
+| tags | string[] | 否* | 同 `mood` |
+| people | string[] | 否* | 同 `mood` |
+| written_by | object | 否；带任一描述字段时必填 | `persona` / `harness` / `model` 中 1–3 个键，每个是非空单行字符串（禁止换行）；其他键按错误点名；省略则**不写该字段**。值自报，除形状外不再校验 |
 | snapshot | object | 是 | 来自 `digest prepare`，且**恰好**这四个键：`complete`、`day_boundary`、`inputs`、`existing` |
 | snapshot.complete | bool | 是 | 必须为 `true`（否则 `E0001`，`details.reason = "incomplete_snapshot"`，要求重新 prepare） |
 | snapshot.day_boundary | string | 是 | `HH:MM`；必须等于写入时实际评估当天所用的日界（无既有 digest 恒为 `"00:00"`；有则为其存储值——即 `digest prepare` 回报的值），否则 `E0901`（`day_boundary_changed`） |
 | snapshot.inputs | array | 是 | `[{id, path, sha256}]`，无其他键；`id` 为 32 位小写十六进制，`path` 是 `Journals/YYYY/MM/life-index_YYYY-MM-DD_NNN.md` 形状的 `rel_path`，`sha256` 为 64 位小写十六进制；重复 `path` → `E0001`。空数组形状合法但写入时以 `E0001`（`details.reason = "empty_inputs"`）拒绝：一条 day digest 至少要有一个碎片 |
 | snapshot.existing | object \| null | 是 | 该日在 prepare 时已有 digest 时为 `{id, revision, file_sha256}`，否则 `null` |
+
+\* 九个描述字段（`title`/`abstract`/`location`/`weather`/`project`/`topic`/`mood`/
+`tags`/`people`）是宿主署名的日级描述元数据（CHARTER §1.10 C1 范围说明，修订 19）：
+**任意一个出现时 `written_by` 必须同时提供且有效**，否则 `E0001`
+（`details.reason = "descriptive_fields_require_written_by"`，
+`details.descriptive_fields` 列出出现的字段）。它们按**平铺顶层键**原样写入
+frontmatter，写请求对这些字段是**全量替换**：重写时省略某个描述字段即从新修订中
+移除它，给出新值即替换（旧修订的原字节保存在 `.revisions/`，
+`digest show --revision N` 可读回）。Core 只校验形状、原样存读，绝不推断或修改这些
+解释。`digest write --help` 的 payload 字段表与上表同源（同一
+`DIGEST_WRITE_FIELDS`，新增字段自动出现在 help 里）。
 
 以下顶层键由工具写入，调用方给了就按 `E0001` 拒绝并点名（`details.reason =
 "reserved"`）：`id`、`revision`、`kind`、`level`、`schema_version`、`inputs`、
@@ -1586,7 +1613,10 @@ digest 恒为
 `file.date` 相同；`inputs` 的 `(path, id, sha256)` 集合相同；`file.day_boundary`
 = 本次写入实际评估用的日界 = `snapshot.day_boundary`（首写为 `"00:00"`；重写为
 既有 digest 的存储值，因此遗留 digest 的幂等重放永远成立）；`written_by` 相同
-（都省略也算相同）；读取器给出的正文等于归一化后的 `body`；`file.revision` 在
+（都省略也算相同）；**9 个描述字段逐键相同**（都省略也算相同；请求侧按归一化后的
+形状比较——`topic` 已是 `list[str]`——因此只改 `mood`/`title`/`tags`/`topic` 等
+任一描述字段的请求**绝不是重放**，而是一次新的修订）；读取器给出的正文等于归一化后的
+`body`；`file.revision` 在
 `snapshot.existing = null` 时为 `1`、否则为 `existing.revision + 1`；且
 `existing` 为 `null` 或 `file.id = existing.id`。匹配时**零写入**，返回成功
 envelope 并置 `deduplicated: true`（`written_at`、`file_sha256` 与 payload 的
@@ -1662,7 +1692,7 @@ envelope 并置 `deduplicated: true`（`written_at`、`file_sha256` 与 payload 
 |------|------|-----------|
 | JSON 解析失败 | E0001 | `{"raw_input": "<前 200 字符>"}` |
 | 未知 / 保留顶层键 | E0001 | `{"unknown_keys": [...], "field": "<第一个>"}` 或 `{"field": "id", "reason": "reserved"}` |
-| 字段形状错误（date/body/written_by/snapshot.*） | E0001 | `{"field": "body"｜"written_by.persona"｜"snapshot.inputs[0].sha256"｜…, "value": <given>}` |
+| 字段形状错误（date/body/written_by/snapshot.*/9 个描述字段） | E0001 | `{"field": "body"｜"written_by.persona"｜"snapshot.inputs[0].sha256"｜"location"｜"mood[0]"｜…, "value": <given>}`；描述字段带出时另有 `{"field": "written_by", "reason": "descriptive_fields_require_written_by", "descriptive_fields": [...]}`；非法 `topic` 项附 `{"valid_topics": [...], "value": <given>}` |
 | `snapshot.complete` 不为 `true` | E0001 | `{"field": "snapshot.complete", "reason": "incomplete_snapshot", "message": "run digest prepare again"}` |
 | `snapshot.inputs` 为空 | E0001 | `{"field": "snapshot.inputs", "reason": "empty_inputs"}` |
 | `snapshot.day_boundary` 不是规范 `HH:MM` | E0001 | `{"field": "snapshot.day_boundary", "value": <given>}` |
@@ -1720,6 +1750,11 @@ fingerprint）、已存的历史修订清单、正文里声明的引用及其现
     ],
     "written_at": "2026-03-08T10:04:51+08:00",
     "written_by": {"persona": "host-agent", "model": "example-model"},
+    "descriptive": {
+      "title": "周一的重置",
+      "mood": ["calm"],
+      "topic": ["work"]
+    },
     "body": "## 一天的开头\n\n> 今天下雨了，我带了伞。\n> 〔15c1cf2c〕",
     "parsed": true,
     "problems": [],
@@ -1757,7 +1792,11 @@ fingerprint）、已存的历史修订清单、正文里声明的引用及其现
 ```
 
 - `digest` — 被服务的那个文件（现役文件或 `--revision` 选中的历史修订）。
-  `revisions_available` 永远相对于**现役**文件。
+  `revisions_available` 永远相对于**现役**文件。`descriptive` 是**被服务修订**
+  存储的 9 个可选描述字段（`title`/`abstract`/`location`/`weather`/`project`/
+  `topic`/`mood`/`tags`/`people` 中出现的键，按存储原样返回，未存的键省略，没有
+  描述字段时为 `{}`）：历史修订返回**它自己那一版**的元数据，旧值不因新修订覆盖而
+  丢失。
 - `revisions` — 已存的历史修订（`list_digest_revisions` 的结果，按修订号排序；
   不含现役文件）。每项带自己的 `file_sha256` 与结构问题。**同一个修订号被两个文件
   声明时**，两项都带上 `{"kind": "duplicate_revision", "revision": N, "rel_paths":

@@ -44,6 +44,7 @@ from ..lib.paths import get_journals_dir, get_user_data_dir
 from ..lib.schema import (
     DIGEST_FIELDS,
     SCHEMA_VERSION,
+    digest_descriptive_fields,
     validate_digest_metadata,
 )
 from ..lib.workflow_signals import SideEffectExecutionStatus
@@ -115,7 +116,9 @@ class DigestFile:
     """One existing day-digest file, read once.
 
     ``problems`` is empty exactly when the file is a well-formed day digest;
-    anything else is reported, never silently repaired.
+    anything else is reported, never silently repaired. ``descriptive`` is the
+    optional day-level descriptive metadata the file carries
+    (:func:`tools.lib.schema.digest_descriptive_fields`), exactly as stored.
     """
 
     path: Path
@@ -132,6 +135,11 @@ class DigestFile:
     written_by: Any
     written_at: Any
     problems: tuple[dict[str, Any], ...]
+
+    @property
+    def descriptive(self) -> dict[str, Any]:
+        """The present optional descriptive fields, exactly as stored."""
+        return digest_descriptive_fields(self.metadata)
 
     @property
     def text(self) -> str:
@@ -310,12 +318,17 @@ def digest_metadata(
     inputs: list[dict[str, str]],
     written_by: dict[str, str] | None,
     written_at: str,
+    descriptive: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The exact front-matter mapping of one digest revision.
 
     Written in a deterministic order: ``schema_version`` and ``date`` are the
-    serializer's own fields, the rest follow :data:`_DIGEST_KEY_ORDER`.
-    ``written_by`` is omitted entirely when the caller supplied none.
+    serializer's own fields; the optional descriptive fields (only the keys
+    the caller supplied, flat top-level, exactly as normalized) follow, where
+    the shared serializer places them in its ``FIELD_ORDER``; the rest follow
+    :data:`_DIGEST_KEY_ORDER`. ``written_by`` is omitted entirely when the
+    caller supplied none. With no descriptive fields the layout of the
+    10-field digest is unchanged.
     """
     values: dict[str, Any] = {
         "kind": DIGEST_KIND,
@@ -331,6 +344,9 @@ def digest_metadata(
         values["written_by"] = dict(written_by)
     values["written_at"] = written_at
     metadata: dict[str, Any] = {"schema_version": SCHEMA_VERSION, "date": day}
+    if descriptive:
+        for key, value in descriptive.items():
+            metadata[key] = value
     for key in _DIGEST_KEY_ORDER:
         if key in values:
             metadata[key] = values[key]

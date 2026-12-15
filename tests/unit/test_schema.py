@@ -15,8 +15,12 @@ from __future__ import annotations
 import pytest
 
 from tools.lib.schema import (
+    DIGEST_DESCRIPTIVE_FIELDS,
+    DIGEST_LIST_DESCRIPTIVE_FIELDS,
     DIGEST_REQUIRED_FIELDS,
+    DIGEST_SCALAR_DESCRIPTIVE_FIELDS,
     SCHEMA_VERSION,
+    digest_descriptive_fields,
     fragment_date_problem,
     get_required_fields,
     run_migration_chain,
@@ -25,6 +29,7 @@ from tools.lib.schema import (
 )
 
 VALID_ID = "5bad8594aa11bb22cc33dd44ee55ff66"
+VALID_WRITTEN_BY = {"persona": "host-agent", "model": "example-model"}
 
 
 def _complete_digest_metadata(stored_date: str) -> dict:
@@ -185,3 +190,125 @@ class TestDigestIssueShape:
     def test_bad_id_is_reported(self):
         issues = validate_digest_metadata({"id": "nope"})
         assert any(issue["kind"] == "bad_id" for issue in issues)
+
+
+class TestDigestDescriptiveFields:
+    """The nine optional descriptive fields of the closed digest key set."""
+
+    def _metadata(self, **descriptive) -> dict:
+        metadata = _complete_digest_metadata("2026-03-07")
+        metadata["written_by"] = dict(VALID_WRITTEN_BY)
+        metadata.update(descriptive)
+        return metadata
+
+    def test_the_field_sets_partition_the_nine_fields(self):
+        assert DIGEST_SCALAR_DESCRIPTIVE_FIELDS == (
+            "title",
+            "abstract",
+            "location",
+            "weather",
+            "project",
+        )
+        assert DIGEST_LIST_DESCRIPTIVE_FIELDS == ("topic", "mood", "tags", "people")
+        assert len(DIGEST_DESCRIPTIVE_FIELDS) == 9
+
+    def test_well_formed_descriptive_fields_pass(self):
+        assert (
+            validate_digest_metadata(
+                self._metadata(
+                    title="Monday reset",
+                    abstract="One meeting moved.",
+                    location="home office",
+                    weather="小雨",
+                    project="life-index",
+                    topic=["work"],
+                    mood=["calm"],
+                    tags=["meeting"],
+                    people=["李雷"],
+                )
+            )
+            == []
+        )
+
+    @pytest.mark.parametrize(
+        "field, value",
+        [
+            ("title", 7),
+            ("title", True),
+            ("title", None),
+            ("title", ["Monday"]),
+            ("title", ""),
+            ("title", "   "),
+            ("title", "two\nlines"),
+            ("title", "carriage\rreturn"),
+            ("location", ["home", "office"]),
+            ("location", {}),
+            ("weather", "rain\n"),
+            ("project", 20260307),
+        ],
+    )
+    def test_bad_scalar_values_are_bad_field_issues(self, field, value):
+        issues = validate_digest_metadata(self._metadata(**{field: value}))
+        matching = [issue for issue in issues if issue["field"] == field]
+        assert matching, f"expected a {field} issue"
+        assert all(issue["kind"] == "bad_field" for issue in matching)
+
+    @pytest.mark.parametrize(
+        "field, value",
+        [
+            ("mood", "happy"),
+            ("tags", "meeting"),
+            ("people", "李雷"),
+            ("topic", "work"),
+            ("mood", []),
+            ("mood", [""]),
+            ("mood", ["   "]),
+            ("mood", ["two\nlines"]),
+            ("mood", [7]),
+            ("mood", [True]),
+            ("mood", [None]),
+            ("mood", ["ok", 7]),
+            ("tags", {"tag": 1}),
+            ("people", ["李雷", ""]),
+        ],
+    )
+    def test_bad_list_values_are_bad_field_issues(self, field, value):
+        issues = validate_digest_metadata(self._metadata(**{field: value}))
+        matching = [issue for issue in issues if issue["field"] == field]
+        assert matching, f"expected a {field} issue"
+        assert all(issue["kind"] == "bad_field" for issue in matching)
+
+    def test_topic_items_must_belong_to_valid_topics(self):
+        issues = validate_digest_metadata(self._metadata(topic=["work", "astronomy"]))
+        assert any(issue["kind"] == "bad_field" and issue["field"] == "topic" for issue in issues)
+
+    def test_descriptive_fields_without_written_by_are_missing_fields(self):
+        metadata = _complete_digest_metadata("2026-03-07")
+        metadata["mood"] = ["calm"]
+        issues = validate_digest_metadata(metadata)
+        written_by_issues = [issue for issue in issues if issue["field"] == "written_by"]
+        assert written_by_issues
+        assert written_by_issues[0]["kind"] == "missing_fields"
+        assert "descriptive" in written_by_issues[0]["message"]
+
+    def test_invalid_written_by_with_descriptive_fields_is_reported(self):
+        metadata = self._metadata(title="x")
+        metadata["written_by"] = {"persona": "two\nlines"}
+        issues = validate_digest_metadata(metadata)
+        assert any(
+            issue["kind"] == "bad_field" and issue["field"].startswith("written_by")
+            for issue in issues
+        )
+        assert not any(
+            issue["kind"] == "missing_fields" and issue["field"] == "written_by"
+            for issue in issues
+        )
+
+    def test_legacy_ten_field_digest_without_descriptive_fields_allows_omitted_written_by(self):
+        issues = validate_digest_metadata(_complete_digest_metadata("2026-03-07"))
+        assert issues == []
+
+    def test_descriptive_extraction_reports_only_present_keys(self):
+        metadata = self._metadata(title="t", mood=["calm"])
+        assert digest_descriptive_fields(metadata) == {"title": "t", "mood": ["calm"]}
+        assert digest_descriptive_fields(_complete_digest_metadata("2026-03-07")) == {}

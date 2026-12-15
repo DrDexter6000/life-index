@@ -888,3 +888,80 @@ def test_resolved_day_digest_guard_refuses_an_unresolvable_filename(
 
     assert result["success"] is False
     assert result["error"]["code"] == "E0905"  # DIGEST_FILE_INVALID
+
+
+# ---------------------------------------------------------------------------
+# M3 Slice A: the served digest carries the selected revision's descriptive
+# metadata
+# ---------------------------------------------------------------------------
+
+
+def test_show_returns_the_stored_descriptive_fields(isolated_data_dir: Path):
+    """``digest.descriptive`` is exactly the selected revision's metadata."""
+    _fragment(isolated_data_dir)
+    prepared = prepare_day(DAY)
+    payload = write_payload(prepared, _body(), snapshot=dict(prepared["snapshot"]))
+    payload.update(
+        {
+            "title": "Monday reset",
+            "abstract": "One meeting moved.",
+            "location": "home office",
+            "weather": "小雨",
+            "project": "life-index",
+            "topic": ["work"],
+            "mood": ["calm"],
+            "tags": ["meeting"],
+            "people": ["李雷"],
+        }
+    )
+    assert write_digest(payload)["success"] is True
+
+    shown = show_digest(date_text=DAY)
+    assert shown["success"] is True, shown
+    assert shown["digest"]["descriptive"] == {
+        "title": "Monday reset",
+        "abstract": "One meeting moved.",
+        "location": "home office",
+        "weather": "小雨",
+        "project": "life-index",
+        "topic": ["work"],
+        "mood": ["calm"],
+        "tags": ["meeting"],
+        "people": ["李雷"],
+    }
+
+
+def test_show_of_a_legacy_digest_reports_empty_descriptive(isolated_data_dir: Path):
+    """A 10-field digest (written_by included) shows ``descriptive == {}``."""
+    _fragment(isolated_data_dir)
+    prepared = prepare_day(DAY)
+    assert write_digest(
+        write_payload(prepared, _body(), snapshot=dict(prepared["snapshot"]))
+    )["success"] is True
+
+    shown = show_digest(date_text=DAY)
+    assert shown["success"] is True, shown
+    assert shown["digest"]["written_by"] is not None
+    assert shown["digest"]["descriptive"] == {}
+
+
+def test_show_revision_n_returns_that_revisions_descriptive(isolated_data_dir: Path):
+    """``--revision N`` serves the metadata stored by that revision."""
+    _fragment(isolated_data_dir)
+    prepared = prepare_day(DAY)
+    first_payload = write_payload(prepared, _body(), snapshot=dict(prepared["snapshot"]))
+    first_payload.update({"mood": ["calm"], "title": "v1 title"})
+    assert write_digest(first_payload)["success"] is True
+
+    reprepared = prepare_day(DAY)
+    second_payload = write_payload(
+        reprepared, _body() + "\nv2\n", snapshot=dict(reprepared["snapshot"])
+    )
+    second_payload.update({"mood": ["focused"], "title": "v1 title"})
+    assert write_digest(second_payload)["success"] is True
+
+    shown_old = show_digest(date_text=DAY, revision_text="1")
+    assert shown_old["success"] is True, shown_old
+    assert shown_old["digest"]["descriptive"] == {"mood": ["calm"], "title": "v1 title"}
+    shown_new = show_digest(date_text=DAY)
+    assert shown_new["digest"]["descriptive"] == {"mood": ["focused"], "title": "v1 title"}
