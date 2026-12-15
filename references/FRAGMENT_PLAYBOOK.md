@@ -32,7 +32,7 @@ life-index fragment add --data-file fragment.json   # Windows 大 payload 用文
    `journal get --id <id>`）；返回的 `id` 是这条碎片的持久身份，文件移动或改名
    后仍可取回，供以后 `reply_to` 引用。带更正 note 的碎片：
    `content` 始终是原话，`notes` 数组单独给出每条更正。
-6. **何时走 `write` 按 [Alfred role playbook](ALFRED_ROLE.md) 第 3 节判尺**：仅当用户显式要求写正式/标题日志，或一次性交付自带标题与完整起承转合的成品长文要求归档时走 `write`（命令与流程见 `SKILL.md` 工作流1B）；分不清"存原话"还是"写标题日志"时，**录碎片**，不要问用户。
+6. **意图分流（唯一权威）**：涉及 `fragment add` 与 `write` 的意图判断（含显式写日志与历史日期补记）时，**必须先读并按 [Alfred role playbook](ALFRED_ROLE.md) 第 3 节唯一判尺执行**，本手册不重复定义分流条件。
 
 ## 回答对话里的问题（reply_to 的 prompt 形式）
 

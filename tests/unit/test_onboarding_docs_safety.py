@@ -690,6 +690,7 @@ def test_skill_keeps_l0_role_card_with_all_safety_brakes() -> None:
     assert "`相处模式：保守`" in numbered[1]
 
     assert "`fragment add`" in numbered[2]
+    assert "必须先读 [ALFRED_ROLE.md](references/ALFRED_ROLE.md) 第 3 节唯一判尺" in numbered[2]
     assert "既不刻意禁止聊起或询问，也不刻意要求必问" in numbered[2]
 
     assert "`相处模式：亲密`" in numbered[3]
@@ -773,11 +774,14 @@ def test_alfred_role_playbook_is_the_sole_behavioral_ssot() -> None:
     ):
         assert token in alfred, f"ALFRED_ROLE.md missing subject-split token: {token}"
 
-    # Record routing ruler: check recording intent first (never archive casual
-    # chat silently), then default to fragments without asking fragment-vs-journal.
+    # Record routing ruler (repo-wide SSOT): check recording intent first, then
+    # route explicit journal writing and historical-date backfills to `write`.
+    assert "全仓唯一权威" in alfred
     assert "先判记录意图" in alfred
     assert "不静默归档" in alfred
     assert "一律 `fragment add`" in alfred
+    assert "写日志 / 写日记 / 写一篇日志 / 写复盘" in alfred
+    assert "补写 / 补记某个历史日期的日志" in alfred
     assert "**默认 `fragment add`**" in alfred
     assert "绝不反问" in alfred
 
@@ -991,9 +995,12 @@ def test_fragment_and_digest_playbooks_point_to_role_and_onboarding() -> None:
     assert (artifacts / "FRAGMENT_PLAYBOOK.md").read_bytes() == fragment.encode("utf-8")
     assert (artifacts / "DIGEST_PLAYBOOK.md").read_bytes() == digest.encode("utf-8")
 
-    # Fragment: post-write behavior and the no-fake-fragment rule are pointers;
-    # the fragment note contract stays pinned.
+    # Fragment: post-write behavior, intent routing SSOT, and the no-fake-fragment
+    # rule are pure pointers (no duplicated routing criteria); the fragment note
+    # contract stays pinned.
     assert "[Alfred role playbook](ALFRED_ROLE.md)" in fragment
+    assert "必须先读并按 [Alfred role playbook](ALFRED_ROLE.md) 第 3 节唯一判尺执行" in fragment
+    assert "成品长文" not in fragment
     assert "[Onboarding playbook](ONBOARDING_PLAYBOOK.md)" in fragment
     assert "严禁合成假碎片" in fragment
     assert "`journal get` 输出顶层的 `id`" in fragment
