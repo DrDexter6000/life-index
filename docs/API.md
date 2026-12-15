@@ -1655,10 +1655,12 @@ envelope 并置 `deduplicated: true`（`written_at`、`file_sha256` 与 payload 
     {"name": "revision_publish", "phase": "commit", "status": "complete", "blocking": true},
     {"name": "journal_commit", "phase": "commit", "status": "complete", "blocking": true},
     {"name": "search_index", "phase": "post_commit", "status": "skipped", "blocking": false,
-     "reason": "a digest is never indexed (search, metadata cache, generated indexes)"}
+     "reason": "a digest is never indexed (search, metadata cache, generated indexes)"},
+    {"name": "legacy_indices", "phase": "post_commit", "status": "complete", "blocking": false},
+    {"name": "index_b", "phase": "post_commit", "status": "complete", "blocking": false}
   ],
   "write_outcome": "success",
-  "index_status": "not_started",
+  "index_status": "complete",
   "side_effects_status": "complete",
   "error": null,
   "metrics": {"total_ms": 31.7}
@@ -1681,10 +1683,19 @@ envelope 并置 `deduplicated: true`（`written_at`、`file_sha256` 与 payload 
   （普通正文里的标记，例如指路用的引用）——接受，但不检查，因此在这里告知作者。
   读者会看成引用的位置（列表项里的块引用、续行）不是这条路径，而是 `E0904
   marker_outside_quote` 拒绝。规则表见 `docs/ARCHITECTURE.md` §4.9。
-- `write_outcome` / `index_status` / `side_effects_status` 直接给出（不经
-  `derive_write_statuses`）：digest 没有任何索引工作，`index_status` 恒为
-  `not_started`，`search_index` 恒为 `skipped`。digest 不产生 FTS 行、metadata
-  cache 行、生成索引条目、entity 候选或 pending_writes 条目。
+- `write_outcome` / `index_status` / `side_effects_status` 由
+  `derive_write_statuses` 从完整 `side_effects` 序列派生。真实首写或重写提交后，
+  `write` 以**非阻断** `post_commit` 刷新派生投影（CHARTER v1.19.0 C3/D4）：两条
+  额外的 `side_effects` 记录——`legacy_indices`（该月月/年/根索引刷新）与
+  `index_b`（Index B 增量刷新）——`phase: "post_commit"`、`blocking: false`。两步
+  都成功：`write_outcome: "success"`、两条记录 `status: "complete"`；任一步失败：
+  提交仍 `success: true`，但 `write_outcome: "success_degraded"`、
+  `index_status`/`side_effects_status` 为 `degraded`，失败记录带 `error` 与显式
+  `recovery_strategy`（`life-index generate-index --rebuild` /
+  `life-index index-tree ensure --json`）。幂等重放（`deduplicated: true`）零写入、
+  零刷新：不追加任何刷新记录，`index_status` 保持 `not_started`。digest 依旧不产生
+  FTS 行、metadata cache 行、entity 候选或 pending_writes 条目，`search_index` 恒为
+  `skipped`（digest 的唯一派生投影是可重建的 Index B 与月/年索引）。
 
 #### 拒绝
 
@@ -2546,6 +2557,13 @@ agent 面向的主流程示例中。
 `nodes`、`lens`、`shadow` 不会写入或修改 journal、index、cache、attachment 或任何
 durable data。`materialize` 只写 `.life-index/index-b/` 下可重建的导航文档和
 `manifest.json` 哈希清单，不写 journal、attachment 或 durable truth source。
+自 Index B schema `m31.index_tree.index_b.v1` 起，现役有效 day digest
+（准入规则见 `docs/ARCHITECTURE.md` §4.8 *C3 现役日稿投影*）被确定性投影进
+Index B：root/year/month frontmatter 携带 `entry_count`（仅用户条目，绝不被
+digest 膨胀）、`digest_count`、`day_count`；月文档新增 `## Digest Pointers` 与
+`## Digest Facets`；manifest 每个 scope 记录三个计数。digest 创建、纯元数据重写
+或删除都会使相关 scope 的 source hash 失配并触发重建；未准入的 digest 文件不参与
+投影，只在 `digest_skipped` 里逐项列出。
 `freshness` 只读并比较 journal 内容哈希；`ensure` 在 Index B 缺失或陈旧时尝试刷新，
 并在成功刷新后报告刷新后的 `freshness`。刷新失败则返回 journal fallback pointers。`discover` 只枚举调用方请求的 facet 值菜单；
 `navigate` 只执行调用方给定的结构化谓词，不会从自然语言推断 facet、实体或关系。Journal 仍是唯一
@@ -2707,7 +2725,7 @@ weather/location/topic/project/tag/people facet 的计数，以及指向下层�
 条目的相对路径。它同时写入 `manifest.json`，记录每个 root/year/month scope 的
 journal 内容哈希和文档哈希。它不做 LLM 摘要，不改变 search / smart-search ranking。
 带 `--incremental` 时，只重写陈旧 scope 及其受影响祖先，不重写仍 fresh 的 sibling
-月份文档。
+月份文档。仅含准入 digest（零条目）的月份同样会生成月文档，digest 永不缺席。
 
 ```json
 {
@@ -2722,6 +2740,9 @@ journal 内容哈希和文档哈希。它不做 LLM 摘要，不改变 search / 
     "date_from": "2026-03",
     "date_to": "2026-06",
     "entry_count": 42,
+    "digest_count": 3,
+    "day_count": 41,
+    "digest_skipped": [],
     "year_count": 1,
     "month_count": 4,
     "facets": ["weather", "location", "topic", "project", "tag", "people"],
@@ -2749,8 +2770,9 @@ journal 内容哈希和文档哈希。它不做 LLM 摘要，不改变 search / 
 ### `freshness`
 
 `freshness` 只读当前 journals 和 `.life-index/index-b/manifest.json`，重算每个
-root/year/month scope 的 source hash。任何 journal 内容哈希、生成文档哈希、范围或
-scope 缺失不匹配都会标为 stale。它不写入任何文件。
+root/year/month scope 的 source hash。任何 journal 或准入 digest 内容哈希、skip
+ledger、manifest schema 版本、生成文档哈希、范围或 scope 缺失不匹配都会标为 stale
+（原因包括 `source_hash_mismatch` 与 `schema_version_mismatch`）。它不写入任何文件。
 
 ```json
 {
@@ -2764,6 +2786,9 @@ scope 缺失不匹配都会标为 stale。它不写入任何文件。
     "date_from": "2026-03",
     "date_to": "2026-06",
     "entry_count": 42,
+    "digest_count": 3,
+    "day_count": 41,
+    "digest_skipped": [],
     "year_count": 1,
     "month_count": 4,
     "fresh": false,
@@ -2830,7 +2855,20 @@ lookup key 使用 trim、空白折叠和 `casefold()`，但 canonical 输出保�
 
 顶层 `exhaustive` 由枚举事实推导而非硬编码 `true`：范围扫描完整执行
 且未跳过任何候选时为 `true`；否则为 `false`，并在原生 `exhaustive_reasons` 数组中逐项
-列出被跳过候选的 `{path, reason}`。同一响应还携带同语汇的 `retrieval_coverage`
+列出被跳过候选的 `{path, reason}`（digest 相关的跳过绝不混进这里，只出现在
+`digest_skipped`）。
+
+现役 day digest 以独立通道出现在菜单里：6 个元数据 facet 各自新增
+`digest_values`（与用户条目 `values` 完全分开的列表，每项
+`{"value", "count", "sample_digest_pointers"}`，每个准入 digest 每个 canonical
+值至多计 1）；`content_term` **没有** `digest_values`——digest 正文词永不进入
+`content_term` 词表。顶层另有 `scope_counts`
+（`{"entry_count", "digest_count", "day_count"}`，`day_count` 是条目日期与准入
+digest 日期并集的去重日历日数）、与之重复的顶层 `digest_count` / `day_count`，
+以及 `digest_skipped`（全档未准入 digest 文件的 `{"path", "reason"}` 台账，reason
+取 `invalid_filename_date` / `misplaced_digest` / `duplicate_day_digest` /
+`unreadable_digest` / `invalid_digest` / `unreadable_directory`；与范围无关，
+因为放错位置的 digest 没有明确的范围月）。同一响应还携带同语汇的 `retrieval_coverage`
 （`retrieval_coverage.v1`）对象：`complete`/`partial` 与 `exhaustive` 一致，
 `observed_total` 与 `returned` 均等于进入响应的范围条目数，`next_offset` 恒为 `null`
 （无分页）。
@@ -2864,6 +2902,13 @@ lookup key 使用 trim、空白折叠和 `casefold()`，但 canonical 输出保�
             ],
             "raw_values": ["London, United Kingdom"]
           }
+        ],
+        "digest_values": [
+          {
+            "value": "London, United Kingdom",
+            "count": 1,
+            "sample_digest_pointers": ["Journals/2026/03/digest_2026-03-15.md"]
+          }
         ]
       }
     },
@@ -2873,6 +2918,10 @@ lookup key 使用 trim、空白折叠和 `casefold()`，但 canonical 输出保�
       "diagnostics": []
     },
     "coverage": {"candidate_count": 2, "facet_count": 1},
+    "scope_counts": {"entry_count": 2, "digest_count": 1, "day_count": 2},
+    "digest_count": 1,
+    "day_count": 2,
+    "digest_skipped": [],
     "retrieval_coverage": {
       "schema_version": "retrieval_coverage.v1",
       "status": "complete",
@@ -2916,6 +2965,25 @@ journal 候选，`entry_pointers` 可为空；调用方可用返回的实体邻�
 本次范围涉及的 `navigation_docs`；刷新失败时可返回 journal fallback source。返回的
 `entry_pointers` 是候选 journal 路径，调用方仍需用 `journal batch-get` 或 `journal get`
 读取 journal 内容后才能引用为事实证据。
+
+现役 day digest 作为**独立记录**参与匹配并单独返回，绝不混入
+`count` / `entries` / `entry_pointers`（这三者 100% 仅用户条目，永不出现
+`digest_*.md` 路径）：
+
+- 顶层新增 `scope_counts` / `match_counts`（各含 `entry_count` / `digest_count` /
+  `day_count`；`scope_counts` 描述过滤前的整个范围，`match_counts` 描述过滤后的
+  匹配集，其中 `day_count` 是匹配条目与匹配 digest 的日期并集去重数），以及范围级
+  `digest_count` / `day_count` / `digest_skipped`（语义同 `discover`）。
+- 新增 `digest_pointers`（匹配 digest 的 rel_path 列表）与 `digests[]`：每项
+  `{"kind": "digest", "date", "title", "display_label", "rel_path", "id",
+  "revision", "written_by", "input_count", "input_paths", "matched_facets"}`。
+  digest 的读取入口是 `digest show --date YYYY-MM-DD`（核对 `stale_reasons`），
+  再用 `digests[].input_paths` → `journal batch-get` 验证用户原话——**绝不把
+  digest 路径传给 `journal batch-get`**。
+- 匹配规则（零泄漏 + 按记录 AND）：每个 digest 只用**自己存储的描述字段**满足
+  全部 facet 条件；同一天的 write journal 与 digest 绝不合并字段凑条件；
+  查询含任何 `content_term` 或 `entity_neighbors` 操作时 `digests` 与
+  `digest_pointers` 必为空 `[]`（digest 永不进入正文词表或实体图）。
 与 `discover` 相同，顶层 `exhaustive` 由枚举事实推导而非硬编码 `true`：
 枚举完整执行且无跳过候选才为 `true`，否则为 `false` 并在原生 `exhaustive_reasons`
 数组中逐项列出跳过项的 `{path, reason}`；同响应携带同语汇的 `retrieval_coverage`
@@ -6360,10 +6428,32 @@ python -m tools.query_weather --location "<location>" [options]
 - The output is a JSON array; each element represents one index operation result.
 - `success: true` on an element means that specific index generation succeeded.
 - Error objects from internal functions (`create_error_response`) are appended to the results array, not emitted as a separate top-level error envelope.
-- `journal_count`: number of journals covered by the generated index.
+- `journal_count`: number of journals covered by the generated index. Monthly
+  and yearly results also carry an additive `digest_count` (the month/year's
+  admitted current day digests; admission per `docs/ARCHITECTURE.md` §4.8).
+- Monthly index (CHARTER v1.19.0 C3/D2): frontmatter adds `digests` plus a
+  deterministic `source_signature` over the month's user files and admitted
+  digests. `entries` stays the exact user-file count (never inflated by
+  digests); `topics` / `moods` / `locations` / `people` / `notable_tags`
+  aggregate structured `write` journals and admitted digests (each doc
+  contributes each value at most once). The main `条目列表` table keeps
+  legacy rows plus one `[整理稿]` row per digest (`（覆盖 N 条）`); new-form
+  raw fragments render as compact day-grouped links under `## 原始碎片`
+  instead of empty six-column rows; the footer reads
+  `Total: N entries · M digests · Last updated: …` when `M > 0` and the
+  legacy `Total: N entries · Last updated: …` otherwise.
 - A yearly index only reuses a month summary whose `entries` equals the
-  month's live entry-file count; otherwise the month is recounted from its
-  files. `generate-index --rebuild` refreshes month → year → root in that
+  month's live entry-file count **and** whose `source_signature` (when
+  present) still matches the month's current user files and admitted
+  digests; otherwise the month is recounted from its files. A summary
+  without a signature (a legacy hand-written or old-format month index)
+  keeps the historical entries-count trust. Fast-path summaries now return
+  `topics` and `digests` too, so yearly `entries` / `digests` / `topics` /
+  `moods` / `locations` / `people` / `notable_tags` aggregate from all month
+  summaries and are no longer empty when every month hits the fast path.
+  Months or years holding only an admitted digest (zero entries) still
+  generate their indexes. `by-topic/` stays fragment-only: digests never
+  enter it. `generate-index --rebuild` refreshes month → year → root in that
   order, so the root count follows the same rule and a hand-added or
   hand-removed entry never leaves a stale count in the generated indexes.
 - `generate-index --rebuild` drops a `by-topic/*.md` row only when the row has

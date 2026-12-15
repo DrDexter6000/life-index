@@ -12,6 +12,7 @@ import sys
 from collections.abc import Iterator
 
 from . import (
+    _month_has_canonical_digest,
     generate_monthly_abstract,
     generate_yearly_abstract,
     rebuild_index_tree,
@@ -47,7 +48,9 @@ def _iter_journal_months(year: int | None = None) -> Iterator[tuple[int, int]]:
             month = int(month_dir.name)
             if not 1 <= month <= 12:
                 continue
-            if any(month_dir.glob("life-index_*.md")):
+            # Months holding only admitted day digests still generate their
+            # monthly index — digests are projected, not skipped.
+            if any(month_dir.glob("life-index_*.md")) or _month_has_canonical_digest(month_dir):
                 yield year_value, month
 
 

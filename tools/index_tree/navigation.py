@@ -14,7 +14,9 @@ from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, Optional
 
+from tools.digest.admission import scan_digest_admission
 from tools.lib.frontmatter import parse_frontmatter
+from tools.lib.journal_files import JournalFileKind, iter_journal_files_of_kind
 from tools.lib.paths import get_journals_dir, get_user_data_dir
 
 
@@ -135,15 +137,39 @@ def _collect_year_journals_from_dir(year_dir: Path) -> list[dict]:
     return journals
 
 
+def _digest_topic_counts_by_month() -> Dict[tuple[str, str], Counter]:
+    """Admitted day digests' topic values per ``(YYYY, MM)`` month folder.
+
+    The legacy fallback topic summaries below include these so a month whose
+    index page is missing still summarizes its digests' topics truthfully.
+    Each digest contributes each of its topic values at most once; a digest
+    that is misplaced, duplicated, or problem-bearing is never counted.
+    """
+    counts: Dict[tuple[str, str], Counter] = {}
+    for admitted in scan_digest_admission().admitted:
+        key = (admitted.year, admitted.month)
+        values = admitted.metadata.get("topic")
+        if isinstance(values, str):
+            values = [values]
+        if not isinstance(values, list):
+            continue
+        month_counter = counts.setdefault(key, Counter())
+        for value in dict.fromkeys(str(item) for item in values if item):
+            month_counter.update([value])
+    return counts
+
+
 def _max_journal_mtime(scope_dir: Path) -> Optional[float]:
     max_mtime: Optional[float] = None
-    for journal_file in scope_dir.rglob("life-index_*.md"):
+    for journal_file in iter_journal_files_of_kind(
+        scope_dir, (JournalFileKind.FRAGMENT, JournalFileKind.DIGEST)
+    ):
         try:
             mtime = journal_file.stat().st_mtime
-            if max_mtime is None or mtime > max_mtime:
-                max_mtime = mtime
         except OSError:
             continue
+        if max_mtime is None or mtime > max_mtime:
+            max_mtime = mtime
     return max_mtime
 
 
@@ -208,6 +234,7 @@ def _build_year_nodes() -> list[IndexNode]:
     if not journals_dir.exists():
         return []
 
+    digest_topics = _digest_topic_counts_by_month()
     nodes: list[IndexNode] = []
     for year_dir in sorted(journals_dir.iterdir()):
         if not year_dir.is_dir() or not year_dir.name.isdigit():
@@ -227,8 +254,12 @@ def _build_year_nodes() -> list[IndexNode]:
             has_index = True
         else:
             journals = _collect_year_journals_from_dir(year_dir)
+            topics_counter: Counter = Counter(_aggregate_counts(journals, "topic"))
+            for (year_key, _month_key), month_counter in digest_topics.items():
+                if year_key == year_dir.name:
+                    topics_counter.update(month_counter)
             entry_count = len(journals)
-            topics = _aggregate_counts(journals, "topic")
+            topics = dict(topics_counter)
             has_index = False
 
         if entry_count == 0:
@@ -259,6 +290,7 @@ def _build_month_nodes() -> list[IndexNode]:
     if not journals_dir.exists():
         return []
 
+    digest_topics = _digest_topic_counts_by_month()
     nodes: list[IndexNode] = []
     for year_dir in sorted(journals_dir.iterdir()):
         if not year_dir.is_dir() or not year_dir.name.isdigit():
@@ -283,8 +315,12 @@ def _build_month_nodes() -> list[IndexNode]:
                 has_index = True
             else:
                 journals = _collect_month_journals_from_dir(month_dir)
+                topics_counter: Counter = Counter(_aggregate_counts(journals, "topic"))
+                topics_counter.update(
+                    digest_topics.get((month_dir.parent.name, month_dir.name), ())
+                )
                 entry_count = len(journals)
-                topics = _aggregate_counts(journals, "topic")
+                topics = dict(topics_counter)
                 date_range = f"{year}-{month:02d}"
                 has_index = False
 

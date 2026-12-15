@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -259,3 +260,308 @@ def test_date_range_read_includes_malformed_date_by_filename_day(tmp_path, monke
     assert payload["source"] == "journals"
     assert payload["entry_count"] == 1
     assert payload["entries"][0]["date"] == "2026-03-11"
+
+
+# ---------------------------------------------------------------------------
+# M3 Slice B: current valid day-digest projection into Index B (C3/D3)
+# ---------------------------------------------------------------------------
+
+VALID_DIGEST_ID = "5bad8594aa11bb22cc33dd44ee55ff66"
+INPUT_ID = "0123456789abcdef0123456789abcdef"
+
+
+def _write_digest(
+    data_dir: Path,
+    *,
+    day: str,
+    fragment_count: int = 1,
+    fragment_dates: list[str] | None = None,
+    descriptive: str = 'title: "Day story"\ntopic: ["work"]\ntags: ["dental"]\npeople: ["Alice"]',
+    body: str = "The digest narrative mentions zebrafinch.",
+) -> Path:
+    """A well-formed day digest with valid stored input triples."""
+    year, month, _day = day.split("-")
+    month_dir = data_dir / "Journals" / year / month
+    month_dir.mkdir(parents=True, exist_ok=True)
+    dates = fragment_dates if fragment_dates is not None else [day] * fragment_count
+    inputs = []
+    for index, fragment_day in enumerate(dates[:fragment_count], start=1):
+        fragment = month_dir / f"life-index_{fragment_day}_{index:03d}.md"
+        fragment.parent.mkdir(parents=True, exist_ok=True)
+        fragment.write_text(
+            f"---\ntitle: Raw {index}\ndate: {fragment_day}\n---\n\nbody {index}\n",
+            encoding="utf-8",
+        )
+        sha = hashlib.sha256(fragment.read_bytes()).hexdigest()
+        inputs.append(
+            "{id: %s, path: Journals/%s/%s/life-index_%s_%03d.md, sha256: %s}"
+            % (INPUT_ID, fragment_day[:4], fragment_day[5:7], fragment_day, index, sha)
+        )
+    path = month_dir / f"digest_{day}.md"
+    lines = [
+        "---",
+        "schema_version: 3",
+        'kind: "digest"',
+        'level: "day"',
+        f'id: "{VALID_DIGEST_ID}"',
+        "revision: 1",
+        f"date: {day}",
+        'day_boundary: "00:00"',
+        "inputs:",
+        *(f"  - {item}" for item in inputs),
+        "written_by: {persona: host-agent}",
+        'written_at: "2026-04-02T08:00:00+08:00"',
+        *descriptive.rstrip().splitlines(),
+        "---",
+        "",
+        body,
+    ]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def _manifest_scope(data_dir: Path, key: str) -> dict:
+    manifest = json.loads(
+        (data_dir / ".life-index" / "index-b" / "manifest.json").read_text(encoding="utf-8")
+    )
+    return manifest["scopes"][key]
+
+
+def _month_doc_text(data_dir: Path, year: str, month: str) -> str:
+    path = data_dir / ".life-index" / "index-b" / "Journals" / year / month / "index.md"
+    return path.read_text(encoding="utf-8")
+
+
+def test_case_c_write_journal_only_month_counts(tmp_path, monkeypatch) -> None:
+    """Case C: one structured write journal, no digest -> (1, 0, 1)."""
+    from tools.index_tree import materialize
+
+    data_dir = tmp_path / "Life-Index"
+    monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(data_dir))
+    month_dir = data_dir / "Journals" / "2026" / "04"
+    month_dir.mkdir(parents=True, exist_ok=True)
+    (month_dir / "life-index_2026-04-01_001.md").write_text(
+        "---\ntitle: Structured\ndate: 2026-04-01\ntopic: [work]\n---\n\nbody\n",
+        encoding="utf-8",
+    )
+
+    payload = materialize.build_materialize_payload(date_from="2026-04", date_to="2026-04")
+
+    assert (payload["entry_count"], payload["digest_count"], payload["day_count"]) == (1, 0, 1)
+    scope = _manifest_scope(data_dir, "month:2026-04")
+    assert (scope["entry_count"], scope["digest_count"], scope["day_count"]) == (1, 0, 1)
+
+
+def test_digest_counts_cases_a_b_d_across_docs_and_manifest(tmp_path, monkeypatch) -> None:
+    """Cases A/B/D: entry_count never inflated by digests; day_count unions dates."""
+    from tools.index_tree import materialize
+
+    data_dir = tmp_path / "Life-Index"
+    monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(data_dir))
+
+    # Case A: 2 raw fragments + 1 digest on 2026-04-01 -> (2, 1, 1).
+    _write_digest(
+        data_dir, day="2026-04-01", fragment_count=2, fragment_dates=["2026-04-01", "2026-04-01"]
+    )
+
+    # Case D: 1 raw fragment, no digest, on 2026-05-02 -> (1, 0, 1).
+    may_dir = data_dir / "Journals" / "2026" / "05"
+    may_dir.mkdir(parents=True, exist_ok=True)
+    (may_dir / "life-index_2026-05-02_001.md").write_text(
+        "---\ntitle: Raw May\ndate: 2026-05-02\n---\n\nbody\n", encoding="utf-8"
+    )
+
+    payload = materialize.build_materialize_payload(date_from="2026-04", date_to="2026-05")
+    assert (payload["entry_count"], payload["digest_count"], payload["day_count"]) == (3, 1, 2)
+    assert payload["digest_skipped"] == []
+
+    april = _manifest_scope(data_dir, "month:2026-04")
+    assert (april["entry_count"], april["digest_count"], april["day_count"]) == (2, 1, 1)
+    may = _manifest_scope(data_dir, "month:2026-05")
+    assert (may["entry_count"], may["digest_count"], may["day_count"]) == (1, 0, 1)
+    year_scope = _manifest_scope(data_dir, "year:2026")
+    assert (year_scope["entry_count"], year_scope["digest_count"], year_scope["day_count"]) == (
+        3,
+        1,
+        2,
+    )
+    root_scope = _manifest_scope(data_dir, "root")
+    assert (root_scope["entry_count"], root_scope["digest_count"], root_scope["day_count"]) == (
+        3,
+        1,
+        2,
+    )
+
+    month_doc = _month_doc_text(data_dir, "2026", "04")
+    assert "digest_count: 1" in month_doc
+    assert "day_count: 1" in month_doc
+    assert "## Digest Pointers" in month_doc
+    assert "| 2026-04-01 | Day story | Journals/2026/04/digest_2026-04-01.md | 2 |" in month_doc
+    assert "## Digest Facets" in month_doc
+    assert "| dental | 1 |" in month_doc
+    # Entry pointers stay fragment-only: no digest path above Digest Pointers.
+    assert "digest_2026-04-01.md" not in month_doc.split("## Digest Pointers")[0]
+
+
+def test_digest_create_rewrite_delete_invalidates_freshness(tmp_path, monkeypatch) -> None:
+    """Digest create, pure-metadata rewrite and delete each change _source_hash."""
+    from tools.index_tree import materialize
+
+    data_dir = tmp_path / "Life-Index"
+    monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(data_dir))
+    _write_journal(data_dir)
+    digest = _write_digest(data_dir, day="2026-03-14")
+
+    materialize.build_materialize_payload(date_from="2026-03", date_to="2026-03")
+    fresh = materialize.build_freshness_payload(date_from="2026-03", date_to="2026-03")
+    assert fresh["fresh"] is True
+
+    # Pure metadata rewrite: same body, new revision bytes.
+    digest.write_text(
+        digest.read_text(encoding="utf-8").replace("revision: 1", "revision: 2"),
+        encoding="utf-8",
+    )
+    stale = materialize.build_freshness_payload(date_from="2026-03", date_to="2026-03")
+    assert stale["fresh"] is False
+    assert stale["reasons"]["month:2026-03"] == "source_hash_mismatch"
+
+    materialize.build_materialize_payload(date_from="2026-03", date_to="2026-03")
+    digest.unlink()
+    deleted = materialize.build_freshness_payload(date_from="2026-03", date_to="2026-03")
+    assert deleted["fresh"] is False
+
+
+def test_old_manifest_schema_version_stales_every_scope(tmp_path, monkeypatch) -> None:
+    """An m31...v0 manifest rebuilds cleanly once via schema_version_mismatch."""
+    from tools.index_tree import materialize
+
+    data_dir = tmp_path / "Life-Index"
+    monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(data_dir))
+    _write_journal(data_dir)
+    materialize.build_materialize_payload(date_from="2026-03", date_to="2026-03")
+    manifest_path = data_dir / ".life-index" / "index-b" / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["schema_version"] = "m31.index_tree.index_b.manifest.v0"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    stale = materialize.build_freshness_payload(date_from="2026-03", date_to="2026-03")
+    assert stale["fresh"] is False
+    assert stale["reasons"]["month:2026-03"] == "schema_version_mismatch"
+
+    materialize.build_materialize_payload(date_from="2026-03", date_to="2026-03")
+    refreshed = materialize.build_freshness_payload(date_from="2026-03", date_to="2026-03")
+    assert refreshed["fresh"] is True
+
+
+def test_non_admitted_digests_are_skipped_and_never_projected(tmp_path, monkeypatch) -> None:
+    """Misplaced, duplicate, invalid-day, malformed digests land in digest_skipped."""
+    from tools.index_tree import materialize
+
+    data_dir = tmp_path / "Life-Index"
+    monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(data_dir))
+    _write_journal(data_dir)
+    admitted = _write_digest(data_dir, day="2026-03-14")
+
+    # Misplaced: a second digest file for the same day in a foreign month.
+    wrong_month = data_dir / "Journals" / "2026" / "05"
+    wrong_month.mkdir(parents=True, exist_ok=True)
+    (wrong_month / "digest_2026-03-14.md").write_text("---\n---\n\nx\n", encoding="utf-8")
+    # Invalid filename day: not a real calendar date.
+    (data_dir / "Journals" / "2026" / "03" / "digest_2026-02-30.md").write_text(
+        "---\n---\n\nx\n", encoding="utf-8"
+    )
+    # Malformed: valid name and place but frontmatter problems non-empty.
+    (data_dir / "Journals" / "2026" / "03" / "digest_2026-03-20.md").write_text(
+        "---\nkind: digest\n---\n\nx\n", encoding="utf-8"
+    )
+
+    payload = materialize.build_materialize_payload(date_from="2026-03", date_to="2026-03")
+
+    by_path = {record["path"]: record["reason"] for record in payload["digest_skipped"]}
+    assert by_path["Journals/2026/05/digest_2026-03-14.md"] == "misplaced_digest"
+    assert by_path["Journals/2026/03/digest_2026-03-14.md"] == "duplicate_day_digest"
+    assert by_path["Journals/2026/03/digest_2026-02-30.md"] == "invalid_filename_date"
+    assert by_path["Journals/2026/03/digest_2026-03-20.md"] == "invalid_digest"
+
+    month_doc = _month_doc_text(data_dir, "2026", "03")
+    # The conflicted day (canonical + misplaced duplicate) projects nothing:
+    # neither file is picked, exactly like `digest write` refusing the day.
+    assert "digest_2026-03-14.md" not in month_doc
+    assert "digest_2026-02-30" not in month_doc
+    assert "digest_2026-03-20" not in month_doc
+    assert _manifest_scope(data_dir, "month:2026-03")["digest_count"] == 0
+    assert admitted.exists()
+
+
+def test_legacy_ten_field_digest_projects_with_body_label_and_no_facets(
+    tmp_path, monkeypatch
+) -> None:
+    """A legacy 10-field digest is admitted: label from body, zero facet values."""
+    from tools.index_tree import materialize
+
+    data_dir = tmp_path / "Life-Index"
+    monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(data_dir))
+    fragment = data_dir / "Journals" / "2026" / "03" / "life-index_2026-03-14_001.md"
+    fragment.parent.mkdir(parents=True, exist_ok=True)
+    fragment.write_text("---\ntitle: Raw\ndate: 2026-03-14\n---\n\nbody\n", encoding="utf-8")
+    sha = hashlib.sha256(fragment.read_bytes()).hexdigest()
+    input_line = "  - {id: %s, path: Journals/2026/03/life-index_2026-03-14_001.md, sha256: %s}" % (
+        INPUT_ID,
+        sha,
+    )
+    (data_dir / "Journals" / "2026" / "03" / "digest_2026-03-14.md").write_text(
+        "\n".join(
+            [
+                "---",
+                "schema_version: 3",
+                'kind: "digest"',
+                'level: "day"',
+                f'id: "{VALID_DIGEST_ID}"',
+                "revision: 1",
+                "date: 2026-03-14",
+                'day_boundary: "00:00"',
+                "inputs:",
+                input_line,
+                'written_at: "2026-04-02T08:00:00+08:00"',
+                "---",
+                "",
+                "Legacy narrative first line.",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    payload = materialize.build_materialize_payload(date_from="2026-03", date_to="2026-03")
+
+    assert payload["digest_count"] == 1
+    assert payload["digest_skipped"] == []
+    month_doc = _month_doc_text(data_dir, "2026", "03")
+    assert "| 2026-03-14 | Legacy narrative first line. |" in month_doc
+    # No descriptive fields: every digest facet table stays (none).
+    digest_facets = month_doc.split("## Digest Facets")[1].split("## Facets")[0]
+    assert digest_facets.count("| (none) | 0 | |") == 6
+
+
+def test_stale_digest_stays_projected_without_a_stale_flag(tmp_path, monkeypatch) -> None:
+    """A day that drifted after the digest keeps projecting until rewritten."""
+    from tools.index_tree import materialize
+
+    data_dir = tmp_path / "Life-Index"
+    monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(data_dir))
+    _write_digest(data_dir, day="2026-03-14", fragment_count=1)
+    materialize.build_materialize_payload(date_from="2026-03", date_to="2026-03")
+
+    # The day drifts: a second fragment is added after the digest was written.
+    month_dir = data_dir / "Journals" / "2026" / "03"
+    (month_dir / "life-index_2026-03-14_002.md").write_text(
+        "---\ntitle: Raw 2\ndate: 2026-03-14\n---\n\nnewer words\n", encoding="utf-8"
+    )
+
+    payload = materialize.build_materialize_payload(
+        date_from="2026-03", date_to="2026-03", incremental=True
+    )
+    assert payload["digest_count"] == 1
+    month_doc = _month_doc_text(data_dir, "2026", "03")
+    assert "| 2026-03-14 | Day story | Journals/2026/03/digest_2026-03-14.md | 1 |" in month_doc
+    assert "stale" not in month_doc

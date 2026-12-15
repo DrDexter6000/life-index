@@ -1280,3 +1280,44 @@ def test_digest_playbook_documents_scan_problems_with_byte_identical_mirror() ->
     assert "绝不把缺失的覆盖面当成" in flattened
     assert "conflict_scan_incomplete" in flattened
     assert "这一天不处于可安全写入状态" in flattened
+
+
+def test_digest_projection_is_documented_with_byte_identical_mirrors() -> None:
+    """M3 Slice B: both playbooks teach the C3 projection and its boundaries.
+
+    GROUNDED_QUERY_PLAYBOOK.md must route matched digests through
+    `digest show` -> `inputs[]` -> `journal batch-get` (never digest paths into
+    batch-get); DIGEST_PLAYBOOK.md must teach the non-blocking post-commit
+    refresh and the on-demand evening weather fetch. Both delivered mirrors
+    stay byte-identical to the canonical files.
+    """
+    grounded = _read("references/GROUNDED_QUERY_PLAYBOOK.md")
+    grounded_mirror = (
+        REPO_ROOT / "tools" / "_skill_artifacts" / "references" / "GROUNDED_QUERY_PLAYBOOK.md"
+    )
+    assert grounded_mirror.read_bytes() == grounded.encode("utf-8")
+    flattened_grounded = " ".join(grounded.split())
+    assert "digest_pointers" in flattened_grounded
+    assert "`digests[]`" in flattened_grounded
+    assert "scope_counts" in flattened_grounded
+    assert "match_counts" in flattened_grounded
+    assert "`digest_values`" in flattened_grounded
+    assert "`life-index digest show --date YYYY-MM-DD`" in flattened_grounded
+    assert "`stale_reasons`" in flattened_grounded
+    assert "Never pass a" in flattened_grounded
+    assert "digest path to `journal batch-get`" in flattened_grounded
+
+    digest_playbook = _read("references/DIGEST_PLAYBOOK.md")
+    digest_mirror = REPO_ROOT / "tools" / "_skill_artifacts" / "references" / "DIGEST_PLAYBOOK.md"
+    assert digest_mirror.read_bytes() == digest_playbook.encode("utf-8")
+    flattened_digest = " ".join(digest_playbook.split())
+    assert "success_degraded" in flattened_digest
+    assert "`legacy_indices`" in flattened_digest
+    assert "`index_b`" in flattened_digest
+    assert "life-index generate-index --rebuild" in flattened_digest
+    assert "life-index index-tree ensure --json" in flattened_digest
+    # The replay promise: a deduplicated replay never refreshes anything.
+    assert "不做任何刷新" in flattened_digest
+    # Evening weather may also be fetched on demand when the location is known.
+    assert "WEATHER_FLOW.md" in flattened_digest
+    assert "fragments[].weather" in flattened_digest

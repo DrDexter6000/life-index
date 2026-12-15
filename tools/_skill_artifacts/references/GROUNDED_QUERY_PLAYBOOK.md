@@ -59,6 +59,24 @@ cross-facet questions, magazine-style analysis, or an explicit `GROUNDED` /
    for normal host-agent retrieval/navigation. They are debug-only legacy
    diagnostics retained for compatibility; the agent-facing navigation path is
    `ensure` -> `discover` -> `navigate`.
+   Day digests travel through the same navigation as a separate, clearly
+   separated record channel. `discover` exposes each metadata facet's
+   `digest_values` next to the user-entry `values`; `navigate` returns matched
+   digests in `digest_pointers` / `digests[]` and counts in `scope_counts` /
+   `match_counts` (`entry_count` / `digest_count` / `day_count`). `entries`
+   and `entry_pointers` stay 100% user-entry-only: a `digest_*.md` path never
+   appears in them. A digest matches only out of its own stored descriptive
+   fields (per-record AND: a write journal and a digest on the same day never
+   combine fields to satisfy one AND query), and a query containing any
+   `content_term` or entity operation always yields empty `digests` — digests
+   never enter content-term vocabularies or the entity graph.
+   To read a matched digest, run
+   `life-index digest show --date YYYY-MM-DD` (check its `stale_reasons` to
+   know whether the day has drifted since the digest was written), then verify
+   the user's verbatim words through the digest's `inputs[]` with
+   `life-index journal batch-get` on the input fragment paths. Never pass a
+   digest path to `journal batch-get`; digests are read via `digest show`, and
+   fragments remain the only verbatim evidence.
 4. Read only bounded candidates through stable domain tools:
    `life-index journal batch-get --path Journals/YYYY/MM/name.md --path Journals/YYYY/MM/other.md`.
    Do NOT call journal get repeatedly for multiple candidates; if there are

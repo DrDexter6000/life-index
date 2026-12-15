@@ -839,12 +839,51 @@ note 区损坏的文件：`fragment note` 拒绝在其后追加（E0209），原
   frontmatter 的既有 digest 因此报 `E0905`，而不是 `E0202`。
 - **不入派生存储**：digest 不产生 FTS 行、metadata cache 行、生成索引条目、entity
   候选或 `pending_writes` 条目；它不被搜索（`journal_files` 的 kinds 规则与
-  `is_live_fragment_path()` 准入谓词），`digest write` 也不碰任何派生存储。
-  （**已获 §5.2 批准，待 M3 投影切片实现**：修订 19 已批准 C3 将现役有效日稿的
-  署名描述元数据确定性投影进可重建的 Index B 与月/年索引，并由 `digest write` 触发
-  非阻断 `post_commit` 刷新，同时继续严格排除在 FTS5、metadata cache、
-  `content_term`、entity 候选/邻居、C8 原话与 `journal get/batch-get` 之外；描述
-  字段本身的存储、写入与读取已在 M3 Slice A 落地，仅派生投影尚未启用。）
+  `is_live_fragment_path()` 准入谓词）。digest 的唯一派生投影是 C3 现役日稿投影
+  （下条），FTS5、per-fragment metadata cache、`content_term` 词表、entity 候选/
+  邻居、C8 原话与 `journal get/batch-get` 保持严格 fragment-only（零 digest 泄漏）；
+  digest 的读取入口是 `digest show`，宿主绝不用 `journal get/batch-get` 读 digest。
+- **C3 现役日稿投影（修订 19，M3 Slice B 已落地）**：现役、结构有效的 day digest
+  的署名描述元数据被确定性投影进可重建的 Index B 与月/年索引，作为与条目分开计数
+  的 digest 指针。准入规则只有一个实现（`tools/digest/admission.py` 的
+  `scan_digest_admission`，`tools/index_tree` 与 `tools/generate_index` 共同消费）：
+  文件名匹配 `DIGEST_FILENAME_RE` 且日期是真实日历日、恰好位于自己的 canonical
+  `Journals/<YYYY>/<MM>/` 目录、同一天全档没有第二份 `digest_<day>.md`、且
+  `read_digest_file().problems` 为空（遗留 10 字段 digest 与带元数据 digest 同样
+  准入）。任何未准入的 digest 文件（放错位置、一天多份、文件名日期非法、读不出、
+  或 `problems` 非空）不参与投影，并以 `digest_skipped`
+  （`{"path", "reason"}`）单独列出——绝不混进碎片扫描的 `exhaustive_reasons`。
+  §4.12 的读时过期规则高于投影：**过期的 digest 在被重写前继续投影**，任何投影都
+  不物化 `stale` 标记、也不隐藏过期 digest。投影形态：
+  - **Index B**（`m31.index_tree.index_b.v1`）：root/year/month 三层 frontmatter
+    带三个显式计数——`entry_count`（仅用户 journal/fragment 文件，绝不被 digest
+    膨胀）、`digest_count`（范围内准入 digest 数）、`day_count`（用户条目日期与
+    准入 digest 日期并集的去重日历日数）。`_source_hash` 覆盖范围内条目文件字节、
+    准入 digest 文件字节与 skip ledger，因此 digest 创建、纯元数据重写或删除都会
+    使相关 scope 陈旧并触发重建；物化器重算时使用与渲染 Markdown/manifest 同一份
+    读取快照。月文档新增 `## Digest Pointers`（日期、展示标签、相对路径、覆盖输入
+    数）与 `## Digest Facets`（6 个 facet 按 digest 计数，每个 canonical 值每个
+    digest 至多计 1），与条目 facet 表完全分开。`discover`/`navigate` 新增
+    `scope_counts` / `match_counts`、顶层 `digest_count` / `day_count` /
+    `digest_skipped`、各 facet 的 `digest_values`，`navigate` 另有
+    `digest_pointers` / `digests[]`（`kind: "digest"` 的匹配 digest 对象）。多
+    facet AND 过滤**按记录**执行（同一天的 write journal 与 digest 绝不合并字段凑
+    条件）；`content_term` 词表与过滤、entity 操作永不匹配 digest。
+  - **月/年索引**（`generate_index`）：`index_YYYY-MM.md` frontmatter 新增
+    `digests`（月内准入 digest 数）与确定性 `source_signature`（覆盖月内用户文件
+    与准入 digest 的字节，快速路径据此校验缓存，杜绝同计数重写/编辑读到陈旧汇
+    总）；`topics`/`moods`/`locations`/`people`/`notable_tags` 聚合结构化 `write`
+    journal 与准入 digest（每个文档每个值至多贡献一次；新形态原始碎片进入紧凑的
+    `## 原始碎片` 段，不再渲染空六列墙）；主表含 `[整理稿]` digest 行（覆盖 N 条）；
+    仅含 digest 的月/年照常生成。`by-topic/` 保持 fragment-only。
+  - **`digest write` 非阻断 post_commit 刷新**（仅在真实首写或重写提交后，幂等
+    重放零写入零刷新）：刷新该月 `update_index(year, month)`（月/年/根索引）与
+    `refresh_index_b()`（Index B 增量）。两步都成功时 `write_outcome: "success"`
+    且两条 `side_effects`（`legacy_indices` / `index_b`，`phase: "post_commit"`，
+    `blocking: false`，`status: "complete"`）；任一步失败时提交仍返回
+    `success: true` 但 `write_outcome: "success_degraded"`，失败记录带显式
+    `recovery_strategy`（`life-index generate-index --rebuild` /
+    `life-index index-tree ensure --json`）。
 
 ### 4.9 Digest 引用语法（digest quote grammar）
 

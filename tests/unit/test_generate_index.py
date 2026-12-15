@@ -2,6 +2,7 @@
 """Unit tests for tools.generate_index Index Tree rebuild and generation."""
 
 from pathlib import Path
+import hashlib
 import json
 import os
 import stat
@@ -499,3 +500,301 @@ class TestRootIndexEntitiesLink:
         assert second["success"] is True
         output = (sandbox / "INDEX.md").read_text(encoding="utf-8")
         assert "- [Entity Profiles](Entities/index.md)" in output
+
+
+# ---------------------------------------------------------------------------
+# M3 Slice B: D2 two-section monthly layout, digest aggregation, fast-path fix
+# ---------------------------------------------------------------------------
+
+_GEN_DIGEST_ID = "5bad8594aa11bb22cc33dd44ee55ff66"
+_GEN_INPUT_ID = "0123456789abcdef0123456789abcdef"
+
+
+def _write_new_form_fragment(journals_dir: Path, date: str, text: str, seq: int = 1) -> Path:
+    year, month, _day = date.split("-")
+    d = journals_dir / year / month
+    d.mkdir(parents=True, exist_ok=True)
+    path = d / f"life-index_{date}_{seq:03d}.md"
+    path.write_text(
+        "---\n"
+        "schema_version: 3\n"
+        'kind: "fragment"\n'
+        f'id: "aabb{"0" * 20}{seq:02d}"\n'
+        f"date: {date}\n"
+        + f'expressed_at: "{date}T09:15:00+08:00"\n'
+        + f'ingested_at: "{date}T09:15:00+08:00"\n'
+        + "---\n"
+        "\n"
+        f"{text}\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def _write_digest_for(
+    journals_dir: Path,
+    *,
+    day: str,
+    fragment_paths: list[Path],
+    title: str,
+    extra_descriptive: str = "",
+) -> Path:
+    year, month, _day = day.split("-")
+    month_dir = journals_dir / year / month
+    month_dir.mkdir(parents=True, exist_ok=True)
+    inputs = []
+    for fragment in fragment_paths:
+        sha = hashlib.sha256(fragment.read_bytes()).hexdigest()
+        inputs.append(
+            "{id: %s, path: %s, sha256: %s}"
+            % (
+                _GEN_INPUT_ID,
+                fragment.relative_to(journals_dir.parent).as_posix(),
+                sha,
+            )
+        )
+    path = month_dir / f"digest_{day}.md"
+    path.write_text(
+        "\n".join(
+            [
+                "---",
+                "schema_version: 3",
+                'kind: "digest"',
+                'level: "day"',
+                f'id: "{_GEN_DIGEST_ID}"',
+                "revision: 1",
+                f"date: {day}",
+                'day_boundary: "00:00"',
+                "inputs:",
+                *(f"  - {item}" for item in inputs),
+                "written_by: {persona: host-agent}",
+                'written_at: "2026-04-02T08:00:00+08:00"',
+                f"title: {title}",
+                *extra_descriptive.rstrip().splitlines(),
+                "---",
+                "",
+                "Digest narrative.",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+class TestMonthlyTwoSectionLayout:
+    def test_raw_fragments_compact_and_digest_rows_in_main_table(self, sandbox: Path) -> None:
+        from tools.generate_index import generate_monthly_index
+
+        journals_dir = sandbox / "Journals"
+        write_journal = _write_journal(journals_dir, "2026-12-14", "structured")
+        fragment_a = _write_new_form_fragment(journals_dir, "2026-12-15", "今天开了会。", seq=1)
+        fragment_b = _write_new_form_fragment(journals_dir, "2026-12-15", "下午散步了。", seq=2)
+        _write_digest_for(
+            journals_dir,
+            day="2026-12-15",
+            fragment_paths=[fragment_a, fragment_b],
+            title="会议与散步",
+            extra_descriptive="mood: [平静]\npeople: [王芳]",
+        )
+
+        result = generate_monthly_index(2026, 12)
+
+        assert result["success"] is True
+        assert result["journal_count"] == 3
+        assert result["digest_count"] == 1
+        content = (journals_dir / "2026" / "12" / "index_2026-12.md").read_text(encoding="utf-8")
+        # Main table: the write journal row and the [整理稿] digest row.
+        assert "| 12-14 | [Test]" in content
+        assert (
+            "| 12-15 | [[整理稿] 会议与散步](digest_2026-12-15.md)（覆盖 2 条）"
+            " | — | 平静 | — | 王芳 |" in content
+        )
+        # Raw fragments live in the compact section, date-grouped, all linked.
+        assert "## 原始碎片" in content
+        compact = content.split("## 原始碎片")[1].split("## 月度回顾")[0]
+        assert "**12-15**" in compact
+        assert "[今天开了会。](life-index_2026-12-15_001.md)" in compact
+        assert "[下午散步了。](life-index_2026-12-15_002.md)" in compact
+        # The old empty six-column wall is gone: raw fragments never get a
+        # table row of their own.
+        main_table = content.split("## 条目列表")[1].split("## 原始碎片")[0]
+        assert "life-index_2026-12-15_001" not in main_table
+        assert write_journal.exists()
+        # Frontmatter keeps the exact user-file count and adds digests.
+        assert "entries: 3" in content
+        assert "digests: 1" in content
+        assert "source_signature: " in content
+        assert "*Total: 3 entries · 1 digests · Last updated:" in content
+
+    def test_legacy_month_without_digests_keeps_legacy_footer(self, sandbox: Path) -> None:
+        from tools.generate_index import generate_monthly_index
+
+        journals_dir = sandbox / "Journals"
+        legacy = _write_journal(journals_dir, "2026-03-14", "legacy entry")
+
+        generate_monthly_index(2026, 3)
+
+        content = (journals_dir / "2026" / "03" / "index_2026-03.md").read_text(encoding="utf-8")
+        assert "| 03-14 | [Test]" in content
+        assert "## 原始碎片" not in content
+        assert "digests: 0" in content
+        assert "*Total: 1 entries · Last updated:" in content
+        assert legacy.exists()
+
+
+class TestDigestOnlyMonthsGenerate:
+    def test_digest_only_month_and_year_generate(self, sandbox: Path) -> None:
+        from tools.generate_index import generate_monthly_index, generate_yearly_index
+
+        journals_dir = sandbox / "Journals"
+        fragment = _write_journal(journals_dir, "2026-04-01", "temp")
+        _write_digest_for(
+            journals_dir,
+            day="2026-04-01",
+            fragment_paths=[fragment],
+            title="四月整理",
+            extra_descriptive="topic: [life]",
+        )
+        # A digest-only month: delete the fragment, keep a legacy cross-month
+        # style digest whose inputs point at the (now gone) fragment.
+        digest_path = journals_dir / "2026" / "04" / "digest_2026-04-01.md"
+        digest_path.write_text(
+            digest_path.read_text(encoding="utf-8").replace(
+                fragment.name, "life-index_2026-03-31_009.md"
+            ),
+            encoding="utf-8",
+        )
+        fragment.unlink()
+
+        monthly = generate_monthly_index(2026, 4)
+        assert monthly["success"] is True
+        assert monthly["journal_count"] == 0
+        assert monthly["digest_count"] == 1
+        content = (journals_dir / "2026" / "04" / "index_2026-04.md").read_text(encoding="utf-8")
+        assert "entries: 0" in content
+        assert "digests: 1" in content
+        assert "| 04-01 | [[整理稿] 四月整理](digest_2026-04-01.md)（覆盖 1 条）" in content
+        assert "*Total: 0 entries · 1 digests · Last updated:" in content
+
+        yearly = generate_yearly_index(2026)
+        assert yearly["success"] is True
+        assert yearly["journal_count"] == 0
+        assert yearly["digest_count"] == 1
+        year_content = (journals_dir / "2026" / "index_2026.md").read_text(encoding="utf-8")
+        assert "| [04](04/index_2026-04.md) | 0 |" in year_content
+        assert "digests: 1" in year_content
+        assert "*Total: 0 entries · 1 digests*" in year_content
+
+
+class TestYearlyAggregatesFastPath:
+    def test_yearly_topics_populated_when_every_month_hits_the_fast_path(
+        self, sandbox: Path
+    ) -> None:
+        from tools.generate_index import generate_monthly_index, generate_yearly_index
+
+        journals_dir = sandbox / "Journals"
+        journal_dir = journals_dir / "2026" / "03"
+        journal_dir.mkdir(parents=True, exist_ok=True)
+        (journal_dir / "life-index_2026-03-14_001.md").write_text(
+            "---\ndate: 2026-03-14\ntitle: 三月记录\ntopic: [work]\nmood: [专注]\n"
+            'location: "Shenzhen"\ntags: [重构]\n---\n\nbody\n',
+            encoding="utf-8",
+        )
+        generate_monthly_index(2026, 3)
+
+        yearly = generate_yearly_index(2026)
+
+        assert yearly["success"] is True
+        content = (journals_dir / "2026" / "index_2026.md").read_text(encoding="utf-8")
+        # The fast path no longer drops topics on the floor.
+        assert "topics: {work: 1}" in content
+        assert "notable_tags: [重构]" in content
+
+    def test_same_count_rewrite_invalidates_the_month_signature(self, sandbox: Path) -> None:
+        from tools.generate_index import (
+            _read_month_summary,
+            generate_monthly_index,
+        )
+
+        journals_dir = sandbox / "Journals"
+        journal = _write_journal(journals_dir, "2026-03-14", "march")
+        generate_monthly_index(2026, 3)
+        month_dir = journals_dir / "2026" / "03"
+
+        _journals, summary = _read_month_summary(2026, month_dir)
+        assert summary["entries"] == 1 and summary["digests"] == 0
+
+        # Same-count edit: rewrite the file's topic without changing the count.
+        journal.write_text(
+            "---\ndate: 2026-03-14\ntitle: Rewritten\ntopic: [health]\n---\n\nbody\n",
+            encoding="utf-8",
+        )
+        fallback_journals, stale_summary = _read_month_summary(2026, month_dir)
+        assert len(fallback_journals) == 1, "signature mismatch must force a recount"
+        assert stale_summary["topics"] == {"health": 1}
+
+        generate_monthly_index(2026, 3)
+        _journals, refreshed = _read_month_summary(2026, month_dir)
+        assert refreshed["topics"] == {"health": 1}
+        assert _journals == []
+
+    def test_monthly_index_counts_cases_a_to_d(self, sandbox: Path) -> None:
+        from tools.generate_index import generate_monthly_index
+
+        journals_dir = sandbox / "Journals"
+        # Case A: 1 raw fragment + 1 digest -> entries 1, digests 1.
+        frag_a = _write_new_form_fragment(journals_dir, "2026-05-01", "早上跑步。", seq=1)
+        generate_monthly_index(2026, 5)  # no digest yet: entries 1
+        _write_digest_for(journals_dir, day="2026-05-01", fragment_paths=[frag_a], title="跑步日")
+
+        # Case C: 1 structured write journal (no kind: fragment), no digest.
+        _write_journal(journals_dir, "2026-05-02", "structured day")
+
+        # Case B: raw fragment + structured write journal + digest on one day
+        # (2026-05-03) -> entries 2, digests 1, one shared day.
+        frag_b = _write_new_form_fragment(journals_dir, "2026-05-03", "下午的碎片。", seq=2)
+        _write_journal(journals_dir, "2026-05-03", "structured same day")
+        _write_digest_for(journals_dir, day="2026-05-03", fragment_paths=[frag_b], title="午后")
+        # Case D: raw fragment, no digest (2026-05-04).
+        _write_new_form_fragment(journals_dir, "2026-05-04", "无整理稿的一天。", seq=1)
+
+        monthly = generate_monthly_index(2026, 5)
+        assert (monthly["journal_count"], monthly["digest_count"]) == (5, 2)
+        content = (journals_dir / "2026" / "05" / "index_2026-05.md").read_text(encoding="utf-8")
+        assert "entries: 5" in content
+        assert "digests: 2" in content
+        assert "| 05-01 | [[整理稿] 跑步日](digest_2026-05-01.md)（覆盖 1 条）" in content
+        assert "| 05-02 | [Test]" in content
+        # Case B day: the digest row and the write-journal row share one date,
+        # and the day's raw fragment never gets its own table row.
+        assert "| 05-03 | [Test]" in content
+        assert "| 05-03 | [[整理稿]" in content
+        assert "| 05-03 | [下午的碎片。]" not in content
+        # Case D: the digest-less day's raw fragment lives in the compact
+        # section only.
+        assert "| 05-04 |" not in content
+        compact = content.split("## 原始碎片")[1].split("## 月度回顾")[0]
+        assert "**05-03**" in compact
+        assert "[下午的碎片。](life-index_2026-05-03_002.md)" in compact
+        assert "**05-04**" in compact
+        assert "[无整理稿的一天。](life-index_2026-05-04_001.md)" in compact
+
+    def test_monthly_fast_path_stales_when_a_digest_is_added(self, sandbox: Path) -> None:
+        from tools.generate_index import _read_month_summary, generate_monthly_index
+
+        journals_dir = sandbox / "Journals"
+        fragment = _write_new_form_fragment(journals_dir, "2026-06-01", "碎片。", seq=1)
+        generate_monthly_index(2026, 6)
+        month_dir = journals_dir / "2026" / "06"
+        _journals, summary = _read_month_summary(2026, month_dir)
+        assert summary["digests"] == 0
+
+        _write_digest_for(journals_dir, day="2026-06-01", fragment_paths=[fragment], title="六月")
+        fallback_journals, updated = _read_month_summary(2026, month_dir)
+        assert len(fallback_journals) == 1
+        assert updated["digests"] == 1
+
+        generate_monthly_index(2026, 6)
+        _journals, refreshed = _read_month_summary(2026, month_dir)
+        assert refreshed["digests"] == 1 and _journals == []

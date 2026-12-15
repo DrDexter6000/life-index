@@ -8,11 +8,12 @@ import hashlib
 import json
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
 from .builder import safe_relative_path
+from tools.digest.admission import AdmittedDigest, scan_digest_admission
 from tools.lib.facet_canonicalization import FacetCanonicalizer, load_facet_canonicalizer
 from tools.lib.fragment_notes import split_fragment_notes
 from tools.lib.frontmatter import (
@@ -24,8 +25,12 @@ from tools.lib.frontmatter import (
 from tools.lib.journal_files import display_label
 from tools.lib.paths import get_journals_dir, get_user_data_dir
 
-INDEX_B_SCHEMA_VERSION = "m31.index_tree.index_b.v0"
-INDEX_B_MANIFEST_SCHEMA_VERSION = "m31.index_tree.index_b.manifest.v0"
+# v1: current valid day digests are projected (digest/day counts, Digest
+# Pointers and Digest Facets sections). The manifest schema version bump plus
+# the schema-version freshness check make every tree materialized by the old
+# code rebuild cleanly once.
+INDEX_B_SCHEMA_VERSION = "m31.index_tree.index_b.v1"
+INDEX_B_MANIFEST_SCHEMA_VERSION = "m31.index_tree.index_b.manifest.v1"
 INDEX_B_DIR = ".life-index/index-b"
 INDEX_B_MANIFEST = "manifest.json"
 _MONTH_RE = re.compile(r"^\d{4}-\d{2}$")
@@ -49,12 +54,44 @@ class IndexBEntry:
 
 
 @dataclass(frozen=True)
+class IndexBDigest:
+    """One admitted current day digest, scoped like an entry.
+
+    Exposes ``metadata`` and ``rel_path`` so the entry facet helpers read a
+    digest's descriptive fields with the same code paths (one canonical value
+    per digest per facet). ``file`` carries the stored revision facts a
+    digest pointer reports (``id``, ``revision``, ``written_by``, ``inputs``).
+    """
+
+    rel_path: str
+    year: str
+    month: str
+    date: str
+    title: str
+    display_label: str
+    metadata: dict[str, Any]
+    file: Any  # tools.digest.admission.AdmittedDigest
+
+    @property
+    def input_paths(self) -> list[str]:
+        """The rel_paths of the fragments this digest covers."""
+        return [str(item.get("path")) for item in self.file.inputs if item.get("path")]
+
+    @property
+    def input_count(self) -> int:
+        """How many fragments this digest covers."""
+        return len(self.file.inputs)
+
+
+@dataclass(frozen=True)
 class IndexBDocSpec:
     key: str
     path: Path
     rel_path: str
     text: str
     entries: tuple[IndexBEntry, ...]
+    digests: tuple[IndexBDigest, ...] = ()
+    skipped: tuple[dict[str, str], ...] = ()
 
 
 FACETS: tuple[FacetSpec, ...] = (
@@ -89,6 +126,49 @@ def _entry_in_range(entry: IndexBEntry, date_from: str | None, date_to: str | No
     return True
 
 
+def _digest_in_range(digest: IndexBDigest, date_from: str | None, date_to: str | None) -> bool:
+    digest_month = f"{digest.year}-{digest.month}"
+    if date_from is not None and digest_month < date_from:
+        return False
+    if date_to is not None and digest_month > date_to:
+        return False
+    return True
+
+
+def _collect_digests_with_scan(
+    date_from: str | None, date_to: str | None
+) -> tuple[list[IndexBDigest], list[dict[str, str]]]:
+    """Collect the scoped admitted day digests plus the archive's skip ledger.
+
+    The one digest enumeration for every Index B projection: the admission
+    scan decides which digest files are current valid day digests (placement,
+    duplicates, filename day, structural problems); everything else it saw is
+    reported in the returned ``digest_skipped`` ledger, which is deliberately
+    archive-wide (a misplaced digest has no well-defined scope month) and
+    never mixed into the fragment scan's ``exhaustive_reasons``.
+    """
+    scan = scan_digest_admission()
+    digests = [
+        digest
+        for digest in (_index_b_digest(admitted) for admitted in scan.admitted)
+        if _digest_in_range(digest, date_from, date_to)
+    ]
+    return digests, [dict(record) for record in scan.skipped]
+
+
+def _index_b_digest(admitted: AdmittedDigest) -> IndexBDigest:
+    return IndexBDigest(
+        rel_path=admitted.rel_path,
+        year=admitted.year,
+        month=admitted.month,
+        date=admitted.date,
+        title=admitted.title,
+        display_label=admitted.display_label,
+        metadata=dict(admitted.metadata),
+        file=admitted,
+    )
+
+
 def _parse_frontmatter(path: Path) -> tuple[dict[str, Any], str]:
     try:
         text = path.read_text(encoding="utf-8")
@@ -117,7 +197,7 @@ def _iter_values(value: Any) -> Iterable[str]:
         yield text
 
 
-def _raw_facet_values(entry: IndexBEntry, spec: FacetSpec) -> list[str]:
+def _raw_facet_values(entry: IndexBEntry | IndexBDigest, spec: FacetSpec) -> list[str]:
     values: list[str] = []
     seen: set[str] = set()
     for field in spec.fields:
@@ -129,7 +209,9 @@ def _raw_facet_values(entry: IndexBEntry, spec: FacetSpec) -> list[str]:
 
 
 def _facet_values(
-    entry: IndexBEntry, spec: FacetSpec, canonicalizer: FacetCanonicalizer | None = None
+    entry: IndexBEntry | IndexBDigest,
+    spec: FacetSpec,
+    canonicalizer: FacetCanonicalizer | None = None,
 ) -> list[str]:
     values: list[str] = []
     seen: set[str] = set()
@@ -222,15 +304,63 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _source_hash(data_dir: Path, entries: Iterable[IndexBEntry]) -> str:
-    digest = hashlib.sha256()
+def _source_hash(
+    data_dir: Path,
+    entries: Iterable[IndexBEntry],
+    digests: Iterable[IndexBDigest] = (),
+    skipped: Iterable[dict[str, str]] = (),
+) -> str:
+    """Fingerprint one scope's sources: user entries, admitted digests, skip ledger.
+
+    Digest files are hashed from their own bytes, so a digest create, a pure
+    metadata rewrite, or a delete always invalidates the scope. The skip
+    ledger (path + reason) is hashed too, so a file crossing the
+    admitted/skipped boundary in either direction is never invisible to
+    freshness.
+    """
+    digest_obj = hashlib.sha256()
     for entry in sorted(entries, key=lambda item: item.rel_path):
         path = data_dir / entry.rel_path
-        digest.update(entry.rel_path.encode("utf-8"))
-        digest.update(b"\0")
-        digest.update(_sha256_file(path).encode("ascii"))
-        digest.update(b"\0")
-    return digest.hexdigest()
+        digest_obj.update(entry.rel_path.encode("utf-8"))
+        digest_obj.update(b"\0")
+        digest_obj.update(_sha256_file(path).encode("ascii"))
+        digest_obj.update(b"\0")
+    for item in sorted(digests, key=lambda item: item.rel_path):
+        digest_obj.update(item.rel_path.encode("utf-8"))
+        digest_obj.update(b"\0")
+        digest_obj.update(_sha256_file(data_dir / item.rel_path).encode("ascii"))
+        digest_obj.update(b"\0")
+    for record in sorted(skipped, key=lambda item: (item.get("path", ""), item.get("reason", ""))):
+        digest_obj.update(record.get("path", "").encode("utf-8"))
+        digest_obj.update(b"\0")
+        digest_obj.update(record.get("reason", "").encode("utf-8"))
+        digest_obj.update(b"\0")
+    return digest_obj.hexdigest()
+
+
+def _valid_calendar_dates(dates: Iterable[str]) -> set[str]:
+    """The subset of ``YYYY-MM-DD`` strings that are real calendar dates."""
+    valid: set[str] = set()
+    for value in dates:
+        try:
+            date.fromisoformat(value)
+        except (TypeError, ValueError):
+            continue
+        valid.add(value)
+    return valid
+
+
+def _entry_dates(entries: Iterable[IndexBEntry]) -> set[str]:
+    return _valid_calendar_dates(entry.date for entry in entries)
+
+
+def _digest_dates(digests: Iterable[IndexBDigest]) -> set[str]:
+    return _valid_calendar_dates(digest.date for digest in digests)
+
+
+def _day_count(entries: Iterable[IndexBEntry], digests: Iterable[IndexBDigest]) -> int:
+    """Distinct calendar dates across user entries and admitted digests."""
+    return len(_entry_dates(entries) | _digest_dates(digests))
 
 
 def _escape_cell(value: str) -> str:
@@ -241,13 +371,22 @@ def _doc_rel(*parts: str) -> str:
     return "/".join((INDEX_B_DIR, *parts))
 
 
-def _frontmatter(scope: str, date_from: str | None, date_to: str | None, count: int) -> str:
+def _frontmatter(
+    scope: str,
+    date_from: str | None,
+    date_to: str | None,
+    count: int,
+    digest_count: int,
+    day_count: int,
+) -> str:
     lines = [
         "---",
         f"schema_version: {INDEX_B_SCHEMA_VERSION}",
         "generator: life-index index-tree materialize",
         f"scope: {scope}",
         f"entry_count: {count}",
+        f"digest_count: {digest_count}",
+        f"day_count: {day_count}",
     ]
     if date_from:
         lines.append(f"date_from: {date_from}")
@@ -289,15 +428,61 @@ def _entry_pointer_markdown(entries: list[IndexBEntry]) -> str:
     return "\n".join(lines)
 
 
+def _digest_pointer_markdown(digests: list[IndexBDigest]) -> str:
+    """The month doc's ``## Digest Pointers`` table (admitted digests only)."""
+    lines = [
+        "## Digest Pointers",
+        "",
+        "| date | label | path | inputs |",
+        "|---|---|---|---:|",
+    ]
+    if not digests:
+        lines.append("| (none) | | | 0 |")
+    for digest in digests:
+        lines.append(
+            f"| {_escape_cell(digest.date)} | {_escape_cell(digest.display_label)} | "
+            f"{_escape_cell(digest.rel_path)} | {digest.input_count} |"
+        )
+    lines.append("")
+    return "\n".join(lines)
+
+
+def _digest_facet_markdown(digests: list[IndexBDigest], canonicalizer: FacetCanonicalizer) -> str:
+    """The month doc's ``## Digest Facets`` tables, separate from entry facets.
+
+    Each admitted digest contributes each of its canonical facet values at
+    most once, regardless of how many fragments it covers.
+    """
+    lines = ["## Digest Facets", ""]
+    for spec in FACETS:
+        buckets: dict[str, list[str]] = defaultdict(list)
+        for digest in digests:
+            for value in _facet_values(digest, spec, canonicalizer):
+                buckets[value].append(digest.rel_path)
+        lines.extend([f"### {spec.name}", "", "| value | count | pointers |", "|---|---:|---|"])
+        if not buckets:
+            lines.append("| (none) | 0 | |")
+        else:
+            counts = Counter({value: len(paths) for value, paths in buckets.items()})
+            for value, count in sorted(counts.items(), key=lambda item: (-item[1], item[0])):
+                pointers = ", ".join(sorted(buckets[value]))
+                lines.append(f"| {_escape_cell(value)} | {count} | {_escape_cell(pointers)} |")
+        lines.append("")
+    return "\n".join(lines)
+
+
 def _root_doc(
     entries: list[IndexBEntry],
+    digests: list[IndexBDigest],
     years: dict[str, list[IndexBEntry]],
     date_from: str | None,
     date_to: str | None,
     canonicalizer: FacetCanonicalizer,
 ) -> str:
     lines = [
-        _frontmatter("root", date_from, date_to, len(entries)),
+        _frontmatter(
+            "root", date_from, date_to, len(entries), len(digests), _day_count(entries, digests)
+        ),
         "# Index B Root Navigation",
         "",
         "Deterministic, rebuildable facet navigation. It is not a summary and does not "
@@ -319,13 +504,21 @@ def _root_doc(
 def _year_doc(
     year: str,
     entries: list[IndexBEntry],
+    digests: list[IndexBDigest],
     months: dict[str, list[IndexBEntry]],
     date_from: str | None,
     date_to: str | None,
     canonicalizer: FacetCanonicalizer,
 ) -> str:
     lines = [
-        _frontmatter(f"year:{year}", date_from, date_to, len(entries)),
+        _frontmatter(
+            f"year:{year}",
+            date_from,
+            date_to,
+            len(entries),
+            len(digests),
+            _day_count(entries, digests),
+        ),
         f"# Index B Year {year}",
         "",
         "## Child Nodes",
@@ -346,15 +539,25 @@ def _month_doc(
     year: str,
     month: str,
     entries: list[IndexBEntry],
+    digests: list[IndexBDigest],
     date_from: str | None,
     date_to: str | None,
     canonicalizer: FacetCanonicalizer,
 ) -> str:
     lines = [
-        _frontmatter(f"month:{year}-{month}", date_from, date_to, len(entries)),
+        _frontmatter(
+            f"month:{year}-{month}",
+            date_from,
+            date_to,
+            len(entries),
+            len(digests),
+            _day_count(entries, digests),
+        ),
         f"# Index B Month {year}-{month}",
         "",
         _entry_pointer_markdown(entries),
+        _digest_pointer_markdown(digests),
+        _digest_facet_markdown(digests, canonicalizer),
         _facet_markdown(entries, canonicalizer),
     ]
     return "\n".join(lines).rstrip() + "\n"
@@ -374,6 +577,8 @@ def _build_doc_specs(
     data_dir: Path,
     output_dir: Path,
     entries: list[IndexBEntry],
+    digests: list[IndexBDigest],
+    digest_skipped: list[dict[str, str]],
     years: dict[str, list[IndexBEntry]],
     months_by_year: dict[str, dict[str, list[IndexBEntry]]],
     date_from: str | None,
@@ -383,7 +588,7 @@ def _build_doc_specs(
     specs: list[IndexBDocSpec] = []
 
     root_path = output_dir / "INDEX.md"
-    root_text = _root_doc(entries, years, date_from, date_to, canonicalizer)
+    root_text = _root_doc(entries, digests, years, date_from, date_to, canonicalizer)
     specs.append(
         IndexBDocSpec(
             key="root",
@@ -391,13 +596,34 @@ def _build_doc_specs(
             rel_path=safe_relative_path(root_path, data_dir),
             text=root_text,
             entries=tuple(entries),
+            digests=tuple(digests),
+            skipped=tuple(digest_skipped),
         )
     )
 
+    digests_by_year: dict[str, list[IndexBDigest]] = defaultdict(list)
+    digests_by_month: dict[str, dict[str, list[IndexBDigest]]] = defaultdict(
+        lambda: defaultdict(list)
+    )
+    for digest in digests:
+        digests_by_year[digest.year].append(digest)
+        digests_by_month[digest.year][digest.month].append(digest)
+        # A month (and its year) holding only digests still materializes a
+        # doc, so digest-only months stay navigable.
+        years.setdefault(digest.year, [])
+        months_by_year[digest.year].setdefault(digest.month, [])
+
     for year, year_entries in sorted(years.items()):
+        year_digests = digests_by_year[year]
         year_path = output_dir / "Journals" / year / "index.md"
         year_text = _year_doc(
-            year, year_entries, months_by_year[year], date_from, date_to, canonicalizer
+            year,
+            year_entries,
+            year_digests,
+            months_by_year[year],
+            date_from,
+            date_to,
+            canonicalizer,
         )
         specs.append(
             IndexBDocSpec(
@@ -406,11 +632,22 @@ def _build_doc_specs(
                 rel_path=safe_relative_path(year_path, data_dir),
                 text=year_text,
                 entries=tuple(year_entries),
+                digests=tuple(year_digests),
+                skipped=tuple(digest_skipped),
             )
         )
         for month, month_entries in sorted(months_by_year[year].items()):
+            month_digests = digests_by_month[year][month]
             month_path = output_dir / "Journals" / year / month / "index.md"
-            month_text = _month_doc(year, month, month_entries, date_from, date_to, canonicalizer)
+            month_text = _month_doc(
+                year,
+                month,
+                month_entries,
+                month_digests,
+                date_from,
+                date_to,
+                canonicalizer,
+            )
             specs.append(
                 IndexBDocSpec(
                     key=f"month:{year}-{month}",
@@ -418,6 +655,8 @@ def _build_doc_specs(
                     rel_path=safe_relative_path(month_path, data_dir),
                     text=month_text,
                     entries=tuple(month_entries),
+                    digests=tuple(month_digests),
+                    skipped=tuple(digest_skipped),
                 )
             )
     return specs
@@ -449,7 +688,9 @@ def _build_manifest(
         scopes[spec.key] = {
             "doc": spec.rel_path,
             "entry_count": len(spec.entries),
-            "source_hash": _source_hash(data_dir, spec.entries),
+            "digest_count": len(spec.digests),
+            "day_count": _day_count(spec.entries, spec.digests),
+            "source_hash": _source_hash(data_dir, spec.entries, spec.digests, spec.skipped),
             "canonicalization_hash": canonicalizer.canonicalization_hash,
             "doc_hash": _sha256_text(spec.text),
         }
@@ -488,11 +729,15 @@ def _compare_freshness(
             reason = "manifest_missing"
         elif manifest.get("date_from") != date_from or manifest.get("date_to") != date_to:
             reason = "range_mismatch"
+        elif manifest.get("schema_version") != INDEX_B_MANIFEST_SCHEMA_VERSION:
+            reason = "schema_version_mismatch"
         elif not isinstance(recorded, dict):
             reason = "scope_missing"
         elif not spec.path.exists():
             reason = "doc_missing"
-        elif recorded.get("source_hash") != _source_hash(data_dir, spec.entries):
+        elif recorded.get("source_hash") != _source_hash(
+            data_dir, spec.entries, spec.digests, spec.skipped
+        ):
             reason = "source_hash_mismatch"
         elif recorded.get("canonicalization_hash") != canonicalizer.canonicalization_hash:
             reason = "canonicalization_hash_mismatch"
@@ -520,6 +765,8 @@ def _plan_materialization(date_from: str | None, date_to: str | None) -> tuple[
     Path,
     Path,
     list[IndexBEntry],
+    list[IndexBDigest],
+    list[dict[str, str]],
     dict[str, list[IndexBEntry]],
     dict[str, dict[str, list[IndexBEntry]]],
     list[IndexBDocSpec],
@@ -529,6 +776,7 @@ def _plan_materialization(date_from: str | None, date_to: str | None) -> tuple[
     output_dir = data_dir / INDEX_B_DIR
     canonicalizer = load_facet_canonicalizer(data_dir)
     entries = _collect_entries(date_from, date_to)
+    digests, digest_skipped = _collect_digests_with_scan(date_from, date_to)
     years: dict[str, list[IndexBEntry]] = defaultdict(list)
     months_by_year: dict[str, dict[str, list[IndexBEntry]]] = defaultdict(lambda: defaultdict(list))
     for entry in entries:
@@ -538,13 +786,25 @@ def _plan_materialization(date_from: str | None, date_to: str | None) -> tuple[
         data_dir=data_dir,
         output_dir=output_dir,
         entries=entries,
+        digests=digests,
+        digest_skipped=digest_skipped,
         years=years,
         months_by_year=months_by_year,
         date_from=date_from,
         date_to=date_to,
         canonicalizer=canonicalizer,
     )
-    return data_dir, output_dir, entries, years, months_by_year, specs, canonicalizer
+    return (
+        data_dir,
+        output_dir,
+        entries,
+        digests,
+        digest_skipped,
+        years,
+        months_by_year,
+        specs,
+        canonicalizer,
+    )
 
 
 def build_materialize_payload(
@@ -560,9 +820,17 @@ def build_materialize_payload(
     if start is not None and end is not None and end < start:
         raise ValueError("--to must be greater than or equal to --from")
 
-    data_dir, _output_dir, entries, years, months_by_year, specs, canonicalizer = (
-        _plan_materialization(start, end)
-    )
+    (
+        data_dir,
+        _output_dir,
+        entries,
+        digests,
+        digest_skipped,
+        years,
+        months_by_year,
+        specs,
+        canonicalizer,
+    ) = _plan_materialization(start, end)
     freshness = _compare_freshness(
         data_dir=data_dir,
         date_from=start,
@@ -606,6 +874,9 @@ def build_materialize_payload(
         "date_from": start,
         "date_to": end,
         "entry_count": len(entries),
+        "digest_count": len(digests),
+        "day_count": _day_count(entries, digests),
+        "digest_skipped": digest_skipped,
         "year_count": len(years),
         "month_count": sum(len(months) for months in months_by_year.values()),
         "facets": [spec.name for spec in FACETS],
@@ -629,9 +900,17 @@ def build_freshness_payload(
     if start is not None and end is not None and end < start:
         raise ValueError("--to must be greater than or equal to --from")
 
-    data_dir, _output_dir, entries, years, months_by_year, specs, canonicalizer = (
-        _plan_materialization(start, end)
-    )
+    (
+        data_dir,
+        _output_dir,
+        entries,
+        digests,
+        digest_skipped,
+        years,
+        months_by_year,
+        specs,
+        canonicalizer,
+    ) = _plan_materialization(start, end)
     freshness = _compare_freshness(
         data_dir=data_dir,
         date_from=start,
@@ -647,6 +926,9 @@ def build_freshness_payload(
         "date_from": start,
         "date_to": end,
         "entry_count": len(entries),
+        "digest_count": len(digests),
+        "day_count": _day_count(entries, digests),
+        "digest_skipped": digest_skipped,
         "year_count": len(years),
         "month_count": sum(len(months) for months in months_by_year.values()),
         "canonicalization": canonicalizer.to_payload(),

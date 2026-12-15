@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import yaml
+import hashlib
 
 
 def _write_journal(
@@ -724,3 +725,252 @@ def test_navigate_entity_neighbors_invalid_graph_returns_structured_diagnostic(
     assert payload["data"]["entity_neighbors"][0]["status"] == "entity_graph_invalid"
     assert payload["data"]["entity_neighbors"][0]["neighbors"] == []
     assert payload["data"]["count"] == 0
+
+
+# ---------------------------------------------------------------------------
+# M3 Slice B: digests as separate navigate/discover records (zero leakage)
+# ---------------------------------------------------------------------------
+
+_DIGEST_ID = "5bad8594aa11bb22cc33dd44ee55ff66"
+_DIGEST_INPUT_ID = "0123456789abcdef0123456789abcdef"
+
+
+def _write_digest(
+    data_dir: Path,
+    *,
+    day: str,
+    fragment_paths: list[Path],
+    descriptive: str = 'title: "Day story"\ntopic: ["work"]\ntags: ["dental"]',
+    body: str = "The digest narrative mentions zebrafinch.",
+) -> Path:
+    """A well-formed day digest covering the given live fragments."""
+    year, month, _day = day.split("-")
+    month_dir = data_dir / "Journals" / year / month
+    month_dir.mkdir(parents=True, exist_ok=True)
+    inputs = []
+    for fragment in fragment_paths:
+        sha = hashlib.sha256(fragment.read_bytes()).hexdigest()
+        inputs.append(
+            "{id: %s, path: %s, sha256: %s}"
+            % (_DIGEST_INPUT_ID, fragment.relative_to(data_dir).as_posix(), sha)
+        )
+    path = month_dir / f"digest_{day}.md"
+    path.write_text(
+        "\n".join(
+            [
+                "---",
+                "schema_version: 3",
+                'kind: "digest"',
+                'level: "day"',
+                f'id: "{_DIGEST_ID}"',
+                "revision: 1",
+                f"date: {day}",
+                'day_boundary: "00:00"',
+                "inputs:",
+                *(f"  - {item}" for item in inputs),
+                "written_by: {persona: host-agent}",
+                'written_at: "2026-04-02T08:00:00+08:00"',
+                *descriptive.rstrip().splitlines(),
+                "---",
+                "",
+                body,
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_digests_match_facets_as_separate_records_without_entry_leakage(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from tools.index_tree.core import build_discover_payload, build_navigate_payload
+
+    data_dir = tmp_path / "Life-Index"
+    monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(data_dir))
+    fragment = _write_journal(
+        data_dir,
+        date="2026-03-14",
+        title="Plain entry",
+        extra_frontmatter='topic: ["life"]\ntags: ["walk"]',
+    )
+    digest = _write_digest(data_dir, day="2026-03-14", fragment_paths=[fragment])
+    digest_rel = digest.relative_to(data_dir).as_posix()
+    fragment_rel = fragment.relative_to(data_dir).as_posix()
+
+    discover = build_discover_payload(
+        date_from="2026-03", date_to="2026-03", facets=["tag", "topic"]
+    )
+    assert discover["data"]["scope_counts"] == {
+        "entry_count": 1,
+        "digest_count": 1,
+        "day_count": 1,
+    }
+    assert discover["data"]["digest_count"] == 1
+    assert discover["data"]["day_count"] == 1
+    assert discover["data"]["digest_skipped"] == []
+    assert discover["data"]["facets"]["tag"]["digest_values"] == [
+        {"value": "dental", "count": 1, "sample_digest_pointers": [digest_rel]}
+    ]
+    assert [value["value"] for value in discover["data"]["facets"]["tag"]["values"]] == ["walk"]
+    assert discover["data"]["facets"]["topic"]["digest_values"] == [
+        {"value": "work", "count": 1, "sample_digest_pointers": [digest_rel]}
+    ]
+
+    nav = build_navigate_payload(
+        date_from="2026-03",
+        date_to="2026-03",
+        operations=[
+            {"type": "facet_value_filter", "facet": "tag", "values": ["dental"], "match": "any"}
+        ],
+    )
+    assert nav["data"]["count"] == 0
+    assert nav["data"]["entry_pointers"] == []
+    assert nav["data"]["digest_pointers"] == [digest_rel]
+    assert nav["data"]["scope_counts"] == {
+        "entry_count": 1,
+        "digest_count": 1,
+        "day_count": 1,
+    }
+    assert nav["data"]["match_counts"] == {
+        "entry_count": 0,
+        "digest_count": 1,
+        "day_count": 1,
+    }
+    matched = nav["data"]["digests"]
+    assert len(matched) == 1
+    record = matched[0]
+    assert record["kind"] == "digest"
+    assert record["date"] == "2026-03-14"
+    assert record["title"] == "Day story"
+    assert record["display_label"] == "Day story"
+    assert record["rel_path"] == digest_rel
+    assert record["id"] == _DIGEST_ID
+    assert record["revision"] == 1
+    assert record["written_by"] == {"persona": "host-agent"}
+    assert record["input_count"] == 1
+    assert record["input_paths"] == [fragment_rel]
+    assert record["matched_facets"] == {"tag": ["dental"]}
+
+    # The entry facet match never picks up the digest's tag values.
+    entry_nav = build_navigate_payload(
+        date_from="2026-03",
+        date_to="2026-03",
+        operations=[
+            {"type": "facet_value_filter", "facet": "tag", "values": ["walk"], "match": "any"}
+        ],
+    )
+    assert entry_nav["data"]["entry_pointers"] == [fragment_rel]
+    assert entry_nav["data"]["digest_pointers"] == []
+
+
+def test_mixed_day_per_record_and_filter_never_combines_fields(tmp_path: Path, monkeypatch) -> None:
+    """A write journal with topic=work and a digest with tag=dental on one day."""
+    from tools.index_tree.core import build_navigate_payload
+
+    data_dir = tmp_path / "Life-Index"
+    monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(data_dir))
+    journal = _write_journal(
+        data_dir, date="2026-03-14", title="Work journal", extra_frontmatter='topic: ["work"]'
+    )
+    _write_digest(
+        data_dir,
+        day="2026-03-14",
+        fragment_paths=[journal],
+        descriptive='title: "Dental day"\ntags: ["dental"]',
+    )
+
+    nav = build_navigate_payload(
+        date_from="2026-03",
+        date_to="2026-03",
+        operations=[
+            {"type": "facet_value_filter", "facet": "topic", "values": ["work"], "match": "any"},
+            {"type": "facet_value_filter", "facet": "tag", "values": ["dental"], "match": "any"},
+        ],
+    )
+
+    assert nav["data"]["count"] == 0
+    assert nav["data"]["entry_pointers"] == []
+    assert nav["data"]["digest_pointers"] == []
+    assert nav["data"]["match_counts"] == {
+        "entry_count": 0,
+        "digest_count": 0,
+        "day_count": 0,
+    }
+
+
+def test_digest_words_never_enter_content_term_or_entity_matching(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from tools.index_tree.core import build_discover_payload, build_navigate_payload
+
+    data_dir = tmp_path / "Life-Index"
+    monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(data_dir))
+    fragment = _write_journal(data_dir, date="2026-03-14", title="Entry", body="ordinary words")
+    _write_digest(
+        data_dir,
+        day="2026-03-14",
+        fragment_paths=[fragment],
+        body="zebrafinch digest-only word",
+    )
+
+    discover = build_discover_payload(
+        date_from="2026-03", date_to="2026-03", facets=["content_term"]
+    )
+    menu = discover["data"]["facets"]["content_term"]
+    assert "digest_values" not in menu
+    assert "zebrafinch" not in [value["value"] for value in menu["values"]]
+
+    nav = build_navigate_payload(
+        date_from="2026-03",
+        date_to="2026-03",
+        operations=[
+            {
+                "type": "facet_value_filter",
+                "facet": "content_term",
+                "values": ["zebrafinch"],
+                "match": "any",
+            }
+        ],
+    )
+    assert nav["data"]["count"] == 0
+    assert nav["data"]["digests"] == []
+    assert nav["data"]["digest_pointers"] == []
+
+    entity_nav = build_navigate_payload(
+        date_from="2026-03",
+        date_to="2026-03",
+        operations=[
+            {"type": "entity_neighbors", "entity": "Alice", "max_hops": 1},
+            {"type": "facet_value_filter", "facet": "tag", "values": ["dental"], "match": "any"},
+        ],
+    )
+    assert entity_nav["data"]["digests"] == []
+    assert entity_nav["data"]["digest_pointers"] == []
+
+
+def test_stale_digest_stays_navigable_without_a_stale_flag(tmp_path: Path, monkeypatch) -> None:
+    """A fragment note added after the digest leaves the digest projected."""
+    from tools.index_tree.core import build_navigate_payload
+
+    data_dir = tmp_path / "Life-Index"
+    monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(data_dir))
+    fragment = _write_journal(data_dir, date="2026-03-14", title="Entry", body="words")
+    digest = _write_digest(data_dir, day="2026-03-14", fragment_paths=[fragment])
+    digest.write_text(
+        digest.read_text(encoding="utf-8")
+        + "\nNOTE-by host-agent abc: a correction appended later\n",
+        encoding="utf-8",
+    )
+
+    nav = build_navigate_payload(
+        date_from="2026-03",
+        date_to="2026-03",
+        operations=[
+            {"type": "facet_value_filter", "facet": "tag", "values": ["dental"], "match": "any"}
+        ],
+    )
+
+    assert nav["data"]["digest_pointers"] == [digest.relative_to(data_dir).as_posix()]
+    assert all("stale" not in key for key in nav["data"]["digests"][0])

@@ -922,3 +922,58 @@ def test_legacy_ten_field_digest_with_written_by_rewrites_and_replays(
     assert stored.problems == ()
     assert stored.written_by == {"persona": "legacy-agent"}
     assert stored.descriptive == {}
+
+
+# ---------------------------------------------------------------------------
+# M3 Slice B (C3/D4): post-commit refresh envelope contract
+# ---------------------------------------------------------------------------
+
+
+def test_write_envelope_reports_non_blocking_post_commit_refresh(
+    isolated_data_dir: Path,
+):
+    """A committed write refreshes derived projections non-blockingly."""
+    _fragment(isolated_data_dir)
+    result = _write(isolated_data_dir)
+
+    assert result["success"] is True
+    assert result["deduplicated"] is False
+    assert result["write_outcome"] == "success"
+    names = [item["name"] for item in result["side_effects"]]
+    assert names == [
+        "revision_publish",
+        "journal_commit",
+        "search_index",
+        "legacy_indices",
+        "index_b",
+    ]
+    refresh_records = result["side_effects"][-2:]
+    for record in refresh_records:
+        assert record["phase"] == "post_commit"
+        assert record["status"] == "complete"
+        assert record["blocking"] is False
+        assert "recovery_strategy" not in record
+    # The refreshed derived artifacts exist in the sandbox data dir.
+    assert (isolated_data_dir / "Journals/2026/03/index_2026-03.md").exists()
+    assert (isolated_data_dir / ".life-index/index-b/manifest.json").exists()
+
+
+def test_replay_envelope_contract_is_unchanged_by_the_refresh(
+    isolated_data_dir: Path,
+):
+    """A replay stays zero-write: no refresh records, index_status not_started."""
+    _fragment(isolated_data_dir)
+    prepared = prepare_day(DAY)
+    first = _write(isolated_data_dir)
+    assert first["success"] is True
+
+    replay = write_digest(write_payload(prepared, BODY))
+
+    assert replay["success"] is True
+    assert replay["deduplicated"] is True
+    assert replay["write_outcome"] == "success"
+    assert replay["index_status"] == "not_started"
+    assert replay["side_effects_status"] == "complete"
+    names = [item["name"] for item in replay["side_effects"]]
+    assert names == ["revision_publish", "journal_commit", "search_index"]
+    assert all(item["status"] == "skipped" for item in replay["side_effects"])

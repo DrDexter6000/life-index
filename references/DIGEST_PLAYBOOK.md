@@ -16,6 +16,10 @@
   note、改了日期），digest 就**过期**，不会自动更新。
 - digest 不被搜索，也不就地编辑；重写会生成新修订，旧修订的原始字节保存在
   `.revisions/` 里，`digest show --revision N` 可以读回。
+- 带描述字段的现役 digest 会被确定性投影进可重建的 Index B 与月/年索引（例如
+  `index-tree navigate` 的 `digests[]`、`index_YYYY-MM.md` 的 `[整理稿]` 行）——
+  过期的 digest 在被重写前继续投影，任何索引都不会标它 `stale`；碎片之后的改动
+  是否触发重写仍由你判断（`digest pending` 会列出）。
 - 正文写什么、写多长、用什么结构、注意到哪些事，都是**你自己的判断**——本 playbook
   不规定这些。
 
@@ -77,6 +81,13 @@
 5. **看结果**：`success: true` 即已落盘。`deduplicated: true` 表示同一个请求之前已经
    存过（什么都没写）。`fragments_not_quoted` 列出这一版没有任何引用声明的碎片（只是
    信息），`unchecked_blockquotes` 列出没有被当作引用检查的块引用（见下一节）。
+   真实首写或重写提交后，工具会**自动、非阻断**地刷新派生投影——当月的月/年/根索引
+   与 Index B 导航（`side_effects` 里的 `legacy_indices` / `index_b` 两条
+   `post_commit` 记录）。两步都成功时 `write_outcome: "success"`；任一步失败时提交
+   仍然成功，但 `write_outcome: "success_degraded"`，失败的记录带显式
+   `recovery_strategy`（`life-index generate-index --rebuild` 或
+   `life-index index-tree ensure --json`）——按提示补跑一次即可，绝不要重写 digest
+   本身。幂等重放（`deduplicated: true`）不做任何刷新。
 6. **失败就重来，不要绕过**：
    - `E0901`：这一天在 `prepare` 之后变了（加了碎片、改了碎片、日界改了）；
    - `E0903`：既有 digest 不是你 `prepare` 时看到的那一版；
@@ -106,7 +117,10 @@
   （否则 `E0001`）。Core 只校验形状并原样存读，绝不推断、修改或拥有这些解释。
   事实字段（当天天气、位置）只能取自 `digest prepare` 的
   `fragments[].weather` / `fragments[].location`（碎片里存了就原样用），其余是你
-  自己的概括。
+  自己的概括。晚间的 `weather` 也可以按需补取：当天地点已知时，按
+  [Weather flow](WEATHER_FLOW.md) 查询当天天气作为日级 `weather` 字段——这是对
+  `fragments[].weather`（碎片里存了就原样用）之外的按需补充，仍是你署名的事实
+  字段。
 - **`mood` 是你在晚间回顾里提出的归因提案**：随 digest 写入并附 `written_by` 署名，
   默认在晚间回顾时呈现给用户、无异议即视为接受；用户提出更正时，用修正后的值
   **重写一个新修订**（不要手改文件），旧值保留在 `.revisions/` 里。

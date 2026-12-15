@@ -97,6 +97,113 @@ def test_changed_retry_is_not_a_replay(isolated_data_dir: Path):
     assert result["error"]["details"]["actual"] == {"revision": 2}
 
 
+# ---------------------------------------------------------------------------
+# M3 Slice B (D4): non-blocking post-commit refresh of the derived projections
+# ---------------------------------------------------------------------------
+
+MONTH_INDEX = "Journals/2026/03/index_2026-03.md"
+YEAR_INDEX = "Journals/2026/index_2026.md"
+INDEX_B_MANIFEST = ".life-index/index-b/manifest.json"
+
+
+def _side_effects_by_name(result: dict) -> dict:
+    return {item["name"]: item for item in result["side_effects"]}
+
+
+def test_committed_write_refreshes_indexes_and_index_b(isolated_data_dir: Path):
+    """A real first write refreshes monthly/yearly/root indexes plus Index B."""
+    _one_fragment(isolated_data_dir)
+    result = write_digest(write_payload(prepare_day(DAY), _first_body()))
+
+    assert result["success"] is True
+    assert result["deduplicated"] is False
+    assert result["write_outcome"] == "success"
+    assert result["index_status"] == "complete"
+    assert result["side_effects_status"] == "complete"
+    effects = _side_effects_by_name(result)
+    assert effects["legacy_indices"]["status"] == "complete"
+    assert effects["legacy_indices"]["phase"] == "post_commit"
+    assert effects["legacy_indices"]["blocking"] is False
+    assert effects["index_b"]["status"] == "complete"
+    assert effects["index_b"]["blocking"] is False
+    # The refreshed artifacts actually exist.
+    assert (isolated_data_dir / MONTH_INDEX).exists()
+    assert (isolated_data_dir / YEAR_INDEX).exists()
+    assert (isolated_data_dir / INDEX_B_MANIFEST).exists()
+
+
+def test_refresh_failure_degrades_without_failing_the_write(
+    isolated_data_dir: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """An injected refresh failure yields success_degraded with a recovery hint."""
+    import tools.write_journal.index_updater as index_updater
+
+    _one_fragment(isolated_data_dir)
+
+    def failing_update_index(year: int, month: int, dry_run: bool = False) -> dict:
+        return {"success": False, "error": {"message": "injected index failure"}}
+
+    monkeypatch.setattr(index_updater, "update_index", failing_update_index)
+
+    result = write_digest(write_payload(prepare_day(DAY), _first_body()))
+
+    assert result["success"] is True, "the committed digest write must still succeed"
+    assert result["write_outcome"] == "success_degraded"
+    assert result["side_effects_status"] == "degraded"
+    effects = _side_effects_by_name(result)
+    assert effects["legacy_indices"]["status"] == "failed"
+    assert effects["legacy_indices"]["blocking"] is False
+    assert effects["legacy_indices"]["recovery_strategy"] == ("life-index generate-index --rebuild")
+    assert effects["index_b"]["status"] == "complete"
+
+
+def test_index_b_refresh_failure_carries_ensure_recovery(
+    isolated_data_dir: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import tools.write_journal.index_updater as index_updater
+
+    _one_fragment(isolated_data_dir)
+
+    def failing_refresh_index_b(dry_run: bool = False) -> dict:
+        return {"success": False, "error": {"message": "injected index-b failure"}}
+
+    monkeypatch.setattr(index_updater, "refresh_index_b", failing_refresh_index_b)
+
+    result = write_digest(write_payload(prepare_day(DAY), _first_body()))
+
+    assert result["success"] is True
+    assert result["write_outcome"] == "success_degraded"
+    assert result["index_status"] == "degraded"
+    effects = _side_effects_by_name(result)
+    assert effects["index_b"]["status"] == "failed"
+    assert effects["index_b"]["recovery_strategy"] == "life-index index-tree ensure --json"
+
+
+def test_replay_skips_the_refresh_and_writes_nothing(isolated_data_dir: Path):
+    """A deduplicated replay runs zero refreshes and touches zero index files."""
+    _one_fragment(isolated_data_dir)
+    payload = write_payload(prepare_day(DAY), _first_body())
+    assert write_digest(payload)["success"] is True
+
+    month_index = isolated_data_dir / MONTH_INDEX
+    manifest = isolated_data_dir / INDEX_B_MANIFEST
+    month_before = month_index.read_bytes()
+    manifest_before = manifest.read_bytes()
+
+    replay = write_digest(payload)
+
+    assert replay["success"] is True
+    assert replay["deduplicated"] is True
+    assert replay["write_outcome"] == "success"
+    assert replay["index_status"] == "not_started"
+    assert replay["side_effects_status"] == "complete"
+    # No post_commit refresh records at all, and zero bytes touched.
+    assert "legacy_indices" not in _side_effects_by_name(replay)
+    assert "index_b" not in _side_effects_by_name(replay)
+    assert month_index.read_bytes() == month_before
+    assert manifest.read_bytes() == manifest_before
+
+
 def test_two_concurrent_writers_one_digest(isolated_data_dir: Path):
     """Two writers on one day: one creates, the other replays or refuses."""
     _one_fragment(isolated_data_dir)
@@ -343,9 +450,7 @@ FULL_DESCRIPTIVE: dict = {
 }
 
 
-def _descriptive_payload(
-    isolated_data_dir: Path, descriptive: dict, **payload_kwargs
-) -> dict:
+def _descriptive_payload(isolated_data_dir: Path, descriptive: dict, **payload_kwargs) -> dict:
     prepared = prepare_day(DAY)
     payload = write_payload(prepared, _first_body(), **payload_kwargs)
     payload.update(descriptive)
@@ -406,9 +511,7 @@ def test_invalid_topic_is_refused_without_writing(
 def test_descriptive_fields_without_written_by_are_refused(isolated_data_dir: Path):
     """Any descriptive field requires the written_by attribution."""
     _one_fragment(isolated_data_dir)
-    payload = _descriptive_payload(
-        isolated_data_dir, {"mood": ["calm"]}, written_by=None
-    )
+    payload = _descriptive_payload(isolated_data_dir, {"mood": ["calm"]}, written_by=None)
     result = write_digest(payload)
     assert result["success"] is False
     assert result["error"]["code"] == "E0001"

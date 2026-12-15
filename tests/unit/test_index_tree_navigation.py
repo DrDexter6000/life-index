@@ -4,6 +4,7 @@
 import os
 import time
 from pathlib import Path
+import hashlib
 
 import pytest
 
@@ -720,3 +721,131 @@ class TestResolveMonthDirFromRef:
         journals_dir = tmp_path / "Journals"
 
         assert resolve_month_dir_from_ref(journals_dir, {"path": "bad"}) is None
+
+
+# ---------------------------------------------------------------------------
+# M3 Slice B: digests in legacy navigation freshness and fallback summaries
+# ---------------------------------------------------------------------------
+
+_DIGEST_ID = "5bad8594aa11bb22cc33dd44ee55ff66"
+_INPUT_ID = "0123456789abcdef0123456789abcdef"
+
+
+def _write_digest_file(
+    path: Path,
+    *,
+    day: str,
+    fragment_sha: str,
+    fragment_rel: str,
+    topic: str | None = "work",
+) -> None:
+    lines = [
+        "---",
+        "schema_version: 3",
+        'kind: "digest"',
+        'level: "day"',
+        f'id: "{_DIGEST_ID}"',
+        "revision: 1",
+        f"date: {day}",
+        'day_boundary: "00:00"',
+        "inputs:",
+        "  - {id: %s, path: %s, sha256: %s}" % (_INPUT_ID, fragment_rel, fragment_sha),
+        'written_at: "2026-04-02T08:00:00+08:00"',
+    ]
+    if topic:
+        lines.append(f"topic: [{topic}]")
+        lines.append("written_by: {persona: host-agent}")
+    lines.extend(["---", "", "Digest body words."])
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+class TestDigestFreshnessAndFallback:
+    def test_digest_add_and_rewrite_stale_month_freshness(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _patch_nav_roots(monkeypatch, tmp_path)
+        j_dir = tmp_path / "Journals" / "2026" / "03"
+        journal = j_dir / "life-index_2026-03-01_001.md"
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        journal.write_text(
+            "---\ntitle: A\ndate: 2026-03-01\ntopic: [work]\n---\n\nA body\n",
+            encoding="utf-8",
+        )
+        idx_path = j_dir / "index_2026-03.md"
+        _write_index(idx_path, ["year: 2026", "month: 3", "entries: 1", 'date_range: "2026-03"'])
+        nodes = enumerate_index_nodes(level="month")
+        assert nodes[0].freshness == "fresh"
+
+        sha = hashlib.sha256(journal.read_bytes()).hexdigest()
+        digest_path = j_dir / "digest_2026-03-01.md"
+        _write_digest_file(
+            digest_path,
+            day="2026-03-01",
+            fragment_sha=sha,
+            fragment_rel="Journals/2026/03/life-index_2026-03-01_001.md",
+        )
+        time.sleep(0.02)
+        nodes = enumerate_index_nodes(level="month")
+        assert nodes[0].freshness == "stale", "a new digest must stale the month index"
+
+        time.sleep(0.02)
+        digest_path.write_text(
+            digest_path.read_text(encoding="utf-8").replace("revision: 1", "revision: 2"),
+            encoding="utf-8",
+        )
+        nodes = enumerate_index_nodes(level="month")
+        assert nodes[0].freshness == "stale", "a digest rewrite must keep the month stale"
+
+    def test_month_fallback_topics_include_digest_topics(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _patch_nav_roots(monkeypatch, tmp_path)
+        j_dir = tmp_path / "Journals" / "2026" / "03"
+        journal = j_dir / "life-index_2026-03-01_001.md"
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        journal.write_text(
+            "---\ntitle: A\ndate: 2026-03-01\ntopic: [work]\n---\n\nA body\n",
+            encoding="utf-8",
+        )
+        sha = hashlib.sha256(journal.read_bytes()).hexdigest()
+        _write_digest_file(
+            j_dir / "digest_2026-03-01.md",
+            day="2026-03-01",
+            fragment_sha=sha,
+            fragment_rel="Journals/2026/03/life-index_2026-03-01_001.md",
+            topic="health",
+        )
+
+        nodes = enumerate_index_nodes(level="month")
+
+        assert len(nodes) == 1
+        # entry_count stays fragment-only; topics include the digest's values.
+        assert nodes[0].entry_count == 1
+        assert nodes[0].topics == {"work": 1, "health": 1}
+
+    def test_misplaced_digest_topics_never_enter_fallback(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _patch_nav_roots(monkeypatch, tmp_path)
+        month_dir = tmp_path / "Journals" / "2026" / "03"
+        journal = month_dir / "life-index_2026-03-01_001.md"
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        journal.write_text(
+            "---\ntitle: A\ndate: 2026-03-01\ntopic: [work]\n---\n\nA body\n",
+            encoding="utf-8",
+        )
+        foreign = tmp_path / "Journals" / "2026" / "04"
+        foreign.mkdir(parents=True, exist_ok=True)
+        sha = hashlib.sha256(journal.read_bytes()).hexdigest()
+        _write_digest_file(
+            foreign / "digest_2026-03-01.md",
+            day="2026-03-01",
+            fragment_sha=sha,
+            fragment_rel="Journals/2026/03/life-index_2026-03-01_001.md",
+            topic="health",
+        )
+
+        nodes = enumerate_index_nodes(level="month")
+
+        by_id = {node.node_id: node for node in nodes}
+        assert by_id["month:2026-03"].topics == {"work": 1}

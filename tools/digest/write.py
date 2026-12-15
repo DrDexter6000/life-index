@@ -55,7 +55,10 @@ from ..lib.schema import (
 from ..lib.search_config import FILE_LOCK_TIMEOUT_DEFAULT
 from ..lib.staging import fsync_directory, stage_bytes, unlink_quietly
 from ..lib.timing import Timer
-from ..lib.workflow_signals import SideEffectExecutionStatus
+from ..lib.workflow_signals import (
+    SideEffectExecutionStatus,
+    derive_write_statuses,
+)
 from .files import (
     NO_PREVIOUS_REVISION,
     DigestFile,
@@ -64,6 +67,7 @@ from .files import (
     closed_key_violations,
     digest_metadata,
     digest_month_dir,
+    digest_month_parts,
     digest_path,
     error_envelope,
     parse_calendar_day,
@@ -840,9 +844,96 @@ def write_digest(data: Any) -> dict[str, Any]:
             },
             "等待几秒后重试，或检查是否有其他进程正在写入",
         )
+    if result.get("success") and result.get("deduplicated") is False:
+        # CHARTER v1.19.0 C3/D4: a committed digest write refreshes the
+        # derived projections (monthly/yearly/root indexes and Index B)
+        # non-blockingly, outside the journals lock. The digest itself is
+        # already committed; a refresh failure degrades the outcome, never
+        # the write. An idempotent replay skips the refresh entirely.
+        result["side_effects"].extend(_post_commit_refresh_side_effects(request.day))
+        result.update(derive_write_statuses(result["side_effects"], needs_confirmation=False))
     timer.stop()
     result["metrics"] = timer.to_dict()
     return result
+
+
+_REFRESH_RECOVERY_STRATEGIES = {
+    "legacy_indices": "life-index generate-index --rebuild",
+    "index_b": "life-index index-tree ensure --json",
+}
+
+
+def _refresh_error_message(result: Mapping[str, Any]) -> str:
+    """One compact message out of a refresh result's error shape."""
+    error = result.get("error")
+    if isinstance(error, Mapping):
+        message = error.get("message")
+        if message:
+            return str(message)
+    return str(error) if error else "index refresh failed"
+
+
+def _post_commit_refresh_side_effects(day: str) -> list[dict[str, Any]]:
+    """The two non-blocking ``post_commit`` refresh records of a committed write.
+
+    ``legacy_indices`` regenerates the digest month's monthly/yearly/root
+    indexes; ``index_b`` incrementally refreshes the deterministic Index B
+    navigation tree. Each record is ``complete`` or ``failed`` with its
+    documented recovery strategy; neither can fail the committed write.
+    """
+    from ..write_journal import index_updater
+
+    year_text, month_text = digest_month_parts(day)
+    records: list[dict[str, Any]] = []
+
+    try:
+        index_update = index_updater.update_index(int(year_text), int(month_text))
+    except Exception as exc:  # noqa: BLE001 - the refresh must never raise past this point
+        index_update = {"success": False, "error": {"message": str(exc)}}
+    if index_update.get("success"):
+        records.append(
+            side_effect(
+                "legacy_indices",
+                phase="post_commit",
+                status=SideEffectExecutionStatus.COMPLETE,
+                blocking=False,
+            )
+        )
+    else:
+        record = side_effect(
+            "legacy_indices",
+            phase="post_commit",
+            status=SideEffectExecutionStatus.FAILED,
+            blocking=False,
+        )
+        record["error"] = _refresh_error_message(index_update)
+        record["recovery_strategy"] = _REFRESH_RECOVERY_STRATEGIES["legacy_indices"]
+        records.append(record)
+
+    try:
+        index_b = index_updater.refresh_index_b()
+    except Exception as exc:  # noqa: BLE001 - the refresh must never raise past this point
+        index_b = {"success": False, "error": {"message": str(exc)}}
+    if index_b.get("success"):
+        records.append(
+            side_effect(
+                "index_b",
+                phase="post_commit",
+                status=SideEffectExecutionStatus.COMPLETE,
+                blocking=False,
+            )
+        )
+    else:
+        record = side_effect(
+            "index_b",
+            phase="post_commit",
+            status=SideEffectExecutionStatus.FAILED,
+            blocking=False,
+        )
+        record["error"] = _refresh_error_message(index_b)
+        record["recovery_strategy"] = _REFRESH_RECOVERY_STRATEGIES["index_b"]
+        records.append(record)
+    return records
 
 
 def _write_locked(request: WriteRequest, timer: Timer) -> dict[str, Any]:
@@ -1257,9 +1348,6 @@ def _success_envelope(
             "unchecked_markers": parse.unchecked_markers_report(),
             "deduplicated": False,
             "side_effects": side_effects,
-            "write_outcome": "success",
-            "index_status": "not_started",
-            "side_effects_status": "complete",
         }
     )
 

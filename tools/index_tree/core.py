@@ -20,8 +20,11 @@ from tools.lib.paths import get_user_data_dir
 from tools.index_tree.materialize import (
     FACETS,
     INDEX_B_DIR,
+    IndexBDigest,
     build_ensure_payload,
+    _collect_digests_with_scan,
     _collect_entries_with_scan,
+    _day_count,
     _facet_values,
     _raw_facet_values,
     _parse_month,
@@ -421,10 +424,38 @@ def _content_term_menu(entries: list[Any]) -> dict[str, Any]:
     }
 
 
+def _digest_facet_menu(
+    digests: list[Any], facet: str, canonicalizer: FacetCanonicalizer
+) -> list[dict[str, Any]]:
+    """The ``digest_values`` list of one metadata facet: digests only.
+
+    Each admitted digest contributes each of its canonical facet values at
+    most once; the counts never touch the user-entry ``values`` list.
+    """
+    spec = _facet_specs_by_name()[facet]
+    counts: dict[str, int] = defaultdict(int)
+    pointers: dict[str, list[str]] = defaultdict(list)
+    for digest in digests:
+        for value in _facet_values(digest, spec, canonicalizer):
+            counts[value] += 1
+            if len(pointers[value]) < 5:
+                pointers[value].append(digest.rel_path)
+    values: list[dict[str, Any]] = [
+        {"value": value, "count": int(count), "sample_digest_pointers": pointers[value]}
+        for value, count in counts.items()
+    ]
+    values.sort(key=lambda item: (-int(item["count"]), str(item["value"])))
+    return values
+
+
 def _facet_menu(
-    entries: list[Any], facet: str, canonicalizer: FacetCanonicalizer
+    entries: list[Any],
+    digests: list[Any],
+    facet: str,
+    canonicalizer: FacetCanonicalizer,
 ) -> dict[str, Any]:
     if facet == CONTENT_TERM_FACET:
+        # Zero leakage: digests never enter content_term vocabularies.
         return _content_term_menu(entries)
     spec = _facet_specs_by_name()[facet]
     counts: dict[str, int] = defaultdict(int)
@@ -453,11 +484,13 @@ def _facet_menu(
         for value, count in counts.items()
     ]
     values.sort(key=lambda item: (-int(item["count"]), str(item["value"])))
-    return {
+    menu: dict[str, Any] = {
         "facet": facet,
         "value_count": len(values),
         "values": values,
+        "digest_values": _digest_facet_menu(digests, facet, canonicalizer),
     }
+    return menu
 
 
 def build_discover_payload(
@@ -497,6 +530,7 @@ def build_discover_payload(
         )
 
     scoped_entries, scan_facts = _collect_entries_with_scan(start, end)
+    scoped_digests, digest_skipped = _collect_digests_with_scan(start, end)
     exhaustive, exhaustive_reasons, retrieval_coverage = _enumeration_coverage(
         scoped_entries, scan_facts
     )
@@ -505,6 +539,7 @@ def build_discover_payload(
     if source not in ("index-b", "journals"):
         source = "index-b"
 
+    scope_day_count = _day_count(scoped_entries, scoped_digests)
     data = {
         "truth_source": "journals",
         "privacy_level": "same_as_journals",
@@ -517,7 +552,8 @@ def build_discover_payload(
         "exhaustive": exhaustive,
         "exhaustive_reasons": exhaustive_reasons,
         "facets": {
-            facet: _facet_menu(scoped_entries, facet, canonicalizer) for facet in selected_facets
+            facet: _facet_menu(scoped_entries, scoped_digests, facet, canonicalizer)
+            for facet in selected_facets
         },
         "canonicalization": canonicalizer.to_payload(),
         "navigation_docs": (
@@ -527,6 +563,14 @@ def build_discover_payload(
             "candidate_count": len(scoped_entries),
             "facet_count": len(selected_facets),
         },
+        "scope_counts": {
+            "entry_count": len(scoped_entries),
+            "digest_count": len(scoped_digests),
+            "day_count": scope_day_count,
+        },
+        "digest_count": len(scoped_digests),
+        "day_count": scope_day_count,
+        "digest_skipped": digest_skipped,
         "retrieval_coverage": retrieval_coverage,
         "freshness": (
             ensured.get("freshness") or ensured.get("freshness_before")
@@ -721,6 +765,27 @@ def _supporting_journal_ids_from_neighbors(payloads: list[dict[str, Any]]) -> se
     return ids
 
 
+def _digest_payload(
+    digest: IndexBDigest,
+    operations: list[dict[str, Any]],
+    canonicalizer: FacetCanonicalizer,
+) -> dict[str, Any]:
+    """One matched digest pointer object for the ``navigate`` contract."""
+    return {
+        "kind": "digest",
+        "date": digest.date,
+        "title": digest.title,
+        "display_label": digest.display_label,
+        "rel_path": digest.rel_path,
+        "id": digest.file.id,
+        "revision": digest.file.revision,
+        "written_by": digest.file.written_by,
+        "input_count": len(digest.file.inputs),
+        "input_paths": digest.input_paths,
+        "matched_facets": _matched_facets(digest, operations, canonicalizer),
+    }
+
+
 def build_navigate_payload(
     *,
     date_from: str | None = None,
@@ -733,6 +798,11 @@ def build_navigate_payload(
     than natural-language text.  P2a implements ``facet_value_filter`` only; P2b
     can add sibling operations such as entity-neighbor traversal without
     replacing this shape.
+
+    Current valid day digests are matched as their own records: each digest
+    must satisfy every facet operation out of its own stored fields, and a
+    query carrying a ``content_term`` or ``entity_neighbors`` operation never
+    matches a digest (zero leakage into content vocabulary or entity graphs).
     """
     operations = operations or []
     invalid = _validate_navigation_operations(operations)
@@ -759,6 +829,7 @@ def build_navigate_payload(
         )
 
     scoped_entries, scan_facts = _collect_entries_with_scan(start, end)
+    scoped_digests, digest_skipped = _collect_digests_with_scan(start, end)
     exhaustive, exhaustive_reasons, retrieval_coverage = _enumeration_coverage(
         scoped_entries, scan_facts
     )
@@ -770,6 +841,24 @@ def build_navigate_payload(
         for entry in scoped_entries
         if all(_entry_matches_operation(entry, operation, canonicalizer) for operation in facet_ops)
     ]
+    # Per-record AND: a digest matches only out of its own stored fields — a
+    # write journal and a digest on the same day never combine fields to
+    # satisfy one AND query. content_term and entity operations never match a
+    # digest at all.
+    digests_blocked = bool(entity_ops) or any(
+        str(operation.get("facet")) == CONTENT_TERM_FACET for operation in facet_ops
+    )
+    if digests_blocked:
+        matched_digests: list[IndexBDigest] = []
+    else:
+        matched_digests = [
+            digest
+            for digest in scoped_digests
+            if all(
+                _entry_matches_operation(digest, operation, canonicalizer)
+                for operation in facet_ops
+            )
+        ]
     entity_neighbors = _entity_neighbor_payloads(entity_ops)
     supporting_journal_ids = _supporting_journal_ids_from_neighbors(entity_neighbors)
     if entity_ops:
@@ -783,6 +872,8 @@ def build_navigate_payload(
     if source not in ("index-b", "journals"):
         source = "index-b"
 
+    scope_day_count = _day_count(scoped_entries, scoped_digests)
+    match_day_count = _day_count(matched_entries, matched_digests)
     data = {
         "truth_source": "journals",
         "privacy_level": "same_as_journals",
@@ -798,6 +889,10 @@ def build_navigate_payload(
         "count": len(matched_entries),
         "entry_pointers": [entry.rel_path for entry in matched_entries],
         "entries": [_entry_payload(entry, facet_ops, canonicalizer) for entry in matched_entries],
+        "digest_pointers": [digest.rel_path for digest in matched_digests],
+        "digests": [
+            _digest_payload(digest, facet_ops, canonicalizer) for digest in matched_digests
+        ],
         "entity_neighbors": entity_neighbors,
         "canonicalization": canonicalizer.to_payload(),
         "navigation_docs": (
@@ -811,6 +906,19 @@ def build_navigate_payload(
             "entity_neighbor_operation_count": len(entity_ops),
             "entity_neighbor_supporting_journal_count": len(supporting_journal_ids),
         },
+        "scope_counts": {
+            "entry_count": len(scoped_entries),
+            "digest_count": len(scoped_digests),
+            "day_count": scope_day_count,
+        },
+        "match_counts": {
+            "entry_count": len(matched_entries),
+            "digest_count": len(matched_digests),
+            "day_count": match_day_count,
+        },
+        "digest_count": len(scoped_digests),
+        "day_count": scope_day_count,
+        "digest_skipped": digest_skipped,
         "retrieval_coverage": retrieval_coverage,
         "freshness": (
             ensured.get("freshness") or ensured.get("freshness_before")

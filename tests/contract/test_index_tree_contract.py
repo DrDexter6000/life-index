@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -608,3 +609,139 @@ def test_main_help_includes_index_tree() -> None:
 
     assert result.returncode == 0
     assert "index-tree" in result.stdout
+
+
+# ---------------------------------------------------------------------------
+# M3 Slice B: day-digest projection in the public index-tree CLI contract
+# ---------------------------------------------------------------------------
+
+_DIGEST_ID = "5bad8594aa11bb22cc33dd44ee55ff66"
+_DIGEST_INPUT_ID = "0123456789abcdef0123456789abcdef"
+
+
+def _write_digest_file(data_dir: Path, *, day: str, fragment: Path) -> Path:
+    sha = hashlib.sha256(fragment.read_bytes()).hexdigest()
+    path = data_dir / "Journals" / day[:4] / day[5:7] / f"digest_{day}.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "\n".join(
+            [
+                "---",
+                "schema_version: 3",
+                'kind: "digest"',
+                'level: "day"',
+                f'id: "{_DIGEST_ID}"',
+                "revision: 1",
+                f"date: {day}",
+                'day_boundary: "00:00"',
+                "inputs:",
+                "  - {id: %s, path: %s, sha256: %s}"
+                % (_DIGEST_INPUT_ID, fragment.relative_to(data_dir).as_posix(), sha),
+                "written_by: {persona: host-agent}",
+                'written_at: "2026-04-02T08:00:00+08:00"',
+                'title: "Digest day"',
+                "topic: [work]",
+                "tags: [dental]",
+                "---",
+                "",
+                "The digest narrative mentions zebrafinch.",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_navigate_contract_reports_digests_separately_from_entries(tmp_path: Path) -> None:
+    data_dir = tmp_path / "Life-Index"
+    fragment = _write_journal(
+        data_dir,
+        date="2026-03-14",
+        title="Entry",
+        extra_frontmatter='topic: ["life"]\ntags: ["walk"]',
+    )
+    digest = _write_digest_file(data_dir, day="2026-03-14", fragment=fragment)
+    digest_rel = digest.relative_to(data_dir).as_posix()
+
+    result = _invoke(
+        data_dir,
+        "navigate",
+        "--from",
+        "2026-03",
+        "--to",
+        "2026-03",
+        "--filter",
+        "tag=dental",
+        "--json",
+    )
+
+    assert result.returncode == 0, f"stdout: {result.stdout}\nstderr: {result.stderr}"
+    data = _payload(result)["data"]
+    assert data["count"] == 0
+    assert data["entry_pointers"] == []
+    assert data["digest_pointers"] == [digest_rel]
+    assert data["scope_counts"] == {"entry_count": 1, "digest_count": 1, "day_count": 1}
+    assert data["match_counts"] == {"entry_count": 0, "digest_count": 1, "day_count": 1}
+    assert data["digest_skipped"] == []
+    record = data["digests"][0]
+    assert record["kind"] == "digest"
+    assert record["rel_path"] == digest_rel
+    assert record["input_paths"] == [fragment.relative_to(data_dir).as_posix()]
+    assert record["matched_facets"] == {"tag": ["dental"]}
+    # Zero leakage: no digest path ever appears in the entry channel.
+    assert digest_rel not in data["entries"]
+
+
+def test_materialize_contract_carries_digest_counts_and_sections(tmp_path: Path) -> None:
+    data_dir = tmp_path / "Life-Index"
+    fragment = _write_journal(data_dir, date="2026-03-14", title="Entry")
+    digest = _write_digest_file(data_dir, day="2026-03-14", fragment=fragment)
+
+    result = _invoke(data_dir, "materialize", "--from", "2026-03", "--to", "2026-03", "--json")
+
+    assert result.returncode == 0, f"stdout: {result.stdout}\nstderr: {result.stderr}"
+    data = _payload(result)["data"]
+    assert data["digest_count"] == 1
+    assert data["day_count"] == 1
+    assert data["digest_skipped"] == []
+    assert data["schema_version"] == "m31.index_tree.index_b.v1"
+    month_doc = (
+        data_dir / ".life-index" / "index-b" / "Journals" / "2026" / "03" / "index.md"
+    ).read_text(encoding="utf-8")
+    assert "digest_count: 1" in month_doc
+    assert "## Digest Pointers" in month_doc
+    assert "| 2026-03-14 | Digest day | Journals/2026/03/digest_2026-03-14.md | 1 |" in month_doc
+    assert "## Digest Facets" in month_doc
+    assert "| dental | 1 |" in month_doc
+    assert digest.exists()
+
+
+def test_discover_contract_exposes_digest_values_and_scope_counts(tmp_path: Path) -> None:
+    data_dir = tmp_path / "Life-Index"
+    fragment = _write_journal(data_dir, date="2026-03-14", title="Entry")
+    _write_digest_file(data_dir, day="2026-03-14", fragment=fragment)
+
+    result = _invoke(
+        data_dir,
+        "discover",
+        "--from",
+        "2026-03",
+        "--to",
+        "2026-03",
+        "--facet",
+        "tag",
+        "--facet",
+        "content_term",
+        "--json",
+    )
+
+    assert result.returncode == 0, f"stdout: {result.stdout}\nstderr: {result.stderr}"
+    data = _payload(result)["data"]
+    assert data["scope_counts"] == {"entry_count": 1, "digest_count": 1, "day_count": 1}
+    assert data["facets"]["tag"]["digest_values"][0]["value"] == "dental"
+    # content_term has no digest channel at all.
+    assert "digest_values" not in data["facets"]["content_term"]
+    assert "zebrafinch" not in [
+        value["value"] for value in data["facets"]["content_term"]["values"]
+    ]
