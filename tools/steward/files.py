@@ -42,7 +42,11 @@ from ..lib.frontmatter import (
     rewrite_form,
     same_value,
 )
-from ..lib.journal_files import JournalFileKind, iter_journal_files_of_kind
+from ..lib.journal_files import (
+    JournalFileKind,
+    is_live_fragment_path,
+    iter_journal_files_of_kind,
+)
 from ..lib.journal_rewrite import normalize_lf
 from ..lib.paths import get_user_data_dir
 from ..lib.staging import fsync_directory, stage_bytes, unlink_quietly
@@ -889,6 +893,11 @@ def resolve_fragments(wanted_ids: set[str]) -> FragmentResolution:
     ):
         files_seen += 1
         rel = path.relative_to(get_user_data_dir()).as_posix()
+        # C8 citation resolution applies the same resolved-target guard as every
+        # other fragment consumer: a fragment-named symlink to a digest (or a
+        # derived index) is never the source of a verbatim quote.
+        if not is_live_fragment_path(path, journals_dir):
+            continue
         try:
             raw = path.read_bytes()
         except OSError:

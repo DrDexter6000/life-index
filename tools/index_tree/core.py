@@ -557,7 +557,9 @@ def build_discover_payload(
         },
         "canonicalization": canonicalizer.to_payload(),
         "navigation_docs": (
-            _navigation_docs_for_entries(scoped_entries) if source == "index-b" else []
+            _navigation_docs_for_scope(scoped_entries, scoped_digests)
+            if source == "index-b"
+            else []
         ),
         "coverage": {
             "candidate_count": len(scoped_entries),
@@ -698,13 +700,19 @@ def _entry_payload(
     }
 
 
-def _navigation_docs_for_entries(entries: list[Any]) -> list[str]:
+def _navigation_docs_for_scope(entries: list[Any], digests: list[Any]) -> list[str]:
+    """The materialized Index B docs a scope needs: entries ∪ digests.
+
+    A scope holding only admitted digests (zero entries) still has a year and a
+    month doc, so ``navigation_docs`` is built from the union of both record
+    channels — never from the entry channel alone.
+    """
     docs: list[str] = [f"{INDEX_B_DIR}/INDEX.md"]
     seen: set[str] = set(docs)
-    for entry in entries:
+    for record in [*entries, *digests]:
         for rel in (
-            f"{INDEX_B_DIR}/Journals/{entry.year}/index.md",
-            f"{INDEX_B_DIR}/Journals/{entry.year}/{entry.month}/index.md",
+            f"{INDEX_B_DIR}/Journals/{record.year}/index.md",
+            f"{INDEX_B_DIR}/Journals/{record.year}/{record.month}/index.md",
         ):
             if rel not in seen:
                 seen.add(rel)
@@ -896,7 +904,9 @@ def build_navigate_payload(
         "entity_neighbors": entity_neighbors,
         "canonicalization": canonicalizer.to_payload(),
         "navigation_docs": (
-            _navigation_docs_for_entries(scoped_entries) if source == "index-b" else []
+            _navigation_docs_for_scope(scoped_entries, scoped_digests)
+            if source == "index-b"
+            else []
         ),
         "coverage": {
             "candidate_count_before_filters": len(scoped_entries),

@@ -14,9 +14,13 @@ from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, Optional
 
-from tools.digest.admission import scan_digest_admission
+from tools.digest.admission import AdmittedDigest, scan_digest_admission
 from tools.lib.frontmatter import parse_frontmatter
-from tools.lib.journal_files import JournalFileKind, iter_journal_files_of_kind
+from tools.lib.journal_files import (
+    JournalFileKind,
+    iter_journal_files_of_kind,
+    month_source_signature,
+)
 from tools.lib.paths import get_journals_dir, get_user_data_dir
 
 
@@ -137,26 +141,58 @@ def _collect_year_journals_from_dir(year_dir: Path) -> list[dict]:
     return journals
 
 
-def _digest_topic_counts_by_month() -> Dict[tuple[str, str], Counter]:
-    """Admitted day digests' topic values per ``(YYYY, MM)`` month folder.
+@dataclass(frozen=True)
+class _DigestScopeFacts:
+    """One admission scan's per-month digest facts, shared by both node builders.
 
-    The legacy fallback topic summaries below include these so a month whose
-    index page is missing still summarizes its digests' topics truthfully.
-    Each digest contributes each of its topic values at most once; a digest
-    that is misplaced, duplicated, or problem-bearing is never counted.
+    ``by_month`` keys are ``(YYYY, MM)`` month folders and values are the
+    admitted digests living there, in the scan's stable order; a digest that is
+    misplaced, duplicated, or problem-bearing is never present.
     """
-    counts: Dict[tuple[str, str], Counter] = {}
+
+    by_month: Dict[tuple[str, str], tuple[AdmittedDigest, ...]]
+    topics_by_month: Dict[tuple[str, str], Counter]
+
+    def month_digests(self, year: str, month: str) -> tuple[AdmittedDigest, ...]:
+        return self.by_month.get((year, month), ())
+
+    def month_digest_count(self, year: str, month: str) -> int:
+        return len(self.month_digests(year, month))
+
+    def year_digest_count(self, year: str) -> int:
+        return sum(
+            len(items) for (item_year, _month), items in self.by_month.items() if item_year == year
+        )
+
+    def topics(self, year: str, month: str) -> Counter:
+        return self.topics_by_month.get((year, month), Counter())
+
+
+def _collect_digest_scope_facts() -> _DigestScopeFacts:
+    """Admitted day digests grouped per ``(YYYY, MM)`` month folder, with topics.
+
+    The legacy fallback topic summaries include each digest's topic values so a
+    month or year whose index page is missing still summarizes its digests'
+    topics truthfully. Each digest contributes each of its topic values at most
+    once.
+    """
+    by_month: Dict[tuple[str, str], list[AdmittedDigest]] = {}
+    topics: Dict[tuple[str, str], Counter] = {}
     for admitted in scan_digest_admission().admitted:
         key = (admitted.year, admitted.month)
+        by_month.setdefault(key, []).append(admitted)
         values = admitted.metadata.get("topic")
         if isinstance(values, str):
             values = [values]
         if not isinstance(values, list):
             continue
-        month_counter = counts.setdefault(key, Counter())
+        month_counter = topics.setdefault(key, Counter())
         for value in dict.fromkeys(str(item) for item in values if item):
             month_counter.update([value])
-    return counts
+    return _DigestScopeFacts(
+        by_month={key: tuple(items) for key, items in by_month.items()},
+        topics_by_month=topics,
+    )
 
 
 def _max_journal_mtime(scope_dir: Path) -> Optional[float]:
@@ -173,15 +209,64 @@ def _max_journal_mtime(scope_dir: Path) -> Optional[float]:
     return max_mtime
 
 
+def _stored_digest_count(metadata: dict) -> Optional[int]:
+    """The ``digests`` count a generated index stores, ``None`` when it stores none.
+
+    A legacy or hand-written index carries no ``digests`` field: there is no
+    stored digest state to disagree with disk, so only the mtime check applies.
+    """
+    if "digests" not in metadata:
+        return None
+    try:
+        return int(metadata.get("digests") or 0)
+    except (TypeError, ValueError):
+        return None
+
+
+def _month_signature_matches(
+    month_dir: Path, metadata: dict, digests: tuple[AdmittedDigest, ...]
+) -> Optional[bool]:
+    """Whether a stored month ``source_signature`` still covers the month's sources.
+
+    ``None`` when the index stores no signature (nothing to verify); otherwise
+    the recomputation over the same month files and admitted digest bytes the
+    generator hashes, so a digest create, rewrite, or delete is never invisible
+    to freshness.
+    """
+    stored = metadata.get("source_signature")
+    if not isinstance(stored, str) or not stored:
+        return None
+    current = month_source_signature(
+        month_dir, [(item.path.name, item.file.raw) for item in digests]
+    )
+    return stored == current
+
+
 def _compute_freshness(
     index_path: Path,
     scope_dir: Path,
     entry_count: int,
+    *,
+    digest_count: int = 0,
+    stored_digest_count: Optional[int] = None,
+    signature_matches: Optional[bool] = None,
 ) -> str:
-    if entry_count == 0:
+    """Freshness of one index node.
+
+    A scope is ``empty`` only when it holds neither entries nor admitted
+    digests. A digest-only scope still has an index to compare: the stored
+    ``digests`` count must agree with disk (a deleted digest makes the node
+    ``stale`` instead of ``fresh``), and a stored ``source_signature`` must
+    still match the month's current sources.
+    """
+    if entry_count == 0 and digest_count == 0:
         return "empty"
     if not index_path.exists():
         return "missing_index"
+    if stored_digest_count is not None and stored_digest_count != digest_count:
+        return "stale"
+    if signature_matches is False:
+        return "stale"
     try:
         idx_mtime = index_path.stat().st_mtime
     except OSError:
@@ -234,17 +319,20 @@ def _build_year_nodes() -> list[IndexNode]:
     if not journals_dir.exists():
         return []
 
-    digest_topics = _digest_topic_counts_by_month()
+    digest_facts = _collect_digest_scope_facts()
     nodes: list[IndexNode] = []
     for year_dir in sorted(journals_dir.iterdir()):
         if not year_dir.is_dir() or not year_dir.name.isdigit():
             continue
         year = int(year_dir.name)
         index_path = year_dir / f"index_{year}.md"
+        digest_count = digest_facts.year_digest_count(year_dir.name)
+        stored_digest_count: Optional[int] = None
 
         fm = _parse_index_frontmatter(index_path)
         if fm:
             entry_count = int(fm.get("entries", 0) or 0)
+            stored_digest_count = _stored_digest_count(fm)
             topics_raw = fm.get("topics", {})
             topics = (
                 {str(k): int(v) for k, v in topics_raw.items()}
@@ -255,17 +343,24 @@ def _build_year_nodes() -> list[IndexNode]:
         else:
             journals = _collect_year_journals_from_dir(year_dir)
             topics_counter: Counter = Counter(_aggregate_counts(journals, "topic"))
-            for (year_key, _month_key), month_counter in digest_topics.items():
+            for (year_key, _month_key), month_counter in digest_facts.topics_by_month.items():
                 if year_key == year_dir.name:
                     topics_counter.update(month_counter)
             entry_count = len(journals)
             topics = dict(topics_counter)
             has_index = False
 
-        if entry_count == 0:
+        # A year holding only admitted digests is a real navigation node.
+        if entry_count == 0 and digest_count == 0:
             continue
 
-        freshness = _compute_freshness(index_path, year_dir, entry_count)
+        freshness = _compute_freshness(
+            index_path,
+            year_dir,
+            entry_count,
+            digest_count=digest_count,
+            stored_digest_count=stored_digest_count,
+        )
 
         nodes.append(
             IndexNode(
@@ -290,7 +385,7 @@ def _build_month_nodes() -> list[IndexNode]:
     if not journals_dir.exists():
         return []
 
-    digest_topics = _digest_topic_counts_by_month()
+    digest_facts = _collect_digest_scope_facts()
     nodes: list[IndexNode] = []
     for year_dir in sorted(journals_dir.iterdir()):
         if not year_dir.is_dir() or not year_dir.name.isdigit():
@@ -301,10 +396,16 @@ def _build_month_nodes() -> list[IndexNode]:
                 continue
             month = int(month_dir.name)
             index_path = month_dir / f"index_{year}-{month:02d}.md"
+            month_digests = digest_facts.month_digests(year_dir.name, month_dir.name)
+            digest_count = len(month_digests)
+            stored_digest_count: Optional[int] = None
+            signature_matches: Optional[bool] = None
 
             fm = _parse_index_frontmatter(index_path)
             if fm:
                 entry_count = int(fm.get("entries", 0) or 0)
+                stored_digest_count = _stored_digest_count(fm)
+                signature_matches = _month_signature_matches(month_dir, fm, month_digests)
                 topics_raw = fm.get("topics", {})
                 topics = (
                     {str(k): int(v) for k, v in topics_raw.items()}
@@ -316,18 +417,24 @@ def _build_month_nodes() -> list[IndexNode]:
             else:
                 journals = _collect_month_journals_from_dir(month_dir)
                 topics_counter: Counter = Counter(_aggregate_counts(journals, "topic"))
-                topics_counter.update(
-                    digest_topics.get((month_dir.parent.name, month_dir.name), ())
-                )
+                topics_counter.update(digest_facts.topics(year_dir.name, month_dir.name))
                 entry_count = len(journals)
                 topics = dict(topics_counter)
                 date_range = f"{year}-{month:02d}"
                 has_index = False
 
-            if entry_count == 0:
+            # A month holding only admitted digests is a real navigation node.
+            if entry_count == 0 and digest_count == 0:
                 continue
 
-            freshness = _compute_freshness(index_path, month_dir, entry_count)
+            freshness = _compute_freshness(
+                index_path,
+                month_dir,
+                entry_count,
+                digest_count=digest_count,
+                stored_digest_count=stored_digest_count,
+                signature_matches=signature_matches,
+            )
 
             nodes.append(
                 IndexNode(

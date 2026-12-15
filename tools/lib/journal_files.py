@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 from collections.abc import Iterable, Iterator, Mapping
@@ -146,16 +147,58 @@ def days_since_journal_date(latest_date: str | None, *, as_of: date | None = Non
     return max((reference - date.fromisoformat(latest_date)).days, 0)
 
 
+def _link_target_kind(path: Path) -> JournalFileKind | None:
+    """The kind a symbolic link's resolved target names.
+
+    ``None`` when ``path`` is not a symbolic link (the common case: a real file
+    costs one ``lstat`` and no resolution), and :attr:`JournalFileKind.UNKNOWN`
+    when the platform cannot resolve the link at all.
+    """
+    try:
+        if not os.path.islink(path):
+            return None
+    except OSError:
+        return JournalFileKind.UNKNOWN
+    try:
+        resolved = Path(path).resolve(strict=False)
+    except (OSError, RuntimeError):
+        # A link loop or an unreadable component: the target is unknowable, so
+        # the caller must treat the path as not-a-fragment (fail closed).
+        return JournalFileKind.UNKNOWN
+    return classify_journal_path(resolved)
+
+
+def is_live_fragment_target(path: Path) -> bool:
+    """Whether a fragment-named path's resolved target is itself a fragment.
+
+    The zero-leakage guard every fragment consumer shares: a symbolic link named
+    ``life-index_YYYY-MM-DD_NNN.md`` whose target classifies as a digest or a
+    derived index (``digest_*.md`` / ``index_*`` / ``monthly_*`` / ``yearly_*``)
+    is **not** a live fragment, so neither a derived store (FTS, metadata cache)
+    nor a direct read (``journal get``, steward citation resolution, Index B)
+    may ever serve digest text as the user's own words.
+
+    A real file is never resolved; only a symbolic link is. A link that cannot
+    be resolved is refused (fail closed).
+    """
+    kind = _link_target_kind(path)
+    if kind is None:
+        return True
+    return kind is JournalFileKind.FRAGMENT
+
+
 def is_live_fragment_path(path: Path, journals_dir: Path) -> bool:
     """Return whether one path is a live fragment of this journals tree.
 
     The single admission rule for a derived store that keeps per-fragment
     rows (FTS index, metadata cache): the path must live under ``journals_dir``,
     no component of its relative path may be a dot-directory (for example
-    ``.revisions/``), and the filename must classify as a fragment.
+    ``.revisions/``), the filename must classify as a fragment, and — when the
+    path is a symbolic link — its resolved target must still be a fragment (see
+    :func:`is_live_fragment_target`).
 
-    Path-only: never opens or stats the file, so callers can use it before
-    writing to a derived store without touching the journals tree.
+    A real file is never opened or read, so callers can use it before writing to
+    a derived store without touching the journals tree.
     """
     try:
         relative = Path(path).relative_to(Path(journals_dir))
@@ -165,7 +208,41 @@ def is_live_fragment_path(path: Path, journals_dir: Path) -> bool:
         return False
     if any(part.startswith(".") for part in relative.parts[:-1]):
         return False
-    return classify_journal_path(path) is JournalFileKind.FRAGMENT
+    if classify_journal_path(path) is not JournalFileKind.FRAGMENT:
+        return False
+    return is_live_fragment_target(path)
+
+
+def month_source_signature(
+    month_dir: Path,
+    digest_files: Iterable[tuple[str, bytes]] = (),
+) -> str:
+    """Deterministic signature over one month's live files and admitted digests.
+
+    Covers file name + full bytes for every live ``life-index_*.md`` file of the
+    month and, in stable name order, each admitted digest the caller passes as
+    ``(file name, bytes)``. A same-count rewrite or edit (a digest metadata-only
+    rewrite included) therefore changes the signature, so a stored month
+    summary derived from it can never serve stale aggregate values.
+
+    The signature is a rebuildable derived-index freshness fact; it is not
+    user data and is stored only in the generated month index frontmatter.
+    """
+    signature = hashlib.sha256()
+    for path in sorted(iter_journal_files(month_dir)):
+        signature.update(path.name.encode("utf-8"))
+        signature.update(b"\0")
+        try:
+            signature.update(path.read_bytes())
+        except OSError:
+            signature.update(b"\0unreadable\0")
+        signature.update(b"\0")
+    for name, raw in sorted(digest_files, key=lambda item: item[0]):
+        signature.update(name.encode("utf-8"))
+        signature.update(b"\0")
+        signature.update(raw)
+        signature.update(b"\0")
+    return signature.hexdigest()
 
 
 @dataclass(frozen=True, slots=True)
@@ -272,6 +349,10 @@ def scan_journal_files(journals_dir: Path) -> JournalFileScan:
         path = Path(entry.path)
         if classify_journal_path(path) is not JournalFileKind.FRAGMENT:
             continue
+        if not is_live_fragment_target(path):
+            # A fragment-named link to a digest (or derived index) is never a
+            # live fragment: it must not enter any per-fragment derived store.
+            continue
         try:
             info = entry.stat()
         except OSError:
@@ -306,8 +387,14 @@ def iter_journal_files_of_kind(
     """
     wanted = _normalize_kinds(kinds)
     for path in sorted(_iter_live_markdown(journals_dir, unreadable)):
-        if classify_journal_path(path) in wanted:
-            yield path
+        kind = classify_journal_path(path)
+        if kind not in wanted:
+            continue
+        if kind is JournalFileKind.FRAGMENT and not is_live_fragment_target(path):
+            # Zero leakage: a fragment-named symbolic link whose target is a
+            # digest or a derived index is not a live fragment.
+            continue
+        yield path
 
 
 def iter_journal_files(journals_dir: Path) -> Iterator[Path]:

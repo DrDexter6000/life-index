@@ -599,12 +599,18 @@ def test_lens_invalid_signal_returns_structured_error(tmp_path: Path) -> None:
 
 
 def test_main_help_includes_index_tree() -> None:
+    # The help text carries Chinese text; pin the child's stdout encoding to the
+    # one the parent decodes with, so the test is independent of the console
+    # code page (e.g. cp936 on a Chinese Windows install).
+    env = os.environ.copy()
+    env.setdefault("PYTHONIOENCODING", "utf-8")
     result = subprocess.run(
         [sys.executable, "-m", "tools", "--help"],
         capture_output=True,
         text=True,
         timeout=30,
         encoding="utf-8",
+        env=env,
     )
 
     assert result.returncode == 0

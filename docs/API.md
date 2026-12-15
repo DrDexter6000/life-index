@@ -1655,7 +1655,7 @@ envelope 并置 `deduplicated: true`（`written_at`、`file_sha256` 与 payload 
     {"name": "revision_publish", "phase": "commit", "status": "complete", "blocking": true},
     {"name": "journal_commit", "phase": "commit", "status": "complete", "blocking": true},
     {"name": "search_index", "phase": "post_commit", "status": "skipped", "blocking": false,
-     "reason": "a digest is never indexed (search, metadata cache, generated indexes)"},
+     "reason": "a digest is never indexed in search, metadata cache, or entity candidates"},
     {"name": "legacy_indices", "phase": "post_commit", "status": "complete", "blocking": false},
     {"name": "index_b", "phase": "post_commit", "status": "complete", "blocking": false}
   ],
@@ -2506,7 +2506,7 @@ digest 携带的 `id` **不能**通过它解析，`--path` 也不服务 digest�
 
 | code | 说明 |
 |------|------|
-| `JOURNAL_PATH_INVALID` | journal 引用为空、绝对路径、包含 NUL、路径遍历，或不匹配 journal 路径格式 |
+| `JOURNAL_PATH_INVALID` | journal 引用为空、绝对路径、包含 NUL、路径遍历，不匹配 journal 路径格式，或解析后实际是 digest / 派生索引文件（同名符号链接指向 digest 时不作为条目读取） |
 | `JOURNAL_NOT_FOUND` | journal 文件不存在（按 id 查找时：扫描完整但无文件携带该 id） |
 | `JOURNAL_ID_AMBIGUOUS` | 两个及以上文件携带同一 id；`details.rel_paths` 点名每个文件 |
 | `JOURNAL_LOOKUP_INCOMPLETE` | 无文件携带该 id 且扫描不完整；`details.unread_paths` 给出未能读取的路径数 |
@@ -2725,7 +2725,12 @@ weather/location/topic/project/tag/people facet 的计数，以及指向下层�
 条目的相对路径。它同时写入 `manifest.json`，记录每个 root/year/month scope 的
 journal 内容哈希和文档哈希。它不做 LLM 摘要，不改变 search / smart-search ranking。
 带 `--incremental` 时，只重写陈旧 scope 及其受影响祖先，不重写仍 fresh 的 sibling
-月份文档。仅含准入 digest（零条目）的月份同样会生成月文档，digest 永不缺席。
+月份文档。仅含准入 digest（零条目）的月份同样会生成月文档，digest 永不缺席：root 与
+year 文档的 `## Child Nodes` 表同时列出条目数与 digest 数，纯 digest 的年/月也出现在
+其中。当前来源已不再产生的 scope（例如删掉最后一条 digest 的纯 digest 月）的过期
+Index B 文档会被删除，路径记录在 `unlinked_docs`。渲染 Markdown 与计算 manifest
+`source_hash` 使用同一份读取快照：一次读取同时带走条目字节哈希与准入 digest 的
+`file_sha256`，因此渲染后的文件改动不会被误标成已刷新。
 
 ```json
 {
@@ -2735,7 +2740,7 @@ journal 内容哈希和文档哈希。它不做 LLM 摘要，不改变 search / 
   "data": {
     "truth_source": "journals",
     "artifact": "index-b",
-    "schema_version": "m31.index_tree.index_b.v0",
+    "schema_version": "m31.index_tree.index_b.v1",
     "output_dir": ".life-index/index-b",
     "date_from": "2026-03",
     "date_to": "2026-06",
@@ -2772,7 +2777,10 @@ journal 内容哈希和文档哈希。它不做 LLM 摘要，不改变 search / 
 `freshness` 只读当前 journals 和 `.life-index/index-b/manifest.json`，重算每个
 root/year/month scope 的 source hash。任何 journal 或准入 digest 内容哈希、skip
 ledger、manifest schema 版本、生成文档哈希、范围或 scope 缺失不匹配都会标为 stale
-（原因包括 `source_hash_mismatch` 与 `schema_version_mismatch`）。它不写入任何文件。
+（原因包括 `source_hash_mismatch` 与 `schema_version_mismatch`）。manifest 里仍记录、
+但当前来源已不再产生的 scope（例如删掉最后一条 digest 的纯 digest 月）同样标为 stale
+（原因 `scope_removed`，并列入 `removed_scopes`），`materialize` 随后删除它的过期
+文档。它不写入任何文件。
 
 ```json
 {
@@ -2782,7 +2790,7 @@ ledger、manifest schema 版本、生成文档哈希、范围或 scope 缺失不
   "data": {
     "truth_source": "journals",
     "artifact": "index-b",
-    "schema_version": "m31.index_tree.index_b.manifest.v0",
+    "schema_version": "m31.index_tree.index_b.manifest.v1",
     "date_from": "2026-03",
     "date_to": "2026-06",
     "entry_count": 42,
@@ -6428,34 +6436,50 @@ python -m tools.query_weather --location "<location>" [options]
 - The output is a JSON array; each element represents one index operation result.
 - `success: true` on an element means that specific index generation succeeded.
 - Error objects from internal functions (`create_error_response`) are appended to the results array, not emitted as a separate top-level error envelope.
-- `journal_count`: number of journals covered by the generated index. Monthly
-  and yearly results also carry an additive `digest_count` (the month/year's
-  admitted current day digests; admission per `docs/ARCHITECTURE.md` §4.8).
+- `journal_count`: number of journals covered by the generated index. Monthly,
+  yearly, and root results also carry an additive `digest_count` (the
+  month/year/archive's admitted current day digests; admission per
+  `docs/ARCHITECTURE.md` §4.8).
 - Monthly index (CHARTER v1.19.0 C3/D2): frontmatter adds `digests` plus a
   deterministic `source_signature` over the month's user files and admitted
   digests. `entries` stays the exact user-file count (never inflated by
   digests); `topics` / `moods` / `locations` / `people` / `notable_tags`
   aggregate structured `write` journals and admitted digests (each doc
-  contributes each value at most once). The main `条目列表` table keeps
-  legacy rows plus one `[整理稿]` row per digest (`（覆盖 N 条）`); new-form
-  raw fragments render as compact day-grouped links under `## 原始碎片`
-  instead of empty six-column rows; the footer reads
+  contributes each value at most once). The frontmatter is serialized by
+  `yaml.safe_dump` (one `key: value` per line, flow collections, quoted root
+  strings), so values such as `"Paris, France"` or `"calm: reflective"`
+  round-trip exactly. `moods` is a mapping of per-document counts. The main
+  `条目列表` table keeps legacy rows plus one `[整理稿]` row per digest
+  (`（覆盖 N 条）`); new-form raw fragments render as compact day-grouped links
+  under `## 原始碎片` instead of empty six-column rows; the footer reads
   `Total: N entries · M digests · Last updated: …` when `M > 0` and the
-  legacy `Total: N entries · Last updated: …` otherwise.
-- A yearly index only reuses a month summary whose `entries` equals the
-  month's live entry-file count **and** whose `source_signature` (when
-  present) still matches the month's current user files and admitted
-  digests; otherwise the month is recounted from its files. A summary
-  without a signature (a legacy hand-written or old-format month index)
-  keeps the historical entries-count trust. Fast-path summaries now return
-  `topics` and `digests` too, so yearly `entries` / `digests` / `topics` /
-  `moods` / `locations` / `people` / `notable_tags` aggregate from all month
-  summaries and are no longer empty when every month hits the fast path.
-  Months or years holding only an admitted digest (zero entries) still
-  generate their indexes. `by-topic/` stays fragment-only: digests never
-  enter it. `generate-index --rebuild` refreshes month → year → root in that
-  order, so the root count follows the same rule and a hand-added or
-  hand-removed entry never leaves a stale count in the generated indexes.
+  legacy `Total: N entries · Last updated: …` otherwise. The `## 月度回顾`
+  narrative is never generated: a body that is present and not the default
+  placeholder is carried over verbatim into the regenerated file (published
+  atomically via a same-directory temp file + `os.replace`).
+- A yearly index reuses a month summary only when that summary is provably
+  about the month as it is now: its `source_signature` is present **and** still
+  matches the month's current user files and admitted digests, its stored
+  `digests` equals the month's admitted digest count, and its `entries` equals
+  the month's live entry-file count. A summary without a signature (a legacy
+  hand-written or old-format month index) is always recounted from its files —
+  it can no longer serve a stale `digests: 0` forever. Fast-path summaries
+  return `topics`, `digests` and per-document `mood_counts`, so yearly
+  `entries` / `digests` / `topics` / `moods` / `locations` / `people` /
+  `notable_tags` aggregate from all month summaries and are no longer empty
+  when every month hits the fast path; yearly `moods` sums the per-document
+  counts exactly like `topics`. Months or years holding only an admitted digest
+  (zero entries) still generate their indexes, and root `INDEX.md` includes a
+  digest-only year. The `## 年度回顾` narrative is carried over verbatim on
+  regeneration just like the monthly one. When a month or year now holds zero
+  entries and zero admitted digests, its obsolete generated index is cleared
+  (its stale digest pointers never linger): the file is removed when it carries
+  no user-written review, or rewritten with only the review body kept when it
+  does. `by-topic/` stays fragment-only: digests never enter it.
+  `generate-index --rebuild` refreshes month → year → root in that order and
+  revisits months/years whose generated index still carries derived rows, so
+  the root count follows the same rule and a hand-added or hand-removed entry
+  never leaves a stale count in the generated indexes.
 - `generate-index --rebuild` drops a `by-topic/*.md` row only when the row has
   the writer shape (`- [YYYY-MM-DD] [title](Journals/....md)`, optionally
   followed by `— summary`) and that row's own link target no longer exists

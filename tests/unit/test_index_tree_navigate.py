@@ -974,3 +974,34 @@ def test_stale_digest_stays_navigable_without_a_stale_flag(tmp_path: Path, monke
 
     assert nav["data"]["digest_pointers"] == [digest.relative_to(data_dir).as_posix()]
     assert all("stale" not in key for key in nav["data"]["digests"][0])
+
+
+# ---------------------------------------------------------------------------
+# Fix 5: a digest-only scope still names its materialized year/month docs
+# ---------------------------------------------------------------------------
+
+
+def test_navigation_docs_include_a_digest_only_scope(tmp_path: Path, monkeypatch) -> None:
+    from tools.index_tree.core import build_discover_payload, build_navigate_payload
+
+    data_dir = tmp_path / "Life-Index"
+    monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(data_dir))
+    fragment = _write_journal(data_dir, date="2026-04-01", title="Entry", body="words")
+    _write_digest(
+        data_dir,
+        day="2026-04-01",
+        fragment_paths=[fragment],
+        descriptive='title: "April digest"',
+    )
+    fragment.unlink()
+
+    nav = build_navigate_payload(date_from="2026-04", date_to="2026-04")
+    discover = build_discover_payload(date_from="2026-04", date_to="2026-04", facets=["topic"])
+
+    for payload in (nav, discover):
+        assert payload["data"]["source"] == "index-b"
+        assert payload["data"]["scope_counts"]["entry_count"] == 0
+        assert payload["data"]["scope_counts"]["digest_count"] == 1
+        assert ".life-index/index-b/INDEX.md" in payload["data"]["navigation_docs"]
+        assert ".life-index/index-b/Journals/2026/index.md" in payload["data"]["navigation_docs"]
+        assert ".life-index/index-b/Journals/2026/04/index.md" in payload["data"]["navigation_docs"]

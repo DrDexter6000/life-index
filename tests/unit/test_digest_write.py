@@ -204,6 +204,66 @@ def test_replay_skips_the_refresh_and_writes_nothing(isolated_data_dir: Path):
     assert manifest.read_bytes() == manifest_before
 
 
+def test_post_commit_refresh_preserves_month_and_year_review_bodies(
+    isolated_data_dir: Path,
+):
+    """Fix 1: the digest refresh never wipes a hand-written review narrative."""
+    _one_fragment(isolated_data_dir)
+    month_dir = isolated_data_dir / "Journals" / "2026" / "03"
+    month_dir.mkdir(parents=True, exist_ok=True)
+    (month_dir / "index_2026-03.md").write_text(
+        "---\n"
+        "year: 2026\n"
+        "month: 3\n"
+        "entries: 1\n"
+        "digests: 0\n"
+        "---\n"
+        "\n"
+        "# 2026-03 月度索引\n"
+        "\n"
+        "## 月度回顾\n"
+        "\n"
+        "这个月我换了工作。\n"
+        "\n"
+        "---\n",
+        encoding="utf-8",
+    )
+    year_dir = isolated_data_dir / "Journals" / "2026"
+    (year_dir / "index_2026.md").write_text(
+        "---\n"
+        "year: 2026\n"
+        "entries: 1\n"
+        "digests: 0\n"
+        "---\n"
+        "\n"
+        "# 2026 年度索引\n"
+        "\n"
+        "## 年度回顾\n"
+        "\n"
+        "- 上半年：北京\n"
+        "- 下半年：Paris, France\n"
+        "\n"
+        "---\n",
+        encoding="utf-8",
+    )
+
+    result = write_digest(write_payload(prepare_day(DAY), _first_body()))
+
+    assert result["success"] is True
+    month_text = (isolated_data_dir / MONTH_INDEX).read_text(encoding="utf-8")
+    year_text = (isolated_data_dir / YEAR_INDEX).read_text(encoding="utf-8")
+    assert "这个月我换了工作。" in month_text
+    assert "- 上半年：北京" in year_text
+    assert "- 下半年：Paris, France" in year_text
+    health_placeholders = ("由月度报告填写", "由年度报告填写")
+    assert not any(token in month_text for token in health_placeholders)
+    assert not any(token in year_text for token in health_placeholders)
+    # The derived sections were refreshed: the digest day is now projected.
+    assert "digests: 1" in month_text
+    assert "[整理稿]" in month_text
+    assert "digests: 1" in year_text
+
+
 def test_two_concurrent_writers_one_digest(isolated_data_dir: Path):
     """Two writers on one day: one creates, the other replays or refuses."""
     _one_fragment(isolated_data_dir)

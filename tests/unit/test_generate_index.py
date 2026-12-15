@@ -798,3 +798,352 @@ class TestYearlyAggregatesFastPath:
         generate_monthly_index(2026, 6)
         _journals, refreshed = _read_month_summary(2026, month_dir)
         assert refreshed["digests"] == 1 and _journals == []
+
+
+# ---------------------------------------------------------------------------
+# Fix 1 (data safety): an existing review body survives an index regeneration
+# ---------------------------------------------------------------------------
+
+MONTHLY_PLACEHOLDER = "> *(由月度报告填写——`generate_index` 不生成此段)*"
+YEARLY_PLACEHOLDER = "> *(由年度报告填写——`generate_index` 不生成此段)*"
+
+
+def _month_index_path(journals_dir: Path, year: int, month: int) -> Path:
+    return journals_dir / str(year) / f"{month:02d}" / f"index_{year}-{month:02d}.md"
+
+
+def _replace_placeholder(index_path: Path, placeholder: str, body: str) -> None:
+    """Simulate a host agent / user filling in the review section by hand."""
+    text = index_path.read_text(encoding="utf-8")
+    assert placeholder in text
+    index_path.write_text(text.replace(placeholder, body), encoding="utf-8")
+
+
+class TestReviewSectionPreserved:
+    def test_monthly_review_body_survives_regeneration_verbatim(self, sandbox: Path) -> None:
+        from tools.generate_index import generate_monthly_index
+
+        journals_dir = sandbox / "Journals"
+        _write_journal(journals_dir, "2026-03-14", "first")
+        generate_monthly_index(2026, 3)
+        index_path = _month_index_path(journals_dir, 2026, 3)
+        review = "\n".join(
+            [
+                "这个月把重构收尾了。",
+                "",
+                "- 3 月 14 日：和 Alice 讨论了 Paris, France 的计划。",
+                "- 情绪：calm: reflective",
+            ]
+        )
+        _replace_placeholder(index_path, MONTHLY_PLACEHOLDER, review)
+
+        # A new entry changes the derived tables; the review must not move.
+        _write_journal(journals_dir, "2026-03-15", "second")
+        result = generate_monthly_index(2026, 3)
+
+        assert result["success"] is True
+        content = index_path.read_text(encoding="utf-8")
+        assert review in content
+        assert MONTHLY_PLACEHOLDER not in content
+        assert "entries: 2" in content
+        assert "| 03-15 | [Test]" in content
+
+    def test_yearly_review_body_survives_regeneration_verbatim(self, sandbox: Path) -> None:
+        from tools.generate_index import generate_monthly_index, generate_yearly_index
+
+        journals_dir = sandbox / "Journals"
+        _write_journal(journals_dir, "2026-03-14", "march")
+        generate_monthly_index(2026, 3)
+        generate_yearly_index(2026)
+        index_path = journals_dir / "2026" / "index_2026.md"
+        review = "\n".join(
+            [
+                "年度回顾：这一年换了城市。",
+                "",
+                "> 引用：平静比兴奋更常出现。",
+            ]
+        )
+        _replace_placeholder(index_path, YEARLY_PLACEHOLDER, review)
+
+        _write_journal(journals_dir, "2026-04-02", "april")
+        generate_monthly_index(2026, 4)
+        result = generate_yearly_index(2026)
+
+        assert result["success"] is True
+        content = index_path.read_text(encoding="utf-8")
+        assert review in content
+        assert YEARLY_PLACEHOLDER not in content
+        assert "| [04](04/index_2026-04.md) | 1 |" in content
+
+    def test_month_index_write_goes_through_atomic_replace(
+        self, sandbox: Path, monkeypatch
+    ) -> None:
+        import tools.generate_index as gen
+
+        journals_dir = sandbox / "Journals"
+        _write_journal(journals_dir, "2026-03-14", "entry")
+        index_path = _month_index_path(journals_dir, 2026, 3)
+
+        replacements: list[tuple[Path, Path]] = []
+        real_replace = os.replace
+
+        def recording_replace(src, dst, *args, **kwargs):  # type: ignore[no-untyped-def]
+            replacements.append((Path(src), Path(dst)))
+            return real_replace(src, dst, *args, **kwargs)
+
+        monkeypatch.setattr(gen.os, "replace", recording_replace)
+
+        result = gen.generate_monthly_index(2026, 3)
+
+        assert result["success"] is True
+        assert [(src.name.startswith(".index_2026-03.md."), dst) for src, dst in replacements] == [
+            (True, index_path)
+        ]
+        # No staging file survives the publish.
+        assert [path.name for path in index_path.parent.glob(".index_2026-03.md.*")] == []
+
+
+# ---------------------------------------------------------------------------
+# Fix 4: legacy fast path, round-trippable YAML, and per-document mood counts
+# ---------------------------------------------------------------------------
+
+
+class TestMonthSummaryFastPathTrust:
+    def test_legacy_month_index_without_signature_is_recounted_with_digests(
+        self, sandbox: Path
+    ) -> None:
+        from tools.generate_index import _read_month_summary, generate_yearly_index
+
+        journals_dir = sandbox / "Journals"
+        fragment = _write_new_form_fragment(journals_dir, "2026-03-01", "碎片。", seq=1)
+        _write_digest_for(journals_dir, day="2026-03-01", fragment_paths=[fragment], title="三月")
+        # A legacy/hand-written month index: matching entries count, no
+        # source_signature, no digest projection.
+        month_index = _month_index_path(journals_dir, 2026, 3)
+        month_index.write_text(
+            "---\n"
+            "year: 2026\n"
+            "month: 3\n"
+            "entries: 1\n"
+            "digests: 0\n"
+            'date_range: "2026-03-01 — 2026-03-31"\n'
+            "---\n\n# 2026-03 月度索引\n",
+            encoding="utf-8",
+        )
+
+        fallback_journals, summary = _read_month_summary(2026, journals_dir / "2026" / "03")
+        assert len(fallback_journals) == 1, "a signature-less summary must be recounted"
+        assert summary["digests"] == 1
+
+        yearly = generate_yearly_index(2026)
+        assert yearly["success"] is True
+        assert yearly["digest_count"] == 1
+        year_content = (journals_dir / "2026" / "index_2026.md").read_text(encoding="utf-8")
+        assert "digests: 1" in year_content
+
+    def test_generated_month_index_is_trusted_again_after_regeneration(self, sandbox: Path) -> None:
+        from tools.generate_index import _read_month_summary, generate_monthly_index
+
+        journals_dir = sandbox / "Journals"
+        fragment = _write_new_form_fragment(journals_dir, "2026-03-01", "碎片。", seq=1)
+        _write_digest_for(journals_dir, day="2026-03-01", fragment_paths=[fragment], title="三月")
+        generate_monthly_index(2026, 3)
+
+        fast_journals, summary = _read_month_summary(2026, journals_dir / "2026" / "03")
+        assert fast_journals == []
+        assert summary["digests"] == 1
+        assert summary["mood_counts"] == {}
+
+
+class TestFrontmatterRoundTrip:
+    def test_comma_and_colon_values_round_trip_through_the_month_index(self, sandbox: Path) -> None:
+        from tools.generate_index import generate_monthly_index, parse_frontmatter
+
+        journals_dir = sandbox / "Journals"
+        month_dir = journals_dir / "2026" / "03"
+        month_dir.mkdir(parents=True, exist_ok=True)
+        (month_dir / "life-index_2026-03-14_001.md").write_text(
+            "---\n"
+            'title: "Paris trip"\n'
+            "date: 2026-03-14\n"
+            "topic: [life]\n"
+            'mood: ["calm: reflective"]\n'
+            'location: "Paris, France"\n'
+            'tags: ["a: b", "x, y"]\n'
+            "---\n\nbody\n",
+            encoding="utf-8",
+        )
+
+        result = generate_monthly_index(2026, 3)
+
+        assert result["success"] is True
+        metadata = parse_frontmatter(_month_index_path(journals_dir, 2026, 3))
+        assert metadata["locations"] == ["Paris, France"]
+        assert metadata["moods"] == {"calm: reflective": 1}
+        assert metadata["topics"] == {"life": 1}
+        assert metadata["notable_tags"] == ["a: b", "x, y"]
+        assert metadata["date_range"] == "2026-03-01 — 2026-03-31"
+
+
+class TestYearlyMoodCounts:
+    def test_yearly_moods_sum_per_document_counts_fast_and_fallback(self, sandbox: Path) -> None:
+        from tools.generate_index import (
+            generate_monthly_index,
+            generate_yearly_index,
+            parse_frontmatter,
+        )
+
+        journals_dir = sandbox / "Journals"
+        march_fragment = _write_new_form_fragment(journals_dir, "2026-03-01", "三月。", seq=1)
+        _write_digest_for(
+            journals_dir,
+            day="2026-03-01",
+            fragment_paths=[march_fragment],
+            title="三月",
+            extra_descriptive="mood: [平静]",
+        )
+        march_month = journals_dir / "2026" / "03"
+        (march_month / "life-index_2026-03-02_002.md").write_text(
+            "---\ntitle: March\ndate: 2026-03-02\nmood: [专注]\n---\n\nbody\n", encoding="utf-8"
+        )
+        april_dir = journals_dir / "2026" / "04"
+        april_dir.mkdir(parents=True, exist_ok=True)
+        (april_dir / "life-index_2026-04-01_001.md").write_text(
+            "---\ntitle: April\ndate: 2026-04-01\nmood: [专注]\n---\n\nbody\n", encoding="utf-8"
+        )
+
+        # Fast path: every month summary is read back from its generated index.
+        generate_monthly_index(2026, 3)
+        generate_monthly_index(2026, 4)
+        generate_yearly_index(2026)
+        fast = parse_frontmatter(journals_dir / "2026" / "index_2026.md")
+        assert fast["moods"] == {"专注": 2, "平静": 1}
+
+        # Fallback: without the month indexes the same per-doc sums are rebuilt.
+        _month_index_path(journals_dir, 2026, 3).unlink()
+        _month_index_path(journals_dir, 2026, 4).unlink()
+        generate_yearly_index(2026)
+        fallback = parse_frontmatter(journals_dir / "2026" / "index_2026.md")
+        assert fallback["moods"] == fast["moods"]
+        assert "全部情绪" in (journals_dir / "2026" / "index_2026.md").read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# Fix 5: a deleted last digest never leaves stale digest pointers behind
+# ---------------------------------------------------------------------------
+
+
+def _write_april_digest(sandbox: Path, *, fragment: Path, title: str) -> Path:
+    """One well-formed admitted day digest covering ``fragment``."""
+    month_dir = sandbox / "Journals" / "2026" / "04"
+    month_dir.mkdir(parents=True, exist_ok=True)
+    sha = hashlib.sha256(fragment.read_bytes()).hexdigest()
+    path = month_dir / "digest_2026-04-01.md"
+    path.write_text(
+        "\n".join(
+            [
+                "---",
+                "schema_version: 3",
+                'kind: "digest"',
+                'level: "day"',
+                f'id: "{_GEN_DIGEST_ID}"',
+                "revision: 1",
+                "date: 2026-04-01",
+                'day_boundary: "00:00"',
+                "inputs:",
+                "  - {id: %s, path: %s, sha256: %s}"
+                % (_GEN_INPUT_ID, fragment.relative_to(sandbox).as_posix(), sha),
+                "written_by: {persona: host-agent}",
+                'written_at: "2026-04-02T08:00:00+08:00"',
+                f"title: {title}",
+                "---",
+                "",
+                "Digest narrative.",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def _digest_only_month(sandbox: Path) -> Path:
+    """Turn one day into a digest-only month: write digest + fragment, drop it."""
+    fragment = _write_new_form_fragment(sandbox / "Journals", "2026-04-01", "四月碎片。", seq=1)
+    digest = _write_april_digest(sandbox, fragment=fragment, title="四月整理")
+    fragment.unlink()
+    return digest
+
+
+class TestDeletedDigestClearsGeneratedIndexes:
+    def test_monthly_rebuild_clears_stale_digest_pointers(self, sandbox: Path) -> None:
+        from tools.generate_index import generate_monthly_index, generate_yearly_index
+
+        journals_dir = sandbox / "Journals"
+        digest = _digest_only_month(sandbox)
+        generate_monthly_index(2026, 4)
+        generate_yearly_index(2026)
+        month_index = _month_index_path(journals_dir, 2026, 4)
+        assert "digest_2026-04-01.md" in month_index.read_text(encoding="utf-8")
+
+        digest.unlink()
+        monthly = generate_monthly_index(2026, 4)
+        yearly = generate_yearly_index(2026)
+
+        assert monthly["success"] is True
+        assert monthly["updated"] is True
+        assert not month_index.exists(), "an obsolete empty index is removed cleanly"
+        assert yearly["success"] is True
+        year_index = journals_dir / "2026" / "index_2026.md"
+        assert not year_index.exists()
+        assert "digest_2026-04-01.md" not in "".join(
+            path.read_text(encoding="utf-8") for path in journals_dir.rglob("index_*.md")
+        )
+
+    def test_rebuild_index_tree_clears_a_month_it_no_longer_walks(self, sandbox: Path) -> None:
+        from tools.generate_index import generate_monthly_index, rebuild_index_tree
+
+        journals_dir = sandbox / "Journals"
+        digest = _digest_only_month(sandbox)
+        generate_monthly_index(2026, 4)
+        month_index = _month_index_path(journals_dir, 2026, 4)
+        assert month_index.exists()
+
+        digest.unlink()
+        report = rebuild_index_tree()
+
+        assert report["errors"] == []
+        assert not month_index.exists()
+
+    def test_clearing_keeps_a_user_written_review_body(self, sandbox: Path) -> None:
+        from tools.generate_index import generate_monthly_index
+
+        journals_dir = sandbox / "Journals"
+        digest = _digest_only_month(sandbox)
+        generate_monthly_index(2026, 4)
+        month_index = _month_index_path(journals_dir, 2026, 4)
+        review = "四月只有整理稿，月底补写一句：这个月很安静。"
+        _replace_placeholder(month_index, MONTHLY_PLACEHOLDER, review)
+
+        digest.unlink()
+        result = generate_monthly_index(2026, 4)
+
+        assert result["success"] is True
+        content = month_index.read_text(encoding="utf-8")
+        assert review in content
+        assert "digests: 0" in content
+        assert "digest_2026-04-01.md" not in content
+        assert MONTHLY_PLACEHOLDER not in content
+
+    def test_root_index_includes_a_digest_only_year(self, sandbox: Path) -> None:
+        from tools.generate_index import generate_root_index
+
+        _digest_only_month(sandbox)
+
+        result = generate_root_index()
+
+        assert result["success"] is True
+        assert result["journal_count"] == 0
+        assert result["digest_count"] == 1
+        content = (sandbox / "INDEX.md").read_text(encoding="utf-8")
+        assert "[2026](Journals/2026/index_2026.md)" in content

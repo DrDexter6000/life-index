@@ -22,7 +22,7 @@ from tools.lib.frontmatter import (
     normalize_indexable_metadata,
     parse_frontmatter,
 )
-from tools.lib.journal_files import display_label
+from tools.lib.journal_files import display_label, is_live_fragment_path
 from tools.lib.paths import get_journals_dir, get_user_data_dir
 
 # v1: current valid day digests are projected (digest/day counts, Digest
@@ -44,6 +44,14 @@ class FacetSpec:
 
 @dataclass(frozen=True)
 class IndexBEntry:
+    """One user entry, plus the fingerprint of the exact bytes that were read.
+
+    ``raw_sha256`` is computed from the single read that produced ``metadata``
+    and ``title`` — never from a second disk read — so the rendered Markdown and
+    the manifest's ``source_hash`` describe the same snapshot (``"missing"``
+    when the file could not be read at all).
+    """
+
     rel_path: str
     year: str
     month: str
@@ -51,6 +59,7 @@ class IndexBEntry:
     title: str
     display_label: str
     metadata: dict[str, Any]
+    raw_sha256: str = "missing"
 
 
 @dataclass(frozen=True)
@@ -169,20 +178,33 @@ def _index_b_digest(admitted: AdmittedDigest) -> IndexBDigest:
     )
 
 
-def _parse_frontmatter(path: Path) -> tuple[dict[str, Any], str]:
+def _parse_frontmatter(path: Path) -> tuple[dict[str, Any], str, str]:
+    """Read one entry file once: ``(metadata, body, raw_sha256)``.
+
+    The sha256 is taken from the exact bytes this read decoded, so a caller can
+    fingerprint the same snapshot it rendered (a later disk read could see
+    different bytes). ``"missing"`` when the file cannot be read at all.
+    """
     try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return {}, ""
+        raw = path.read_bytes()
+    except OSError:
+        return {}, "", "missing"
+    try:
+        # Universal newlines, exactly like the previous text read: a CRLF file
+        # must parse identically while the hash stays the raw bytes' hash.
+        text = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    except UnicodeDecodeError:
+        return {}, "", "missing"
+    raw_sha256 = hashlib.sha256(raw).hexdigest()
     if not text.startswith("---\n"):
-        return {}, ""
+        return {}, "", raw_sha256
     try:
         metadata, body = parse_frontmatter(text)
     except (TypeError, ValueError):
-        return {}, ""
+        return {}, "", raw_sha256
     # parse_frontmatter is typed to always return a mapping; the isinstance
     # arm keeps the same defensive shape the old single-dict version had.
-    return (metadata, body) if isinstance(metadata, dict) else ({}, "")
+    return (metadata, body, raw_sha256) if isinstance(metadata, dict) else ({}, "", raw_sha256)
 
 
 def _iter_values(value: Any) -> Iterable[str]:
@@ -239,7 +261,10 @@ def _collect_entries_with_scan(
     * ``scanned``: the directory walk ran to completion;
     * ``skipped``: one record per candidate silently skipped by the guards
       (``not_a_regular_file`` / ``relative_path_unresolvable`` /
-      ``unexpected_path_depth``).
+      ``unexpected_path_depth`` / ``resolves_to_non_fragment``).
+
+    Every accepted entry carries the sha256 of the exact bytes this single read
+    parsed (``raw_sha256``), so ``_source_hash`` never re-reads the file.
     """
     data_dir = get_user_data_dir()
     journals_dir = get_journals_dir()
@@ -248,6 +273,11 @@ def _collect_entries_with_scan(
     for path in sorted(journals_dir.glob("*/*/life-index_*.md")):
         if not path.is_file():
             skipped.append(_skip_record(path, journals_dir, "not_a_regular_file"))
+            continue
+        # Zero leakage: a fragment-named symlink whose target is a digest or a
+        # derived index is not a live entry, so its text never enters Index B.
+        if not is_live_fragment_path(path, journals_dir):
+            skipped.append(_skip_record(path, journals_dir, "resolves_to_non_fragment"))
             continue
         rel = safe_relative_path(path, data_dir)
         if not rel:
@@ -258,7 +288,7 @@ def _collect_entries_with_scan(
             skipped.append(_skip_record(path, journals_dir, "unexpected_path_depth"))
             continue
         year, month = parts[0], parts[1]
-        metadata, body = _parse_frontmatter(path)
+        metadata, body, raw_sha256 = _parse_frontmatter(path)
         indexable = normalize_indexable_metadata(metadata) or empty_indexable_metadata()
         # The label comes from the original text, never from notes.
         original = split_fragment_notes(metadata, body).original_text
@@ -270,6 +300,7 @@ def _collect_entries_with_scan(
             title=indexable["title"],
             display_label=display_label(indexable["title"], original, path),
             metadata=metadata,
+            raw_sha256=raw_sha256,
         )
         if _entry_in_range(entry, date_from, date_to):
             entries.append(entry)
@@ -293,42 +324,32 @@ def _sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    try:
-        with path.open("rb") as handle:
-            for chunk in iter(lambda: handle.read(65536), b""):
-                digest.update(chunk)
-    except OSError:
-        return "missing"
-    return digest.hexdigest()
-
-
 def _source_hash(
-    data_dir: Path,
     entries: Iterable[IndexBEntry],
     digests: Iterable[IndexBDigest] = (),
     skipped: Iterable[dict[str, str]] = (),
 ) -> str:
-    """Fingerprint one scope's sources: user entries, admitted digests, skip ledger.
+    """Fingerprint one scope's sources from the snapshot already read.
 
-    Digest files are hashed from their own bytes, so a digest create, a pure
-    metadata rewrite, or a delete always invalidates the scope. The skip
-    ledger (path + reason) is hashed too, so a file crossing the
-    admitted/skipped boundary in either direction is never invisible to
-    freshness.
+    Entries hash the ``raw_sha256`` their own single read produced and digests
+    hash the ``file_sha256`` of the ``AdmittedDigest`` the scan read — there is
+    no second disk read, so a file modified between rendering the Markdown and
+    writing the manifest can never stamp post-mutation bytes onto pre-mutation
+    Markdown. A digest create, a pure metadata rewrite, or a delete still
+    invalidates the scope. The skip ledger (path + reason) is hashed too, so a
+    file crossing the admitted/skipped boundary in either direction is never
+    invisible to freshness.
     """
     digest_obj = hashlib.sha256()
     for entry in sorted(entries, key=lambda item: item.rel_path):
-        path = data_dir / entry.rel_path
         digest_obj.update(entry.rel_path.encode("utf-8"))
         digest_obj.update(b"\0")
-        digest_obj.update(_sha256_file(path).encode("ascii"))
+        digest_obj.update(entry.raw_sha256.encode("ascii"))
         digest_obj.update(b"\0")
     for item in sorted(digests, key=lambda item: item.rel_path):
         digest_obj.update(item.rel_path.encode("utf-8"))
         digest_obj.update(b"\0")
-        digest_obj.update(_sha256_file(data_dir / item.rel_path).encode("ascii"))
+        digest_obj.update(str(item.file.file.file_sha256).encode("ascii"))
         digest_obj.update(b"\0")
     for record in sorted(skipped, key=lambda item: (item.get("path", ""), item.get("reason", ""))):
         digest_obj.update(record.get("path", "").encode("utf-8"))
@@ -475,6 +496,7 @@ def _root_doc(
     entries: list[IndexBEntry],
     digests: list[IndexBDigest],
     years: dict[str, list[IndexBEntry]],
+    digests_by_year: dict[str, list[IndexBDigest]],
     date_from: str | None,
     date_to: str | None,
     canonicalizer: FacetCanonicalizer,
@@ -490,13 +512,16 @@ def _root_doc(
         "",
         "## Child Nodes",
         "",
-        "| year | count | doc |",
-        "|---|---:|---|",
+        "| year | count | digests | doc |",
+        "|---|---:|---:|---|",
     ]
     for year, year_entries in sorted(years.items()):
-        lines.append(f"| {year} | {len(year_entries)} | {_doc_rel('Journals', year, 'index.md')} |")
+        lines.append(
+            f"| {year} | {len(year_entries)} | {len(digests_by_year.get(year, []))} | "
+            f"{_doc_rel('Journals', year, 'index.md')} |"
+        )
     if not years:
-        lines.append("| (none) | 0 | |")
+        lines.append("| (none) | 0 | 0 | |")
     lines.extend(["", _facet_markdown(entries, canonicalizer)])
     return "\n".join(lines).rstrip() + "\n"
 
@@ -506,6 +531,7 @@ def _year_doc(
     entries: list[IndexBEntry],
     digests: list[IndexBDigest],
     months: dict[str, list[IndexBEntry]],
+    digests_by_month: dict[str, list[IndexBDigest]],
     date_from: str | None,
     date_to: str | None,
     canonicalizer: FacetCanonicalizer,
@@ -523,14 +549,16 @@ def _year_doc(
         "",
         "## Child Nodes",
         "",
-        "| month | count | doc |",
-        "|---|---:|---|",
+        "| month | count | digests | doc |",
+        "|---|---:|---:|---|",
     ]
     for month, month_entries in sorted(months.items()):
         lines.append(
-            f"| {year}-{month} | {len(month_entries)} | "
+            f"| {year}-{month} | {len(month_entries)} | {len(digests_by_month.get(month, []))} | "
             f"{_doc_rel('Journals', year, month, 'index.md')} |"
         )
+    if not months:
+        lines.append("| (none) | 0 | 0 | |")
     lines.extend(["", _facet_markdown(entries, canonicalizer)])
     return "\n".join(lines).rstrip() + "\n"
 
@@ -587,20 +615,9 @@ def _build_doc_specs(
 ) -> list[IndexBDocSpec]:
     specs: list[IndexBDocSpec] = []
 
-    root_path = output_dir / "INDEX.md"
-    root_text = _root_doc(entries, digests, years, date_from, date_to, canonicalizer)
-    specs.append(
-        IndexBDocSpec(
-            key="root",
-            path=root_path,
-            rel_path=safe_relative_path(root_path, data_dir),
-            text=root_text,
-            entries=tuple(entries),
-            digests=tuple(digests),
-            skipped=tuple(digest_skipped),
-        )
-    )
-
+    # Digest scope seeding happens BEFORE the root doc renders, so a year (and
+    # month) holding only admitted digests is already a child node of the root
+    # navigation document.
     digests_by_year: dict[str, list[IndexBDigest]] = defaultdict(list)
     digests_by_month: dict[str, dict[str, list[IndexBDigest]]] = defaultdict(
         lambda: defaultdict(list)
@@ -613,6 +630,22 @@ def _build_doc_specs(
         years.setdefault(digest.year, [])
         months_by_year[digest.year].setdefault(digest.month, [])
 
+    root_path = output_dir / "INDEX.md"
+    root_text = _root_doc(
+        entries, digests, years, digests_by_year, date_from, date_to, canonicalizer
+    )
+    specs.append(
+        IndexBDocSpec(
+            key="root",
+            path=root_path,
+            rel_path=safe_relative_path(root_path, data_dir),
+            text=root_text,
+            entries=tuple(entries),
+            digests=tuple(digests),
+            skipped=tuple(digest_skipped),
+        )
+    )
+
     for year, year_entries in sorted(years.items()):
         year_digests = digests_by_year[year]
         year_path = output_dir / "Journals" / year / "index.md"
@@ -621,6 +654,7 @@ def _build_doc_specs(
             year_entries,
             year_digests,
             months_by_year[year],
+            digests_by_month[year],
             date_from,
             date_to,
             canonicalizer,
@@ -666,6 +700,52 @@ def _manifest_path(data_dir: Path) -> Path:
     return data_dir / INDEX_B_DIR / INDEX_B_MANIFEST
 
 
+def _unlink_obsolete_scope_docs(
+    data_dir: Path,
+    manifest: dict[str, Any] | None,
+    removed_scopes: Iterable[str],
+    *,
+    dry_run: bool,
+) -> list[str]:
+    """Remove the Index B docs of scopes the current sources no longer produce.
+
+    Only a doc path the previous manifest itself recorded is a candidate, and
+    only inside ``.life-index/index-b/`` (never the manifest, never a user
+    file): an obsolete year/month doc left on disk would otherwise keep serving
+    stale pointers while ``freshness`` reported the scope removed. Returns the
+    data-root-relative paths that are gone (or would be, in a dry run).
+    """
+    if manifest is None:
+        return []
+    scopes = manifest.get("scopes")
+    if not isinstance(scopes, dict):
+        return []
+    root = (data_dir / INDEX_B_DIR).resolve()
+    unlinked: list[str] = []
+    for key in sorted(removed_scopes):
+        record = scopes.get(key)
+        doc_rel = record.get("doc") if isinstance(record, dict) else None
+        if not isinstance(doc_rel, str) or not doc_rel:
+            continue
+        target = data_dir / doc_rel
+        try:
+            resolved = target.resolve()
+            resolved.relative_to(root)
+        except (OSError, ValueError):
+            continue
+        if resolved.name == INDEX_B_MANIFEST:
+            continue
+        if not target.is_file():
+            continue
+        if not dry_run:
+            try:
+                target.unlink()
+            except OSError:
+                continue
+        unlinked.append(doc_rel)
+    return unlinked
+
+
 def _read_manifest(data_dir: Path) -> dict[str, Any] | None:
     path = _manifest_path(data_dir)
     try:
@@ -690,7 +770,7 @@ def _build_manifest(
             "entry_count": len(spec.entries),
             "digest_count": len(spec.digests),
             "day_count": _day_count(spec.entries, spec.digests),
-            "source_hash": _source_hash(data_dir, spec.entries, spec.digests, spec.skipped),
+            "source_hash": _source_hash(spec.entries, spec.digests, spec.skipped),
             "canonicalization_hash": canonicalizer.canonicalization_hash,
             "doc_hash": _sha256_text(spec.text),
         }
@@ -735,9 +815,7 @@ def _compare_freshness(
             reason = "scope_missing"
         elif not spec.path.exists():
             reason = "doc_missing"
-        elif recorded.get("source_hash") != _source_hash(
-            data_dir, spec.entries, spec.digests, spec.skipped
-        ):
+        elif recorded.get("source_hash") != _source_hash(spec.entries, spec.digests, spec.skipped):
             reason = "source_hash_mismatch"
         elif recorded.get("canonicalization_hash") != canonicalizer.canonicalization_hash:
             reason = "canonicalization_hash_mismatch"
@@ -750,7 +828,13 @@ def _compare_freshness(
         else:
             fresh_scopes.append(spec.key)
 
+    # A scope the manifest still records but the current sources no longer
+    # produce (for example the month of a deleted last digest) is stale: its doc
+    # would otherwise stay on disk with obsolete pointers while `fresh` lied.
     removed_scopes = sorted(set(scopes) - expected_keys)
+    for key in removed_scopes:
+        stale_scopes.append(key)
+        reasons[key] = "scope_removed"
     return {
         "fresh": not stale_scopes and not removed_scopes,
         "stale_scopes": stale_scopes,
@@ -831,13 +915,14 @@ def build_materialize_payload(
         specs,
         canonicalizer,
     ) = _plan_materialization(start, end)
+    manifest = _read_manifest(data_dir)
     freshness = _compare_freshness(
         data_dir=data_dir,
         date_from=start,
         date_to=end,
         specs=specs,
         canonicalizer=canonicalizer,
-        manifest=_read_manifest(data_dir),
+        manifest=manifest,
     )
     stale_scope_set = set(freshness["stale_scopes"])
 
@@ -851,7 +936,14 @@ def build_materialize_payload(
         _write_text(spec.path, spec.text, dry_run=dry_run)
         written_docs.append(spec.rel_path)
 
-    manifest = _build_manifest(
+    # A scope the sources no longer produce (the deleted last digest of a
+    # digest-only month, say) has its obsolete Index B doc removed, so no stale
+    # pointers stay readable on disk.
+    unlinked_docs = _unlink_obsolete_scope_docs(
+        data_dir, manifest, freshness["removed_scopes"], dry_run=dry_run
+    )
+
+    new_manifest = _build_manifest(
         data_dir=data_dir,
         date_from=start,
         date_to=end,
@@ -861,7 +953,9 @@ def build_materialize_payload(
     manifest_path = _manifest_path(data_dir)
     if not dry_run:
         _write_text(
-            manifest_path, json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", dry_run=False
+            manifest_path,
+            json.dumps(new_manifest, ensure_ascii=False, indent=2) + "\n",
+            dry_run=False,
         )
     written_docs.append(safe_relative_path(manifest_path, data_dir))
 
@@ -882,6 +976,7 @@ def build_materialize_payload(
         "facets": [spec.name for spec in FACETS],
         "canonicalization": canonicalizer.to_payload(),
         "written_docs": written_docs,
+        "unlinked_docs": unlinked_docs,
         "skipped_fresh_docs": skipped_fresh_docs,
         "incremental": incremental,
         "freshness_before": freshness,

@@ -22,7 +22,13 @@ from tools.lib.frontmatter import (
     normalize_indexable_metadata,
     parse_frontmatter,
 )
-from tools.lib.journal_files import classify_journal_path, display_label
+from tools.lib.journal_files import (
+    JournalFileKind,
+    classify_journal_path,
+    display_label,
+    is_live_fragment_path,
+    is_live_fragment_target,
+)
 from tools.lib.journal_ref import (
     JOURNAL_NAME_RE,
     canonical_journal_parts,
@@ -167,6 +173,18 @@ def _resolve_journal_ref(raw_ref: str) -> Path:
             "JOURNAL_PATH_INVALID",
             "Journal path resolves outside the Life Index data directory.",
         )
+    # Zero leakage: a fragment-named path must never be served when it is really
+    # a digest or a derived index (a same-archive symbolic link would otherwise
+    # hand digest text to a consumer as the user's own words).
+    if classify_journal_path(candidate) in (
+        JournalFileKind.DIGEST,
+        JournalFileKind.DERIVED_INDEX,
+    ):
+        raise JournalContractError(
+            "JOURNAL_PATH_INVALID",
+            "Journal path resolves to a digest or derived index file, not a journal entry.",
+            {"path": "/".join(parts), "resolved_kind": classify_journal_path(candidate).value},
+        )
 
     if not candidate.exists() or not candidate.is_file():
         raise JournalContractError("JOURNAL_NOT_FOUND", "Journal file was not found.")
@@ -247,6 +265,16 @@ def _entry_from_id_lookup(lookup: EntryIdLookup, entry_id: str) -> dict[str, Any
     """One get item from the single lookup pass (never a second read)."""
     outcome = lookup.outcomes[entry_id]
     hit = outcome.hits[0]
+    # The pass matches by the file's canonical name; the resolved-target guard
+    # that `--path` reads apply is enforced here too, so a same-archive symbolic
+    # link to a digest is never returned as an entry.
+    if not is_live_fragment_target(hit.path):
+        raise JournalContractError(
+            "JOURNAL_PATH_INVALID",
+            "Entry id resolves to a file that is not a journal entry"
+            " (its target is a digest or derived index).",
+            {"id": entry_id, "rel_path": hit.rel_path},
+        )
     data = _journal_item_from_content(hit.path, hit.content)
     if outcome.unread_paths:
         # The pass was not complete; the entry was found anyway. Reporting the
@@ -317,11 +345,15 @@ def _journal_paths_recent() -> list[Path]:
     journals_dir = get_journals_dir()
     if not journals_dir.exists():
         return []
-    paths = [
-        path
-        for path in journals_dir.glob("*/*/life-index_*.md")
-        if path.is_file() and JOURNAL_NAME_RE.match(path.name)
-    ]
+    paths: list[Path] = []
+    for path in journals_dir.glob("*/*/life-index_*.md"):
+        if not path.is_file() or not JOURNAL_NAME_RE.match(path.name):
+            continue
+        # Zero leakage: a fragment-named link whose target is a digest (or a
+        # derived index) is not a live entry and is never listed.
+        if not is_live_fragment_path(path, journals_dir):
+            continue
+        paths.append(path)
 
     def sort_key(path: Path) -> tuple[str, int, str]:
         match = JOURNAL_NAME_RE.match(path.name)

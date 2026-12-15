@@ -69,7 +69,9 @@ _DIGEST_KEY_ORDER = (
 # What a first write reports for the previous-revision side effect.
 NO_PREVIOUS_REVISION = "first write has no previous revision"
 
-_SEARCH_EXCLUSION_REASON = "a digest is never indexed (search, metadata cache, generated indexes)"
+_SEARCH_EXCLUSION_REASON = (
+    "a digest is never indexed in search, metadata cache, or entity candidates"
+)
 
 
 class DigestFileReadError(OSError):

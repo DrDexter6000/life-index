@@ -2,18 +2,32 @@
 """Life Index index generation utilities."""
 
 import calendar
-import hashlib
+import contextlib
 import logging
+import os
 import re
+import tempfile
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional
 
+import yaml
+
 if TYPE_CHECKING:
     from ..digest.admission import AdmittedDigest, DigestAdmissionScan
 
 logger = logging.getLogger(__name__)
+
+# The review section of each generated index is the host agent's (or the
+# user's) narrative: generate_index never writes it, and a regeneration must
+# carry an existing body over verbatim instead of stamping the placeholder.
+_MONTH_REVIEW_HEADING = "## 月度回顾"
+_YEAR_REVIEW_HEADING = "## 年度回顾"
+_MONTHLY_REVIEW_PLACEHOLDER = "> *(由月度报告填写——`generate_index` 不生成此段)*"
+_YEARLY_REVIEW_PLACEHOLDER = "> *(由年度报告填写——`generate_index` 不生成此段)*"
+# The trailing footer separator that ends a generated index document.
+_INDEX_FOOTER_SEPARATOR = "---"
 
 # The by-topic row shape written by tools/write_journal/index_updater.py
 # (_build_entry): "- [YYYY-MM-DD] [title](Journals/....md)" optionally followed
@@ -106,23 +120,203 @@ def _last_day(year: int, month: int) -> int:
     return calendar.monthrange(year, month)[1]
 
 
-def _frontmatter_value(value: Any) -> str:
-    if isinstance(value, str):
-        return f'"{value}"'
-    if isinstance(value, dict):
-        items = ", ".join(f"{key}: {value[key]}" for key in value)
-        return f"{{{items}}}"
-    if isinstance(value, list):
-        return f"[{', '.join(str(item) for item in value)}]"
-    return str(value)
+class _IndexFrontmatterDumper(yaml.SafeDumper):
+    """The generated-index YAML layout: block top level, flow nested collections.
+
+    The top-level mapping stays one ``key: value`` per line and its string
+    values are double-quoted (the layout a generated index always had); every
+    collection inside a value is written in flow style (``{...}`` / ``[...]``).
+    The YAML emitter quotes a nested scalar itself whenever flow context needs
+    it (``[Paris, France]`` becomes ``['Paris, France']``), so every value comes
+    back from ``parse_frontmatter`` exactly as written.
+    """
+
+    _mapping_depth = 0
+
+    def represent_mapping(self, tag: str, mapping: Any, flow_style: Optional[bool] = None) -> Any:
+        is_root = self._mapping_depth == 0
+        self._mapping_depth += 1
+        try:
+            node = super().represent_mapping(
+                tag,
+                mapping,
+                flow_style=False if is_root else True,
+            )
+        finally:
+            self._mapping_depth -= 1
+        if is_root and isinstance(node, yaml.nodes.MappingNode):
+            # Root string values keep the explicit double quotes of the
+            # historical layout; keys stay plain scalars.
+            for _key_node, value_node in node.value:
+                if (
+                    isinstance(value_node, yaml.nodes.ScalarNode)
+                    and value_node.tag == "tag:yaml.org,2002:str"
+                ):
+                    value_node.style = '"'
+        return node
+
+    def represent_sequence(self, tag: str, sequence: Any, flow_style: Optional[bool] = None) -> Any:
+        return super().represent_sequence(tag, sequence, flow_style=True)
 
 
 def _build_frontmatter(data: Dict[str, Any]) -> str:
-    lines = ["---"]
-    for key, value in data.items():
-        lines.append(f"{key}: {_frontmatter_value(value)}")
-    lines.append("---")
-    return "\n".join(lines)
+    """Render one generated index front-matter block as round-trippable YAML.
+
+    ``yaml.safe_dump`` (never a hand-rolled serializer) writes the block, so a
+    value such as ``"Paris, France"`` or ``"calm: reflective"`` comes back from
+    ``parse_frontmatter`` exactly as written instead of being split on a comma
+    or breaking the block.
+    """
+    dumped = yaml.dump(
+        data,
+        Dumper=_IndexFrontmatterDumper,
+        allow_unicode=True,
+        sort_keys=False,
+        default_flow_style=False,
+        width=4096,
+    ).rstrip("\n")
+    return f"---\n{dumped}\n---"
+
+
+def _int_value(value: Any) -> int:
+    """``value`` as an int, ``0`` for anything unparsable (never raises)."""
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _write_index_atomic(index_path: Path, text: str) -> None:
+    """Publish one generated index file atomically (same-directory temp + replace).
+
+    A writer that crashed mid-write would otherwise leave a truncated index;
+    the temp file lives beside the target (same filesystem) and ``os.replace``
+    swaps it in one step.
+    """
+    index_path.parent.mkdir(parents=True, exist_ok=True)
+    handle, temp_name = tempfile.mkstemp(
+        prefix=f".{index_path.name}.", suffix=".tmp", dir=str(index_path.parent)
+    )
+    temp_path = Path(temp_name)
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8", newline="") as stream:
+            stream.write(text)
+        os.replace(temp_path, index_path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            temp_path.unlink()
+        raise
+
+
+def _existing_review_body(index_path: Path, heading: str, placeholder: str) -> Optional[str]:
+    """The stored review section body of an existing index file, verbatim.
+
+    The body is everything between ``heading`` and the trailing ``---`` footer
+    separator, with only the surrounding blank lines trimmed; every remaining
+    line is kept exactly as stored. ``None`` when the file, the heading, an
+    actual body, or a non-placeholder body is missing — there is then nothing
+    the user wrote to preserve.
+    """
+    if not index_path.is_file():
+        return None
+    try:
+        text = index_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    lines = text.split("\n")
+    start: Optional[int] = None
+    for position, line in enumerate(lines):
+        if line.strip() == heading:
+            start = position + 1
+            break
+    if start is None:
+        return None
+    body_lines: List[str] = []
+    for line in lines[start:]:
+        if line.strip() == _INDEX_FOOTER_SEPARATOR:
+            break
+        body_lines.append(line)
+    while body_lines and not body_lines[0].strip():
+        body_lines.pop(0)
+    while body_lines and not body_lines[-1].strip():
+        body_lines.pop()
+    body = "\n".join(body_lines)
+    if not body.strip() or body.strip() == placeholder.strip():
+        return None
+    return body
+
+
+def _index_needs_cleanup(index_path: Path) -> bool:
+    """Whether an existing generated index still carries rows for gone sources.
+
+    True when its frontmatter reports a non-zero ``entries`` / ``digests`` (the
+    sources it counted are gone) or its body still links a ``digest_*.md`` row.
+    Only consulted when the month/year currently holds zero entries and zero
+    admitted digests, where a freshly generated index would be empty.
+    """
+    if not index_path.is_file():
+        return False
+    metadata = _parse_index_frontmatter(index_path)
+    if _int_value(metadata.get("entries")) or _int_value(metadata.get("digests")):
+        return True
+    try:
+        text = index_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    return "](digest_" in text
+
+
+def _clear_obsolete_month_index(
+    index_path: Path,
+    year: int,
+    month: int,
+    review_body: Optional[str],
+    *,
+    dry_run: bool,
+) -> Optional[str]:
+    """Clear one month index whose month now holds no entries and no digests.
+
+    Returns ``None`` when there is nothing stale to clear, else the action: a
+    file with no user-written review is removed (the obsolete empty index has
+    no reason to stay), and a file with a non-placeholder review keeps that
+    review verbatim while its derived sections are emptied.
+    """
+    if not _index_needs_cleanup(index_path):
+        return None
+    if dry_run:
+        return "review_kept" if review_body is not None else "removed"
+    if review_body is None:
+        with contextlib.suppress(OSError):
+            index_path.unlink()
+        return "removed"
+    _write_index_atomic(
+        index_path,
+        generate_monthly_index_content(year, month, [], [], review_body=review_body),
+    )
+    return "rewritten"
+
+
+def _clear_obsolete_year_index(
+    index_path: Path,
+    year: int,
+    review_body: Optional[str],
+    *,
+    dry_run: bool,
+) -> Optional[str]:
+    """Clear one year index whose year now holds no entries and no digests."""
+    if not _index_needs_cleanup(index_path):
+        return None
+    if dry_run:
+        return "review_kept" if review_body is not None else "removed"
+    if review_body is None:
+        with contextlib.suppress(OSError):
+            index_path.unlink()
+        return "removed"
+    _write_index_atomic(
+        index_path,
+        generate_yearly_index_content(year, [], [], review_body=review_body),
+    )
+    return "rewritten"
 
 
 def _extract_date_prefix(date_value: Any) -> str:
@@ -396,32 +590,35 @@ def _aggregate_month_values(
 def _month_source_signature(month_dir: Path, digests: list) -> str:
     """Deterministic hash over the month's user files and admitted digests.
 
-    Covers file name + full bytes for every live ``life-index_*.md`` file and
-    every admitted digest of the month, in stable path order, so a
-    same-count rewrite or edit (a digest metadata-only rewrite included)
-    still changes the signature and the stored summary can never serve stale
-    aggregate values.
+    One shared primitive (``tools.lib.journal_files.month_source_signature``)
+    covers file name + full bytes for every live ``life-index_*.md`` file and
+    every admitted digest of the month, so a same-count rewrite or edit (a
+    digest metadata-only rewrite included) still changes the signature and the
+    stored summary can never serve stale aggregate values.
     """
-    from ..lib.journal_files import iter_journal_files
+    from ..lib.journal_files import month_source_signature
 
-    signature = hashlib.sha256()
-    for path in sorted(iter_journal_files(month_dir)):
-        signature.update(path.name.encode("utf-8"))
-        signature.update(b"\0")
+    return month_source_signature(
+        month_dir, [(admitted.path.name, admitted.file.raw) for admitted in digests]
+    )
+
+
+def _mood_counts_from_metadata(metadata: Dict[str, Any]) -> Dict[str, int]:
+    """The per-doc mood counts a generated month index stores (``moods`` mapping form).
+
+    A legacy index may store ``moods`` as a plain list of names: that carries no
+    per-doc counts, so the mapping form is the only source of counts.
+    """
+    moods_raw = metadata.get("moods")
+    if not isinstance(moods_raw, dict):
+        return {}
+    counts: Dict[str, int] = {}
+    for key, value in moods_raw.items():
         try:
-            signature.update(path.read_bytes())
-        except OSError:
-            signature.update(b"\0unreadable\0")
-        signature.update(b"\0")
-    for admitted in digests:
-        signature.update(admitted.path.name.encode("utf-8"))
-        signature.update(b"\0")
-        try:
-            signature.update(admitted.file.raw)
-        except OSError:
-            signature.update(b"\0unreadable\0")
-        signature.update(b"\0")
-    return signature.hexdigest()
+            counts[str(key)] = int(value)
+        except (TypeError, ValueError):
+            continue
+    return counts
 
 
 def _read_month_summary(year: int, month_dir: Path) -> tuple[list[Dict[str, Any]], Dict[str, Any]]:
@@ -433,41 +630,41 @@ def _read_month_summary(year: int, month_dir: Path) -> tuple[list[Dict[str, Any]
     digest_records = [_digest_record(admitted) for admitted in digests]
     metadata = _parse_index_frontmatter(index_path)
     if metadata:
-        entries = int(metadata.get("entries", 0) or 0)
-        # A stored count is only trusted while it still matches the month's
-        # entry files; a hand-added or hand-removed entry makes it stale, so
-        # the month is recounted from its files instead.
-        if entries == _count_month_entries(month_dir):
-            stored_signature = metadata.get("source_signature")
-            stored_digests = int(metadata.get("digests", 0) or 0)
-            if stored_signature is not None:
-                # A new-format summary (it carries a source signature) is only
-                # trusted while the signature still covers exactly the
-                # month's current user files and admitted digests — so a
-                # same-count rewrite or a digest create/rewrite/delete can
-                # never serve stale aggregate values.
-                if stored_digests != len(
-                    digest_records
-                ) or stored_signature != _month_source_signature(month_dir, digests):
-                    metadata = {}
-            if metadata:
-                topics_raw = metadata.get("topics")
-                summary = {
-                    "month": month,
-                    "entries": entries,
-                    "digests": stored_digests,
-                    "topics": (
-                        {str(k): int(v) for k, v in topics_raw.items()}
-                        if isinstance(topics_raw, dict)
-                        else {}
-                    ),
-                    "moods": _frontmatter_names(metadata.get("moods")),
-                    "locations": _frontmatter_names(metadata.get("locations")),
-                    "people": _frontmatter_names(metadata.get("people")),
-                    "notable_tags": _frontmatter_names(metadata.get("notable_tags")),
-                    "relative_path": f"{month}/index_{year}-{month}.md",
-                }
-                return [], summary
+        entries = _int_value(metadata.get("entries"))
+        stored_digests = _int_value(metadata.get("digests"))
+        stored_signature = metadata.get("source_signature")
+        # A generated summary is trusted only when it is provably about the
+        # month as it is now: the stored entry count still matches the month's
+        # live files, the stored digest count matches the month's admitted
+        # digests, and the stored signature still covers exactly those sources.
+        # A legacy or hand-written index without a signature is never trusted —
+        # trusting it would keep serving a stale ``digests: 0`` forever.
+        trusted = (
+            isinstance(stored_signature, str)
+            and bool(stored_signature)
+            and entries == _count_month_entries(month_dir)
+            and stored_digests == len(digest_records)
+            and stored_signature == _month_source_signature(month_dir, digests)
+        )
+        if trusted:
+            topics_raw = metadata.get("topics")
+            summary = {
+                "month": month,
+                "entries": entries,
+                "digests": stored_digests,
+                "topics": (
+                    {str(k): int(v) for k, v in topics_raw.items()}
+                    if isinstance(topics_raw, dict)
+                    else {}
+                ),
+                "moods": _frontmatter_names(metadata.get("moods")),
+                "mood_counts": _mood_counts_from_metadata(metadata),
+                "locations": _frontmatter_names(metadata.get("locations")),
+                "people": _frontmatter_names(metadata.get("people")),
+                "notable_tags": _frontmatter_names(metadata.get("notable_tags")),
+                "relative_path": f"{month}/index_{year}-{month}.md",
+            }
+            return [], summary
 
     journals = []
     for journal_file in sorted(month_dir.glob("life-index_*.md")):
@@ -497,6 +694,7 @@ def _read_month_summary(year: int, month_dir: Path) -> tuple[list[Dict[str, Any]
         "digests": len(digest_records),
         "topics": values["topics"],
         "moods": list(values["moods"].keys()),
+        "mood_counts": dict(values["moods"]),
         "locations": values["locations"],
         "people": values["people"],
         "notable_tags": values["notable_tags"],
@@ -505,15 +703,26 @@ def _read_month_summary(year: int, month_dir: Path) -> tuple[list[Dict[str, Any]
     return journals, summary
 
 
-def _read_year_summary(year_dir: Path) -> tuple[list[Dict[str, Any]], Dict[str, Any]]:
+def _year_digests(
+    year_dir: Path, admitted: Optional[Iterable["AdmittedDigest"]] = None
+) -> List["AdmittedDigest"]:
+    """The admitted current day digests that belong to one year folder."""
+    digests = list(admitted) if admitted is not None else list(_scan_digest_admission().admitted)
+    return [item for item in digests if item.year == year_dir.name]
+
+
+def _read_year_summary(
+    year_dir: Path,
+    admitted_digests: Optional[Iterable["AdmittedDigest"]] = None,
+) -> tuple[list[Dict[str, Any]], Dict[str, Any]]:
     year = int(year_dir.name)
     index_path = year_dir / f"index_{year}.md"
     metadata = _parse_index_frontmatter(index_path)
     if metadata:
         summary = {
             "year": year,
-            "entries": int(metadata.get("entries", 0) or 0),
-            "digests": int(metadata.get("digests", 0) or 0),
+            "entries": _int_value(metadata.get("entries")),
+            "digests": _int_value(metadata.get("digests")),
             "locations": _frontmatter_names(metadata.get("locations")),
             "topics": _frontmatter_names(metadata.get("topics")),
             "relative_path": f"Journals/{year}/index_{year}.md",
@@ -521,12 +730,21 @@ def _read_year_summary(year_dir: Path) -> tuple[list[Dict[str, Any]], Dict[str, 
         return [], summary
 
     journals = collect_year_journals(year)
+    digest_records = [
+        _digest_record(admitted) for admitted in _year_digests(year_dir, admitted_digests)
+    ]
+    topics = _aggregate_counts(journals, "topic")
+    locations = _aggregate_scalar_unique(journals, "location")
+    for record in digest_records:
+        topics = _merge_digest_counts(topics, record["topic"])
+        if record["location"]:
+            locations = _merge_digest_values(locations, [record["location"]])
     summary = {
         "year": year,
         "entries": len(journals),
-        "digests": 0,
-        "locations": _aggregate_scalar_unique(journals, "location"),
-        "topics": list(_aggregate_counts(journals, "topic").keys()),
+        "digests": len(digest_records),
+        "locations": locations,
+        "topics": list(topics.keys()),
         "relative_path": f"Journals/{year}/index_{year}.md",
     }
     return journals, summary
@@ -622,6 +840,7 @@ def generate_monthly_index_content(
     journals: list[Dict[str, Any]],
     digests: Optional[list[Dict[str, Any]]] = None,
     source_signature: Optional[str] = None,
+    review_body: Optional[str] = None,
 ) -> str:
     """Generate monthly index markdown (D2 two-section layout).
 
@@ -630,6 +849,10 @@ def generate_monthly_index_content(
     admitted digest. New-form raw fragments (``is_new_form_fragment``) move to
     the compact ``## 原始碎片`` section so a month no longer renders an empty
     six-column ``—`` wall for them while every raw fragment stays linked.
+
+    ``review_body`` is the existing ``## 月度回顾`` narrative to carry over
+    verbatim (see :func:`_existing_review_body`); ``None`` renders the default
+    placeholder — the section is never silently wiped.
     """
     digest_records = list(digests or [])
     main_journals = [journal for journal in journals if not journal.get("new_form")]
@@ -663,14 +886,15 @@ def generate_monthly_index_content(
     if raw_fragments:
         lines.extend(["", *_raw_fragment_section(raw_fragments)])
 
+    review_text = review_body if review_body is not None else _MONTHLY_REVIEW_PLACEHOLDER
     lines.extend(
         [
             "",
-            "## 月度回顾",
+            _MONTH_REVIEW_HEADING,
             "",
-            "> *(由月度报告填写——`generate_index` 不生成此段)*",
+            *review_text.split("\n"),
             "",
-            "---",
+            _INDEX_FOOTER_SEPARATOR,
         ]
     )
     if digest_records:
@@ -692,20 +916,26 @@ def generate_yearly_index_content(
     monthly_summaries: list[Dict[str, Any]],
     total_entries: Optional[int] = None,
     total_digests: Optional[int] = None,
+    review_body: Optional[str] = None,
 ) -> str:
     """Generate yearly index markdown.
 
     The year's ``entries`` / ``digests`` / ``topics`` / ``moods`` /
     ``locations`` / ``people`` / ``notable_tags`` aggregate from **all** month
     summaries (fast-path and fallback alike), so a year no longer loses its
-    topics when every month served a cached summary.
+    topics when every month served a cached summary. ``moods`` sums the month
+    summaries' per-document mood counts (``mood_counts``), exactly like
+    ``topics`` — a month's table column still renders the plain mood names.
+
+    ``review_body`` is the existing ``## 年度回顾`` narrative to carry over
+    verbatim; ``None`` renders the default placeholder.
     """
     _ = journals  # aggregation comes from the month summaries, fast or recounted
     entry_total = total_entries if total_entries is not None else len(journals)
     digest_total = (
         total_digests
         if total_digests is not None
-        else sum(int(summary.get("digests", 0) or 0) for summary in monthly_summaries)
+        else sum(_int_value(summary.get("digests")) for summary in monthly_summaries)
     )
     topics: Dict[str, int] = {}
     moods: Dict[str, int] = {}
@@ -715,8 +945,8 @@ def generate_yearly_index_content(
     for summary in sorted(monthly_summaries, key=lambda item: item["month"]):
         for name, count in (summary.get("topics") or {}).items():
             topics[str(name)] = topics.get(str(name), 0) + int(count)
-        for mood in summary.get("moods", []):
-            moods[str(mood)] = moods.get(str(mood), 0) + 1
+        for name, count in (summary.get("mood_counts") or {}).items():
+            moods[str(name)] = moods.get(str(name), 0) + int(count)
         locations = _merge_digest_values(locations, summary.get("locations", []))
         people = _merge_digest_values(people, summary.get("people", []))
         notable_tags = _merge_digest_values(notable_tags, summary.get("notable_tags", []))
@@ -755,14 +985,15 @@ def generate_yearly_index_content(
     if not monthly_summaries:
         lines.append("| — | 0 | — | — | — |")
 
+    review_text = review_body if review_body is not None else _YEARLY_REVIEW_PLACEHOLDER
     lines.extend(
         [
             "",
-            "## 年度回顾",
+            _YEAR_REVIEW_HEADING,
             "",
-            "> *(由年度报告填写——`generate_index` 不生成此段)*",
+            *review_text.split("\n"),
             "",
-            "---",
+            _INDEX_FOOTER_SEPARATOR,
         ]
     )
     if digest_total:
@@ -825,7 +1056,14 @@ def generate_root_index_content(
 
 
 def generate_monthly_index(year: int, month: int, dry_run: bool = False) -> Dict[str, Any]:
-    """Generate monthly index file."""
+    """Generate monthly index file.
+
+    An existing ``## 月度回顾`` body is read before the file is replaced and
+    carried over verbatim (see :func:`_existing_review_body`); the file is
+    published through :func:`_write_index_atomic`. A month that now holds no
+    entries and no admitted digests has its obsolete generated index cleared
+    (removed when it carries no user-written review).
+    """
     result: Dict[str, Any] = {
         "success": False,
         "type": "monthly",
@@ -845,10 +1083,23 @@ def generate_monthly_index(year: int, month: int, dry_run: bool = False) -> Dict
         digests = _month_digests(month_dir)
         result["journal_count"] = len(journals)
         result["digest_count"] = len(digests)
+        review_body = _existing_review_body(
+            output_path, _MONTH_REVIEW_HEADING, _MONTHLY_REVIEW_PLACEHOLDER
+        )
 
         if not journals and not digests:
+            cleared = _clear_obsolete_month_index(
+                output_path, year, month, review_body, dry_run=dry_run
+            )
             result["success"] = True
-            result["message"] = f"{year}年{month:02d}月没有日志记录"
+            result["updated"] = cleared is not None
+            if cleared is not None:
+                result["output_path"] = str(output_path)
+                result["message"] = (
+                    f"{year}年{month:02d}月已无日志记录，过期派生索引已清理：{output_path}"
+                )
+            else:
+                result["message"] = f"{year}年{month:02d}月没有日志记录"
             return result
 
         content = generate_monthly_index_content(
@@ -857,6 +1108,7 @@ def generate_monthly_index(year: int, month: int, dry_run: bool = False) -> Dict
             journals,
             [_digest_record(admitted) for admitted in digests],
             source_signature=_month_source_signature(month_dir, digests),
+            review_body=review_body,
         )
         result["output_path"] = str(output_path)
 
@@ -865,8 +1117,7 @@ def generate_monthly_index(year: int, month: int, dry_run: bool = False) -> Dict
             result["message"] = f"[预览] 将生成月度索引：{output_path}"
             return result
 
-        month_dir.mkdir(parents=True, exist_ok=True)
-        output_path.write_text(content, encoding="utf-8")
+        _write_index_atomic(output_path, content)
         result["updated"] = True
         result["success"] = True
         result["message"] = f"月度索引已保存：{output_path}"
@@ -882,7 +1133,13 @@ def generate_monthly_index(year: int, month: int, dry_run: bool = False) -> Dict
 
 
 def generate_yearly_index(year: int, dry_run: bool = False) -> Dict[str, Any]:
-    """Generate yearly index file."""
+    """Generate yearly index file.
+
+    An existing ``## 年度回顾`` body is carried over verbatim, an obsolete month
+    index of a now-empty month is cleared, and a year that now holds no entries
+    and no admitted digests has its obsolete generated index cleared (removed
+    when it carries no user-written review).
+    """
     result: Dict[str, Any] = {
         "success": False,
         "type": "yearly",
@@ -907,15 +1164,37 @@ def generate_yearly_index(year: int, dry_run: bool = False) -> Dict[str, Any]:
                 fallback_journals, summary = _read_month_summary(year, month_dir)
                 journals.extend(fallback_journals)
                 monthly_summaries.append(summary)
+                if summary["entries"] == 0 and summary["digests"] == 0:
+                    # The month's sources are gone: its generated index must not
+                    # keep stale digest pointers either.
+                    month_index = month_dir / f"index_{year}-{month_dir.name}.md"
+                    _clear_obsolete_month_index(
+                        month_index,
+                        year,
+                        int(month_dir.name),
+                        _existing_review_body(
+                            month_index, _MONTH_REVIEW_HEADING, _MONTHLY_REVIEW_PLACEHOLDER
+                        ),
+                        dry_run=dry_run,
+                    )
 
         result["journal_count"] = sum(summary["entries"] for summary in monthly_summaries)
         result["digest_count"] = sum(
-            int(summary.get("digests", 0) or 0) for summary in monthly_summaries
+            _int_value(summary.get("digests")) for summary in monthly_summaries
+        )
+        review_body = _existing_review_body(
+            output_path, _YEAR_REVIEW_HEADING, _YEARLY_REVIEW_PLACEHOLDER
         )
 
         if result["journal_count"] == 0 and result["digest_count"] == 0:
+            cleared = _clear_obsolete_year_index(output_path, year, review_body, dry_run=dry_run)
             result["success"] = True
-            result["message"] = f"{year}年没有日志记录"
+            result["updated"] = cleared is not None
+            if cleared is not None:
+                result["output_path"] = str(output_path)
+                result["message"] = f"{year}年已无日志记录，过期派生索引已清理：{output_path}"
+            else:
+                result["message"] = f"{year}年没有日志记录"
             return result
 
         content = generate_yearly_index_content(
@@ -924,6 +1203,7 @@ def generate_yearly_index(year: int, dry_run: bool = False) -> Dict[str, Any]:
             monthly_summaries,
             total_entries=result["journal_count"],
             total_digests=result["digest_count"],
+            review_body=review_body,
         )
         result["output_path"] = str(output_path)
 
@@ -932,8 +1212,7 @@ def generate_yearly_index(year: int, dry_run: bool = False) -> Dict[str, Any]:
             result["message"] = f"[预览] 将生成年度索引：{output_path}"
             return result
 
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_text(content, encoding="utf-8")
+        _write_index_atomic(output_path, content)
         result["updated"] = True
         result["success"] = True
         result["message"] = f"年度索引已保存：{output_path}"
@@ -949,12 +1228,18 @@ def generate_yearly_index(year: int, dry_run: bool = False) -> Dict[str, Any]:
 
 
 def generate_root_index(dry_run: bool = False) -> Dict[str, Any]:
-    """Generate root INDEX.md file."""
+    """Generate root INDEX.md file.
+
+    A year holding only admitted day digests is included too: the root overview
+    counts entries only, so its row shows ``entries=0`` while the year's digests
+    stay reachable through the year index link.
+    """
     result: Dict[str, Any] = {
         "success": False,
         "type": "root",
         "output_path": None,
         "journal_count": 0,
+        "digest_count": 0,
         "updated": False,
         "error": None,
     }
@@ -965,17 +1250,22 @@ def generate_root_index(dry_run: bool = False) -> Dict[str, Any]:
         fallback_journals: list[Dict[str, Any]] = []
 
         journals_dir = _get_journals_dir()
+        admitted_digests: List["AdmittedDigest"] = (
+            list(_scan_digest_admission().admitted) if journals_dir.exists() else []
+        )
         if journals_dir.exists():
             for year_dir in sorted(journals_dir.iterdir(), reverse=True):
                 if not year_dir.is_dir() or not year_dir.name.isdigit():
                     continue
-                journals, summary = _read_year_summary(year_dir)
+                journals, summary = _read_year_summary(year_dir, admitted_digests)
                 fallback_journals.extend(journals)
                 yearly_summaries.append(summary)
 
         total_entries = sum(summary["entries"] for summary in yearly_summaries)
+        total_digests = sum(_int_value(summary.get("digests")) for summary in yearly_summaries)
         result["journal_count"] = total_entries
-        if total_entries == 0:
+        result["digest_count"] = total_digests
+        if total_entries == 0 and total_digests == 0:
             result["success"] = True
             result["message"] = "没有日志记录"
             return result
@@ -1150,14 +1440,14 @@ def rebuild_index_tree(dry_run: bool = False) -> Dict[str, Any]:
             report["errors"].append(root_result)
         return report
 
-    years_with_journals: set[int] = set()
+    years_with_content: set[int] = set()
 
     for year_dir in sorted(journals_dir.iterdir()):
         if not year_dir.is_dir() or not year_dir.name.isdigit():
             continue
 
         year = int(year_dir.name)
-        year_has_journals = False
+        year_has_content = False
         for month_dir in sorted(year_dir.iterdir()):
             if not month_dir.is_dir() or not month_dir.name.isdigit():
                 continue
@@ -1166,23 +1456,30 @@ def rebuild_index_tree(dry_run: bool = False) -> Dict[str, Any]:
             # A month holding only admitted day digests (no fragments at all)
             # still gets its monthly index — digests are projected, not
             # skipped. The filename check is a cheap pre-filter; admission is
-            # decided when the index is generated.
-            if not any(month_dir.glob("life-index_*.md")) and not _month_has_canonical_digest(
-                month_dir
+            # decided when the index is generated. A month whose sources are
+            # gone but whose index still carries derived rows is revisited too,
+            # so generate_monthly_index can clear the stale digest pointers.
+            month_index = month_dir / f"index_{year}-{month:02d}.md"
+            if (
+                not any(month_dir.glob("life-index_*.md"))
+                and not _month_has_canonical_digest(month_dir)
+                and not _index_needs_cleanup(month_index)
             ):
                 continue
 
-            year_has_journals = True
+            year_has_content = True
             monthly_result = generate_monthly_index(year, month, dry_run=dry_run)
             if monthly_result.get("success"):
                 report["monthly_indexes_rebuilt"] += 1
             else:
                 report["errors"].append(monthly_result)
 
-        if year_has_journals:
-            years_with_journals.add(year)
+        # A year whose sources are gone but whose index still carries derived
+        # rows is rebuilt as well, so the obsolete year index is cleared.
+        if year_has_content or _index_needs_cleanup(year_dir / f"index_{year}.md"):
+            years_with_content.add(year)
 
-    for year in sorted(years_with_journals):
+    for year in sorted(years_with_content):
         yearly_result = generate_yearly_index(year, dry_run=dry_run)
         if yearly_result.get("success"):
             report["yearly_indexes_rebuilt"] += 1

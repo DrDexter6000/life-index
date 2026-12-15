@@ -849,3 +849,64 @@ class TestDigestFreshnessAndFallback:
 
         by_id = {node.node_id: node for node in nodes}
         assert by_id["month:2026-03"].topics == {"work": 1}
+
+
+# ---------------------------------------------------------------------------
+# Fix 5: digest-only scopes are nodes, and a deleted digest stales them
+# ---------------------------------------------------------------------------
+
+
+def _digest_only_month(tmp_path: Path, days: list[str]) -> list[Path]:
+    """Write admitted digests only (no fragments) into one month folder."""
+    month_dir = tmp_path / "Journals" / "2026" / "03"
+    month_dir.mkdir(parents=True, exist_ok=True)
+    paths: list[Path] = []
+    for day in days:
+        path = month_dir / f"digest_{day}.md"
+        _write_digest_file(
+            path,
+            day=day,
+            fragment_sha="a" * 64,
+            fragment_rel=f"Journals/2026/03/life-index_{day}_001.md",
+            topic="work",
+        )
+        paths.append(path)
+    return paths
+
+
+class TestDigestOnlyScopeNodes:
+    def test_digest_only_month_and_year_are_navigation_nodes(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _patch_nav_roots(monkeypatch, tmp_path)
+        _digest_only_month(tmp_path, ["2026-03-01"])
+
+        month_nodes = {node.node_id: node for node in enumerate_index_nodes(level="month")}
+        year_nodes = {node.node_id: node for node in enumerate_index_nodes(level="year")}
+
+        assert month_nodes["month:2026-03"].entry_count == 0
+        assert month_nodes["month:2026-03"].topics == {"work": 1}
+        assert month_nodes["month:2026-03"].freshness == "missing_index"
+        assert year_nodes["year:2026"].entry_count == 0
+        assert year_nodes["year:2026"].topics == {"work": 1}
+
+    def test_deleting_a_digest_stales_the_generated_month_and_year_index(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from tools.generate_index import generate_monthly_index, generate_yearly_index
+
+        _patch_nav_roots(monkeypatch, tmp_path)
+        digests = _digest_only_month(tmp_path, ["2026-03-01", "2026-03-05"])
+        assert generate_monthly_index(2026, 3)["success"] is True
+        assert generate_yearly_index(2026)["success"] is True
+
+        fresh = {node.node_id: node for node in enumerate_index_nodes(level="all")}
+        assert fresh["month:2026-03"].freshness == "fresh"
+        assert fresh["month:2026-03"].entry_count == 0
+        assert fresh["year:2026"].freshness == "fresh"
+
+        digests[1].unlink()
+
+        stale = {node.node_id: node for node in enumerate_index_nodes(level="all")}
+        assert stale["month:2026-03"].freshness == "stale"
+        assert stale["year:2026"].freshness == "stale"

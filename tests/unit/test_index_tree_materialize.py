@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -565,3 +566,187 @@ def test_stale_digest_stays_projected_without_a_stale_flag(tmp_path, monkeypatch
     month_doc = _month_doc_text(data_dir, "2026", "03")
     assert "| 2026-03-14 | Day story | Journals/2026/03/digest_2026-03-14.md | 1 |" in month_doc
     assert "stale" not in month_doc
+
+
+# ---------------------------------------------------------------------------
+# Fix 3: Markdown and manifest come from one in-memory read snapshot
+# ---------------------------------------------------------------------------
+
+
+def test_manifest_hashes_the_snapshot_the_markdown_was_rendered_from(tmp_path, monkeypatch) -> None:
+    """A digest mutated between render and manifest build stamps no new hash."""
+    from tools.index_tree import materialize
+
+    data_dir = tmp_path / "Life-Index"
+    monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(data_dir))
+    _write_journal(data_dir)
+    digest = _write_digest(data_dir, day="2026-03-14")
+
+    original_write = materialize._write_text
+    state = {"mutated": False}
+
+    def write_then_mutate(path, text, *, dry_run):
+        original_write(path, text, dry_run=dry_run)
+        if not state["mutated"] and path.name == "index.md":
+            # The first year/month doc is published: the specs (and therefore
+            # both rendered Markdown and the manifest input) are already built.
+            state["mutated"] = True
+            digest.write_text(
+                digest.read_text(encoding="utf-8").replace("Day story", "Changed later"),
+                encoding="utf-8",
+            )
+
+    monkeypatch.setattr(materialize, "_write_text", write_then_mutate)
+
+    payload = materialize.build_materialize_payload(date_from="2026-03", date_to="2026-03")
+
+    assert state["mutated"] is True
+    assert payload["digest_count"] == 1
+    month_doc = _month_doc_text(data_dir, "2026", "03")
+    assert "Day story" in month_doc
+    assert "Changed later" not in month_doc
+
+    # The manifest recorded the pre-mutation bytes, so the post-mutation file is
+    # detected as a source change — the pre-mutation Markdown is never called
+    # fresh on top of post-mutation bytes.
+    stale = materialize.build_freshness_payload(date_from="2026-03", date_to="2026-03")
+    assert stale["fresh"] is False
+    assert stale["reasons"]["month:2026-03"] == "source_hash_mismatch"
+
+
+def test_entry_source_hash_comes_from_the_read_that_rendered_it(tmp_path, monkeypatch) -> None:
+    from tools.index_tree import materialize
+
+    data_dir = tmp_path / "Life-Index"
+    monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(data_dir))
+    journal = _write_journal(data_dir)
+
+    entries, _facts = materialize._collect_entries_with_scan("2026-03", "2026-03")
+
+    assert len(entries) == 1
+    assert entries[0].raw_sha256 == hashlib.sha256(journal.read_bytes()).hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# Fix 2: a fragment-named symlink to a digest is never a live fragment
+# ---------------------------------------------------------------------------
+
+
+def _symlink_or_skip(target: Path, link: Path) -> None:
+    """Create a file symlink, or skip where the platform refuses one."""
+    try:
+        os.symlink(target, link)
+    except (OSError, NotImplementedError):
+        pytest.skip("file symlinks are not available on this platform")
+
+
+def test_symlinked_digest_is_never_a_live_fragment(tmp_path, monkeypatch) -> None:
+    """Zero leakage: neither scans nor direct reads treat a digest as an entry."""
+    from tools.index_tree import materialize
+    from tools.journal.__main__ import run_journal_get
+    from tools.lib.journal_files import is_live_fragment_path, iter_journal_files
+    from tools.steward.files import resolve_fragments
+
+    data_dir = tmp_path / "Life-Index"
+    monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(data_dir))
+    digest = _write_digest(data_dir, day="2026-03-14")
+    for fragment in digest.parent.glob("life-index_2026-03-14_*.md"):
+        fragment.unlink()
+    journals_dir = data_dir / "Journals"
+    link = digest.parent / "life-index_2026-03-15_001.md"
+    _symlink_or_skip(digest, link)
+
+    # Fragments: the shared admission rule and the enumeration both refuse it.
+    assert is_live_fragment_path(link, journals_dir) is False
+    assert list(iter_journal_files(journals_dir)) == []
+
+    # Steward C8 citation resolution never quotes digest text.
+    resolution = resolve_fragments({VALID_DIGEST_ID})
+    assert resolution.hits[VALID_DIGEST_ID] == []
+    assert resolution.files_seen == 0
+
+    # journal get refuses the path and the id-shaped scan hit.
+    by_path = run_journal_get(path="Journals/2026/03/life-index_2026-03-15_001.md")
+    assert by_path["success"] is False
+    assert by_path["error"]["code"] == "JOURNAL_PATH_INVALID"
+    by_id = run_journal_get(id=VALID_DIGEST_ID)
+    assert by_id["success"] is False
+    assert by_id["error"]["code"] == "JOURNAL_PATH_INVALID"
+
+    # Index B never projects it as an entry (the digest stays a digest).
+    entries, scan_facts = materialize._collect_entries_with_scan("2026-03", "2026-03")
+    assert entries == []
+    assert scan_facts["skipped"] == [
+        {"path": "2026/03/life-index_2026-03-15_001.md", "reason": "resolves_to_non_fragment"}
+    ]
+    payload = materialize.build_materialize_payload(date_from="2026-03", date_to="2026-03")
+    assert payload["entry_count"] == 0
+    assert payload["digest_count"] == 1
+    assert payload["digest_skipped"] == []
+
+
+# ---------------------------------------------------------------------------
+# Fix 5: digest-only scopes are navigable and removed scopes are cleaned up
+# ---------------------------------------------------------------------------
+
+
+def _digest_only_month(data_dir: Path) -> Path:
+    """Drop the digest's fragments so its month holds only the digest."""
+    digest = _write_digest(data_dir, day="2026-04-01")
+    for fragment in digest.parent.glob("life-index_2026-04-01_*.md"):
+        fragment.unlink()
+    return digest
+
+
+def test_digest_only_year_and_month_are_root_and_year_child_nodes(tmp_path, monkeypatch) -> None:
+    from tools.index_tree import materialize
+
+    data_dir = tmp_path / "Life-Index"
+    monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(data_dir))
+    _digest_only_month(data_dir)
+
+    payload = materialize.build_materialize_payload(date_from="2026-04", date_to="2026-04")
+
+    assert (payload["entry_count"], payload["digest_count"]) == (0, 1)
+    root_doc = (data_dir / ".life-index" / "index-b" / "INDEX.md").read_text(encoding="utf-8")
+    assert "| 2026 | 0 | 1 | .life-index/index-b/Journals/2026/index.md |" in root_doc
+    year_doc = (data_dir / ".life-index" / "index-b" / "Journals" / "2026" / "index.md").read_text(
+        encoding="utf-8"
+    )
+    assert "| 2026-04 | 0 | 1 | .life-index/index-b/Journals/2026/04/index.md |" in year_doc
+    assert "| 2026-04-01 | Day story | Journals/2026/04/digest_2026-04-01.md | 1 |" in (
+        _month_doc_text(data_dir, "2026", "04")
+    )
+
+
+def test_deleting_the_last_digest_removes_the_obsolete_scope_docs(tmp_path, monkeypatch) -> None:
+    from tools.index_tree import materialize
+
+    data_dir = tmp_path / "Life-Index"
+    monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(data_dir))
+    digest = _digest_only_month(data_dir)
+    materialize.build_materialize_payload(date_from="2026-04", date_to="2026-04")
+    month_doc = data_dir / ".life-index" / "index-b" / "Journals" / "2026" / "04" / "index.md"
+    year_doc = data_dir / ".life-index" / "index-b" / "Journals" / "2026" / "index.md"
+    assert month_doc.exists() and year_doc.exists()
+
+    digest.unlink()
+
+    stale = materialize.build_freshness_payload(date_from="2026-04", date_to="2026-04")
+    assert stale["fresh"] is False
+    assert stale["removed_scopes"] == ["month:2026-04", "year:2026"]
+    assert stale["reasons"]["month:2026-04"] == "scope_removed"
+    assert stale["reasons"]["year:2026"] == "scope_removed"
+
+    ensured = materialize.build_ensure_payload(date_from="2026-04", date_to="2026-04")
+
+    assert ensured["fallback"]["used"] is False
+    assert ensured["freshness"]["fresh"] is True
+    assert ensured["materialized"]["unlinked_docs"] == [
+        ".life-index/index-b/Journals/2026/04/index.md",
+        ".life-index/index-b/Journals/2026/index.md",
+    ]
+    assert not month_doc.exists()
+    assert not year_doc.exists()
+    root_doc = (data_dir / ".life-index" / "index-b" / "INDEX.md").read_text(encoding="utf-8")
+    assert "Journals/2026/index.md" not in root_doc
