@@ -65,6 +65,7 @@ def _confirmed_relationships(
         item: dict[str, Any] = {
             "target": target["id"],
             "target_name": target["primary_name"],
+            "target_aliases": list(target.get("aliases", []) or []),
             "relation": relationship.get("relation"),
             "source": relationship.get("source", "system"),
             "created_at": relationship.get("created_at"),

@@ -165,6 +165,7 @@ def test_profile_by_id_returns_identity_relationships_mentions_and_stats(
         {
             "target": "actor-bob",
             "target_name": "Bob",
+            "target_aliases": [],
             "relation": "friend_of",
             "source": "user",
             "created_at": "2026-07-01T00:00:00+00:00",
@@ -433,3 +434,20 @@ def test_profile_legacy_schema_fails_closed_with_normalize_guidance(
         result["data"]["suggested_command"]
         == "life-index entity maintain --normalize --preview --json"
     )
+
+
+def test_profile_relationships_include_target_aliases(isolated_data_dir: Path) -> None:
+    entities = _profile_graph()
+    for entity in entities:
+        if entity["id"] == "actor-bob":
+            entity["aliases"] = ["Bobby", "B"]
+    save_entity_graph(entities, isolated_data_dir / "entity_graph.yaml")
+
+    result = _run_entity_profile(isolated_data_dir, "--id", "actor-alice")
+
+    assert result["success"] is True
+    assert len(result["data"]["relationships"]) == 1
+    rel = result["data"]["relationships"][0]
+    assert rel["target"] == "actor-bob"
+    assert rel["target_name"] == "Bob"
+    assert rel["target_aliases"] == ["Bobby", "B"]

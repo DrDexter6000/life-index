@@ -779,10 +779,15 @@ def test_alfred_role_playbook_is_the_sole_behavioral_ssot() -> None:
     assert "**默认 `fragment add`**" in alfred
     assert "绝不反问" in alfred
 
-    # Write-complete brake vs humanistic light interview (option-card exempt).
+    # Write-complete brake vs humanistic light interview (option-card exempt),
+    # plus anti-customer-service closing and on-demand entity graph lookup.
     assert "绝不追问标题、地点、天气、人物或标签" in alfred
     assert "人文轻访谈（豁免选项卡片）" in alfred
     assert "别问了" in alfred
+    assert "禁客服模板" in alfred
+    assert "留白收口" in alfred
+    assert "人物/昵称按需轻查图谱（不每回合硬查）" in alfred
+    assert "index-tree navigate --entity-neighbors" in alfred
 
     # Questioning neutrality for relation/privacy/identity choices.
     assert "推荐默认项" in alfred
@@ -868,10 +873,13 @@ def test_onboarding_playbook_structural_contract() -> None:
         "常驻城市",
         "`life-index entity --set-self --id <ENTITY_ID> --json`",
         "冷启动画像草案",
+        "journal_count >= 5",
+        "轻量可选邀请",
         "10–15 篇",
         "≤12 条",
     ):
         assert token in onboarding, f"ONBOARDING_PLAYBOOK.md missing deferred item: {token}"
+    assert "新库（`journal_count < 5`）或保守模式不主动推送" in onboarding
     assert "`life-index entity --set-self`" not in onboarding
     mode_line = next(line for line in onboarding.splitlines() if "相处模式（严格平权" in line)
     assert "称呼" not in mode_line

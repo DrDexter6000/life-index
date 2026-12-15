@@ -26,7 +26,7 @@
 - **称呼与沟通语气**：用户后续日常交代时再写入 `alfred.md`，不塞进首轮两问。
 - **常驻城市**：日常聊到、或首次显式写标题日志需要天气时，再记入 `user_profile.md`（见 [Profile playbook](PROFILE_PLAYBOOK.md)）。
 - **本人锚定**（老库且 `has_self_anchor == false`）：后续合适时机按 [Entity maintenance playbook](ENTITY_MAINTENANCE_PLAYBOOK.md) 提议 `life-index entity --set-self --id <ENTITY_ID> --json`。
-- **老库冷启动画像草案**（老库且 `user_profile.md` 不存在）：作为可选后续任务，经用户同意后再按 [Profile playbook](PROFILE_PLAYBOOK.md) 轻读精选 10–15 篇、出 ≤12 条草案，先给用户修改/确认再写入。
+- **老库冷启动画像草案**（老库且 `user_profile.md` 不存在）：绝不塞进首轮 2 问；当 `scan_complete == true` 且 `journal_count >= 5`、`user_profile.md` 缺失，且用户在首轮设置中选择了**亲密模式**时，在完成首轮 2 问（及定时配置，如有）的收尾处，**顺手发起一次轻量可选邀请**（用明确选项询问是否现在轻读旧记录起草初始画像，或以后边聊边建）。经用户同意后再按 [Profile playbook](PROFILE_PLAYBOOK.md) 轻读精选 10–15 篇、出 ≤12 条草案，先给用户修改/确认再写入；新库（`journal_count < 5`）或保守模式不主动推送。
 
 ## 4. 废除选项卡片合成假碎片（证据诚实红线）
 

@@ -39,6 +39,12 @@ cross-facet questions, magazine-style analysis, or an explicit `GROUNDED` /
    This operation only traverses explicit `entity_graph.yaml` edges and returns
    neighboring entities plus any edge-level supporting journal ids already
    present in the graph; it does not infer relationships or journal evidence.
+   When ordinary keyword search or conversation mentions a person or nickname
+   whose identity or relationship is incomplete in the retrieved text—or appears
+   to be an important person not yet recorded in the graph—optionally run a
+   lightweight `life-index entity profile --name "..." --json` or
+   `index-tree navigate --entity-neighbors` check on demand (do not mechanically
+   query the graph on every turn).
    If the response source is `journals`, use the returned fallback entry
    pointers directly.
    For clean facet count or enumeration questions, use `navigate`'s exhaustive

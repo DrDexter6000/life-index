@@ -7530,6 +7530,7 @@ life-index abstract --entities --json
       {
         "target": "actor-bob",
         "target_name": "Bob",
+        "target_aliases": [],
         "relation": "friend_of",
         "source": "user",
         "created_at": "2026-07-01T00:00:00+00:00",
@@ -7571,7 +7572,8 @@ without a 200-entry truncation cap, computes `stats` (`mention_count`,
 most 20 newest-first journal pointers for display. `user_profile` is included
 only when `identity.is_self` is `true` (runtime-derived, zero L1 storage).
 `relationships` includes confirmed outgoing edges whose target entity is also
-confirmed; candidate entities or candidate edges are excluded.
+confirmed (with `target_aliases` projecting the target entity's confirmed alias
+list); candidate entities or candidate edges are excluded.
 
 #### `entity audit --json`
 
