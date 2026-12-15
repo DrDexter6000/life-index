@@ -372,6 +372,7 @@ def main() -> None:
         epilog="""
 Examples:
     life-index search --query "重构"
+    life-index search --query "回国 OR 回家 OR 航班" --limit 0
     life-index search --query "重构" --level 3
     life-index search --topic work --project Life-Index
     life-index search --date-from 2026-01-01 --date-to 2026-03-04
@@ -379,7 +380,10 @@ Examples:
         """,
     )
 
-    parser.add_argument("--query", help="搜索关键词")
+    parser.add_argument(
+        "--query",
+        help='搜索关键词（支持大写 FTS5 布尔操作符，如 "词A OR 词B OR 词C" 做单次多词联合召回）',
+    )
     parser.add_argument("--topic", help="按主题过滤 (如 work, learn, life)")
     parser.add_argument("--year", type=int, help="L0 prefilter: restrict to year")
     parser.add_argument(

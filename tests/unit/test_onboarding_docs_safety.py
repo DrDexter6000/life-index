@@ -686,14 +686,16 @@ def test_skill_keeps_l0_role_card_with_all_safety_brakes() -> None:
     assert "[Onboarding playbook](references/ONBOARDING_PLAYBOOK.md)" in numbered[0]
 
     assert "`相处模式：`" in numbered[1]
-    assert "保守模式" in numbered[1]
+    assert "克制模式" in numbered[1]
+    assert "`相处模式：保守`" in numbered[1]
 
     assert "`fragment add`" in numbered[2]
-    assert "绝不追问标题、地点、天气、人物或标签" in numbered[2]
+    assert "既不刻意禁止聊起或询问，也不刻意要求必问" in numbered[2]
 
     assert "`相处模式：亲密`" in numbered[3]
+    assert "原则上不主动终结话题" in numbered[3]
+    assert "1–2 个" in numbered[3]
     assert "豁免选项卡片" in numbered[3]
-    assert "0 问" in numbered[3]
     assert "别问了" in numbered[3]
 
     assert "推荐默认项" in numbered[4]
@@ -779,13 +781,15 @@ def test_alfred_role_playbook_is_the_sole_behavioral_ssot() -> None:
     assert "**默认 `fragment add`**" in alfred
     assert "绝不反问" in alfred
 
-    # Write-complete brake vs humanistic light interview (option-card exempt),
-    # plus anti-customer-service closing and on-demand entity graph lookup.
-    assert "绝不追问标题、地点、天气、人物或标签" in alfred
-    assert "人文轻访谈（豁免选项卡片）" in alfred
+    # Write-complete brake (natural location/weather) vs intimate anchor
+    # proactivity (option-card exempt), plus anti-customer-service closing and
+    # on-demand entity graph lookup.
+    assert "既不刻意禁止聊起或询问，也不刻意要求必问" in alfred
+    assert "亲密主动引导与关怀（豁免选项卡片）" in alfred
+    assert "原则上不主动终结话题" in alfred
+    assert "多说两句" in alfred
     assert "别问了" in alfred
-    assert "禁客服模板" in alfred
-    assert "留白收口" in alfred
+    assert "禁客服模板收尾" in alfred
     assert "人物/昵称按需轻查图谱（不每回合硬查）" in alfred
     assert "index-tree navigate --entity-neighbors" in alfred
 
@@ -793,12 +797,13 @@ def test_alfred_role_playbook_is_the_sole_behavioral_ssot() -> None:
     assert "推荐默认项" in alfred
     assert "严禁标“推荐”" in alfred
 
-    # The single mode matrix with conservative fallback.
+    # The single mode matrix with restrained fallback (and legacy conservative compat).
     assert "`相处模式：亲密`" in alfred
+    assert "`相处模式：克制`" in alfred
     assert "`相处模式：保守`" in alfred
-    assert "未设置或读不到时一律按保守模式退化" in alfred
+    assert "未设置或读不到时一律按克制模式退化" in alfred
     for scenario in (
-        "记录后回应",
+        "记录与对话回应",
         "连发消息",
         "晚间整理稿",
         "沉默期关怀",
@@ -860,10 +865,12 @@ def test_onboarding_playbook_structural_contract() -> None:
     # Mode question is equal-standing; schedule question may carry a default.
     assert "相处模式（严格平权，严禁标“推荐”）" in onboarding
     assert "`相处模式：亲密`" in onboarding
+    assert "`相处模式：克制`" in onboarding
     assert "`相处模式：保守`" in onboarding
     assert "每日回顾节奏（操作类，可标推荐默认项）" in onboarding
     assert "21:00" in onboarding
     assert "轻量快速模型" in onboarding
+    assert "不要提前预读后续步骤才用到的手册" in onboarding
 
     # Deferred optional items stay out of the first round (including full
     # executable `--set-self --id <ENTITY_ID> --json` spelling, never bare
@@ -879,7 +886,7 @@ def test_onboarding_playbook_structural_contract() -> None:
         "≤12 条",
     ):
         assert token in onboarding, f"ONBOARDING_PLAYBOOK.md missing deferred item: {token}"
-    assert "新库（`journal_count < 5`）或保守模式不主动推送" in onboarding
+    assert "新库（`journal_count < 5`）或克制模式不主动推送" in onboarding
     assert "`life-index entity --set-self`" not in onboarding
     mode_line = next(line for line in onboarding.splitlines() if "相处模式（严格平权" in line)
     assert "称呼" not in mode_line
@@ -1072,7 +1079,7 @@ def test_profile_playbook_documents_user_profile_surface_and_stays_neutral() -> 
 
     # Mode handling: recognition prefixes + CLI non-interception, and the
     # behavioral matrix delegated to the Alfred role playbook.
-    for token in ("`相处模式：亲密`", "`相处模式：保守`", "不做语义或模式拦截"):
+    for token in ("`相处模式：亲密`", "`相处模式：克制`", "`相处模式：保守`", "不做语义或模式拦截"):
         assert token in profile, f"PROFILE_PLAYBOOK.md missing mode token: {token}"
     assert "由宿主按" in profile
     assert "[Alfred role playbook](ALFRED_ROLE.md) 执行" in profile
@@ -1152,8 +1159,11 @@ def test_skill_and_playbooks_route_user_profile_session_view() -> None:
 
     # Onboarding playbook: equal-standing mode choice, model/session options,
     # cold-start recognition.
-    for token in ("亲密模式", "保守模式", "相处模式", "严禁标“推荐”", "轻量快速模型"):
+    for token in ("亲密模式", "克制模式", "相处模式", "严禁标“推荐”", "轻量快速模型"):
         assert token in onboarding, f"ONBOARDING_PLAYBOOK.md missing onboarding token: {token}"
+    grounded = _read("references/GROUNDED_QUERY_PLAYBOOK.md")
+    assert "TERM1 OR TERM2 OR TERM3" in grounded
+    assert "not `candidates`" in grounded
     assert "life-index entity profile --id <self_entity_id> --json" in onboarding
     assert "冷启动" in onboarding
     assert 'data.checks[name="entity_graph"]' in onboarding

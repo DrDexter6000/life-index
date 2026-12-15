@@ -48,7 +48,8 @@ cross-facet questions, magazine-style analysis, or an explicit `GROUNDED` /
    If the response source is `journals`, use the returned fallback entry
    pointers directly.
    For clean facet count or enumeration questions, use `navigate`'s exhaustive
-   `count`, `entries`, and `entry_pointers` as the candidate/count source. Read
+   `count`, `entries`, and `entry_pointers` (note the list field is `entries`,
+   not `candidates`) as the candidate/count source. Read
    only the bounded journal entries needed to support the answer, such as
    boundary dates, representative rows, or entries that disambiguate a date
    gap. Do not restart with broad search after a successful exhaustive
@@ -96,6 +97,7 @@ For ordinary discovery, map the user's intent to deterministic parameters:
 | Last year's entries | `--date-from 2025-01-01 --date-to 2025-12-31` |
 | Entries about a person | `--people NAME` |
 | Entries containing a term | `--query "TERM"` |
+| Concept / multi-synonym recall (avoid serial single-word loops) | `--query "TERM1 OR TERM2 OR TERM3" --limit 0` (uppercase `OR` is passed directly to FTS5 and skips `min_hits` filtering, so one call covers a synonym group with a single `retrieval_coverage` check) |
 | Entries with a mood | `--mood MOOD` |
 | Entries for a project | `--project PROJECT` |
 | Literal / exact wording claim | `--query "TERM"` to locate candidates, then verify the exact text with `life-index journal get` / `journal batch-get` (`search` expands via the Entity Graph; `--no-semantic` is a deprecated no-op and does not disable expansion) |

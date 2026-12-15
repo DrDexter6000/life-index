@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import patch
 
 
@@ -494,3 +495,59 @@ class TestFTSEntityBoundary:
         )
         assert result2 == f"{self._TD} OR {self._JS}"
         assert was_segmented2 is False
+
+
+class TestMultiSynonymOrAndJiebaQuiet:
+    """M2.2 regressions: uppercase OR multi-synonym recall & quiet jieba logger."""
+
+    def test_jieba_module_sets_warning_log_level(self) -> None:
+        import logging
+
+        from tools.lib import chinese_tokenizer
+
+        chinese_tokenizer.reset_tokenizer_state()
+        jieba_mod = chinese_tokenizer._get_jieba_module()
+        assert jieba_mod.default_logger.level >= logging.WARNING
+
+    def test_search_help_documents_uppercase_or_syntax(self) -> None:
+        import subprocess
+        import sys
+
+        proc = subprocess.run(
+            [sys.executable, "-m", "tools.search_journals", "--help"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        assert proc.returncode == 0
+        assert "OR" in proc.stdout
+
+    def test_uppercase_or_query_recalls_multiple_synonyms_in_one_call(
+        self, isolated_data_dir: Path
+    ) -> None:
+        from tools.lib.search_index import update_index
+        from tools.search_journals.core import hierarchical_search
+
+        jdir = isolated_data_dir / "Journals" / "2026" / "04"
+        jdir.mkdir(parents=True, exist_ok=True)
+        (jdir / "life-index_2026-04-01_001.md").write_text(
+            "---\ntitle: Trip A\ndate: 2026-04-01\ntopic: [life]\n---\n\n计划下个月回国看家人。\n",
+            encoding="utf-8",
+        )
+        (jdir / "life-index_2026-04-02_001.md").write_text(
+            "---\ntitle: Trip B\ndate: 2026-04-02\ntopic: [life]\n---\n\n十月份回去治了牙齿。\n",
+            encoding="utf-8",
+        )
+        (jdir / "life-index_2026-04-03_001.md").write_text(
+            "---\ntitle: Unrelated\ndate: 2026-04-03\ntopic: [work]\n---\n\n今天写了一天代码。\n",
+            encoding="utf-8",
+        )
+        assert update_index(incremental=False)["success"] is True
+
+        res = hierarchical_search(query="回国 OR 回家 OR 回去")
+        assert res["success"] is True
+        assert res["retrieval_coverage"]["status"] == "complete"
+        titles = {item["title"] for item in res["merged_results"]}
+        assert {"Trip A", "Trip B"}.issubset(titles)
+        assert "Unrelated" not in titles

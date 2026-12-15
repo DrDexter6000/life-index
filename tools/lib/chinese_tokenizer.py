@@ -17,9 +17,10 @@ Design Decisions (Round 8 Phase 1):
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import importlib
-import contextlib
+import logging
 import re
 import sys
 import tempfile
@@ -188,6 +189,8 @@ def _get_jieba_module() -> Any:
     if _jieba_module is None:
         with contextlib.redirect_stdout(sys.stderr):
             _jieba_module = importlib.import_module("jieba")
+            if hasattr(_jieba_module, "setLogLevel"):
+                _jieba_module.setLogLevel(logging.WARNING)
     return _jieba_module
 
 
