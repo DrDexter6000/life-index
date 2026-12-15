@@ -132,4 +132,4 @@ life-index fragment add --data '{"text":"那天其实没下雨。","expressed_at
 - **不移动、不改写碎片。** `misfiled` 只是报告；要不要重新归档是用户的事。
 
 碎片本身的记录规则（原话原样、更正 note、读回）见
-[Fragment playbook](FRAGMENT_PLAYBOOK.md)。
+[Fragment playbook](FRAGMENT_PLAYBOOK.md)。晚间回顾的语气、`written_by` 署名与不催账政策见 [Alfred role playbook](ALFRED_ROLE.md)；每日定时的整理范围（只整当前归属日，最多近 1–2 天，绝不批量补写积压）见 [Onboarding playbook](ONBOARDING_PLAYBOOK.md)。

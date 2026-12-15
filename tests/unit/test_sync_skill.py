@@ -919,15 +919,79 @@ def test_sync_skill_default_source_root_falls_back_to_packaged_artifacts(
     assert "SKILL.md" in payload["data"]["copied"]
     assert (target / "SKILL.md").is_file()
     assert sorted(path.name for path in (target / "references").glob("*.md")) == [
+        "ALFRED_ROLE.md",
         "DIGEST_PLAYBOOK.md",
         "ENTITY_MAINTENANCE_PLAYBOOK.md",
         "FRAGMENT_PLAYBOOK.md",
         "GROUNDED_QUERY_PLAYBOOK.md",
+        "ONBOARDING_PLAYBOOK.md",
         "PHOTO_IMPORT_REVIEW_PLAYBOOK.md",
         "PROFILE_PLAYBOOK.md",
         "STEWARD_PLAYBOOK.md",
         "WEATHER_FLOW.md",
     ]
+
+
+def test_sync_skill_install_delivers_role_and_onboarding_playbooks_byte_identical(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    """M2: fresh install and overwrite upgrade deliver the new role layer.
+
+    ``sync-skill --install`` from this checkout must deliver ALFRED_ROLE.md
+    and ONBOARDING_PLAYBOOK.md alongside the four purified tool playbooks,
+    each byte-identical to its canonical source — both on a fresh host slot
+    and on an overwrite upgrade over an older slot with stale playbook bytes.
+    """
+    from tools.sync_skill import install_target_from_host_home, sync_skill_artifacts
+
+    playbook_names = (
+        "ALFRED_ROLE.md",
+        "ONBOARDING_PLAYBOOK.md",
+        "STEWARD_PLAYBOOK.md",
+        "PROFILE_PLAYBOOK.md",
+        "FRAGMENT_PLAYBOOK.md",
+        "DIGEST_PLAYBOOK.md",
+    )
+    monkeypatch.setattr("tools.sync_skill.resolve_console_launcher", lambda: None)
+    monkeypatch.setattr("tools.sync_skill.get_program_commit", lambda: "a" * 40)
+
+    # Fresh install: a brand-new host slot gets every playbook byte-identical.
+    fresh_target = install_target_from_host_home(tmp_path / ".fresh-host")
+    fresh_payload = sync_skill_artifacts(
+        source_root=REPO_ROOT, target_dir=fresh_target, install=True
+    )
+    assert fresh_payload["success"] is True
+    assert fresh_payload["data"]["status"] == "installed"
+    # SKILL.md is delivered through a text write (platform newline translation
+    # applies on Windows); content equality is checked on normalized text.
+    assert (fresh_target / "SKILL.md").read_text(encoding="utf-8") == (
+        REPO_ROOT / "SKILL.md"
+    ).read_text(encoding="utf-8")
+    for name in playbook_names:
+        delivered = fresh_target / "references" / name
+        assert delivered.is_file(), f"fresh install missing references/{name}"
+        # references are copied byte-for-byte with shutil.copy2.
+        assert delivered.read_bytes() == (REPO_ROOT / "references" / name).read_bytes()
+
+    # Overwrite upgrade: an older slot with stale playbook bytes converges.
+    old_target = install_target_from_host_home(tmp_path / ".old-host")
+    (old_target / "references").mkdir(parents=True)
+    for name in playbook_names:
+        (old_target / "references" / name).write_text("# stale playbook\n", encoding="utf-8")
+    (old_target / "SKILL.md").write_text("# very old skill\n", encoding="utf-8")
+
+    upgrade_payload = sync_skill_artifacts(
+        source_root=REPO_ROOT, target_dir=old_target, install=True
+    )
+    assert upgrade_payload["success"] is True
+    assert upgrade_payload["data"]["status"] == "synced"
+    for name in playbook_names:
+        delivered = old_target / "references" / name
+        assert delivered.read_bytes() == (REPO_ROOT / "references" / name).read_bytes()
+    upgraded_skill = (old_target / "SKILL.md").read_text(encoding="utf-8")
+    assert "# very old skill" not in upgraded_skill
+    assert "## L0 角色卡（默认管家 Alfred · 全部刹车在 L0）" in upgraded_skill
 
 
 def test_sync_skill_default_source_root_ignores_cwd_decoy_in_installed_layout(

@@ -73,3 +73,7 @@ life-index fragment note --data '{"path":"<目标 rel_path>","expect_id":"<目�
    出现时说明 note 区损坏——原话仍完整可读，把文件与该标志告诉用户，不要自行
    修复或重试 `fragment note`（它会拒绝）。
 7. `edit` 永远改不了 `notes_boundary`，也不改原话；更正只有 `fragment note` 一条路。
+
+## 记录后的行为边界（指针）
+
+碎片落盘后的确认、轻访谈与连发收拢行为见 [Alfred role playbook](ALFRED_ROLE.md)；点选选项卡片（没有用户自由原话）时**严禁合成假碎片**塞进 `fragment add`，存证规则见 [Onboarding playbook](ONBOARDING_PLAYBOOK.md)。

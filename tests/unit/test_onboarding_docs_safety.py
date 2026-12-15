@@ -664,89 +664,367 @@ def test_api_marks_retired_entity_primitives_as_removed_with_replacements() -> N
     assert "`entity maintain --delete --id ENTITY_ID --preview --json`" in api
 
 
-def test_steward_playbook_covers_first_time_onboarding_schedule_and_entity_split() -> None:
-    """Regression: Steward playbook guides first-time onboarding, global
-    options-with-recommendation questioning, safe runtime-neutral scheduler
-    setup, new-host schedule readiness, and the soft-profile vs Entity Graph
-    collaboration split without hardcoding host-specific schedulers.
+def test_skill_keeps_l0_role_card_with_all_safety_brakes() -> None:
+    """M2: SKILL.md opens with the 6-line L0 Role Card carrying every brake.
+
+    The card sits right after the pinned HOST-AGENT-ROUTING SSOT block and
+    links the two new playbooks; the stale abstract command surface and the
+    deprecated `--semantic*` route row are gone while the pinned SSOT blocks,
+    the grounded-query link count, and the generate-index rebuild row stay.
     """
     skill = _read("SKILL.md")
-    playbook = _read("references/STEWARD_PLAYBOOK.md")
-    digest_playbook = _read("references/DIGEST_PLAYBOOK.md")
+    lines = skill.splitlines()
 
-    assert len(skill.splitlines()) <= 290
-    assert "Onboarding 与定时前提检查" in skill
+    assert len(lines) <= 290
+    card = _skill_section(skill, "## L0 角色卡（默认管家 Alfred · 全部刹车在 L0）")
+    numbered = [line for line in card.splitlines() if re.match(r"^[1-6]\. \*\*", line)]
+    assert len(numbered) == 6, "L0 Role Card must carry exactly 6 brake lines"
+
+    assert "steward show --view session" in numbered[0]
+    assert "user-profile show --view session" in numbered[0]
+    assert "[Onboarding playbook](references/ONBOARDING_PLAYBOOK.md)" in numbered[0]
+
+    assert "`相处模式：`" in numbered[1]
+    assert "保守模式" in numbered[1]
+
+    assert "`fragment add`" in numbered[2]
+    assert "绝不追问标题、地点、天气、人物或标签" in numbered[2]
+
+    assert "`相处模式：亲密`" in numbered[3]
+    assert "豁免选项卡片" in numbered[3]
+    assert "0 问" in numbered[3]
+    assert "别问了" in numbered[3]
+
+    assert "推荐默认项" in numbered[4]
+    assert "选项卡片" in numbered[4]
+    assert "自主回答" in numbered[4]
+    assert "严禁标推荐" in numbered[4]
+
+    assert "[Alfred role playbook](references/ALFRED_ROLE.md)" in numbered[5]
+
+    # The questioning guardrail bullet stays consistent with the L0 card while
+    # keeping its pinned tokens.
     assert "提问必给选项与推荐" in skill
     assert "推荐默认项" in skill
     assert "选项卡片" in skill
     assert "自主回答" in skill
+    assert "严禁标推荐" in skill
 
+    # Stale abstract-command surface is removed; index rebuilds and
+    # host-authored narrative summaries are named explicitly.
+    assert "auto weather" not in skill
+    assert "### 工作流4: 生成摘要" not in skill
+    assert "`life-index abstract`" not in skill
+    assert "`life-index generate-index`" in skill
+    assert "确定性证据撰写" in skill
+
+    # Pinned SSOT blocks and the grounded-query progressive disclosure count.
+    for marker in (
+        "<!-- PLATFORM-SSOT:HOST-AGENT-ROUTING:START -->",
+        "<!-- PLATFORM-SSOT:HOST-AGENT-ROUTING:END -->",
+        "<!-- GROUNDED_QUERY_SKILL_START -->",
+        "<!-- GROUNDED_QUERY_SKILL_END -->",
+        "<!-- PLATFORM-SSOT:SYNTHESIZE-TRANSITION:START -->",
+        "<!-- PLATFORM-SSOT:SYNTHESIZE-TRANSITION:END -->",
+    ):
+        assert marker in skill, f"SKILL.md lost pinned SSOT marker: {marker}"
+    playbook_link = "[Full grounded query playbook](references/GROUNDED_QUERY_PLAYBOOK.md)"
+    assert skill.count(playbook_link) == 2
+
+    # The two new playbooks are linked from SKILL.md and exist on disk.
+    assert "references/ALFRED_ROLE.md" in skill
+    assert "references/ONBOARDING_PLAYBOOK.md" in skill
+    assert (REPO_ROOT / "references" / "ALFRED_ROLE.md").is_file()
+    assert (REPO_ROOT / "references" / "ONBOARDING_PLAYBOOK.md").is_file()
+
+
+def test_alfred_role_playbook_is_the_sole_behavioral_ssot() -> None:
+    """M2: references/ALFRED_ROLE.md is the sole Alfred behavioral SSOT.
+
+    It must stay <=120 lines, ship byte-identical in the packaged mirror, own
+    the three-file subject table, the record-routing ruler, the write-complete
+    vs light-interview brakes, the no-recommendation neutrality rule, the
+    single intimacy/conservative mode matrix, the stateless silence-care
+    cadence (never a day-28 knock), the home-city rule, and the host
+    degradation table.
+    """
+    alfred = _read("references/ALFRED_ROLE.md")
+    mirror = REPO_ROOT / "tools" / "_skill_artifacts" / "references" / "ALFRED_ROLE.md"
+    assert mirror.read_bytes() == alfred.encode("utf-8")
+
+    assert len(alfred.splitlines()) <= 120
+
+    # Three-file subject ownership table (repo-wide SSOT).
     for token in (
-        "## 首次见面与新宿主检查（Onboarding & Schedule Readiness）",
-        "### 通用提问风格（适用所有互动，不限于首次见面）",
-        "非开放性问题必给选项与推荐",
-        "不问机器已经知道的事",
+        "**用户这个人**",
+        "**管家如何服务与当前待办**",
+        "**硬身份、稳定别名与人际/项目/地点关系网**",
+        "user_profile.md",
+        "alfred.md",
+        "entity_graph.yaml",
+        "`Entities/<entity_id>.md`",
+        "is_self",
+        "`life-index user-profile`",
+        "`life-index steward`",
+        "`life-index entity profile`",
+    ):
+        assert token in alfred, f"ALFRED_ROLE.md missing subject-split token: {token}"
+
+    # Record routing ruler: default to fragments, never ask fragment-vs-journal.
+    assert "一律 `fragment add`" in alfred
+    assert "**默认 `fragment add`**" in alfred
+    assert "绝不反问" in alfred
+
+    # Write-complete brake vs humanistic light interview (option-card exempt).
+    assert "绝不追问标题、地点、天气、人物或标签" in alfred
+    assert "人文轻访谈（豁免选项卡片）" in alfred
+    assert "别问了" in alfred
+
+    # Questioning neutrality for relation/privacy/identity choices.
+    assert "推荐默认项" in alfred
+    assert "严禁标“推荐”" in alfred
+
+    # The single mode matrix with conservative fallback.
+    assert "`相处模式：亲密`" in alfred
+    assert "`相处模式：保守`" in alfred
+    assert "未设置或读不到时一律按保守模式退化" in alfred
+    for scenario in (
+        "记录后回应",
+        "连发消息",
+        "晚间整理稿",
+        "沉默期关怀",
+        "沉默后回归",
+        "用户画像维护",
+    ):
+        assert scenario in alfred, f"ALFRED_ROLE.md mode matrix missing scenario: {scenario}"
+
+    # Stateless silence-care cadence: 1-7 daily, 14/21 weekly, 30/60/90
+    # monthly; day 28 must never appear as a knock day.
+    cadence = alfred.split("## 6. 无状态沉默期关怀节奏表", 1)[1].split("## 7.", 1)[0]
+    for day in ("第 `1–7` 天", "第 `14、21` 天", "第 `30、60、90…` 天"):
+        assert day in cadence, f"silence cadence missing tier: {day}"
+    day_cells = [row.split("|")[1] for row in cadence.splitlines() if row.startswith("| 第")]
+    mentioned_days = set()
+    for cell in day_cells:
+        mentioned_days.update(int(value) for value in re.findall(r"\d+", cell))
+    assert mentioned_days == {1, 7, 14, 21, 30, 60, 90}
+    assert 28 not in mentioned_days, "day 28 must not be a silence-care knock day"
+    assert "days_since_last_journal" in cadence
+
+    # Home city is user data in user_profile.md, never a config edit; and
+    # fragment add never smuggles a default location.
+    assert "常驻城市" in alfred
+    assert "user-profile write" in alfred
+    assert "绝不给 `fragment add` 偷渡默认地点" in alfred
+
+    # Host degradation table.
+    for token in ("无定时调度能力", "无结构化选项卡片", "宁可静音"):
+        assert token in alfred
+
+
+def test_onboarding_playbook_structural_contract() -> None:
+    """M2: references/ONBOARDING_PLAYBOOK.md owns first-meeting/new-host flow.
+
+    Business-first Scenario B, at most 2 opening questions (mode question
+    strictly equal-standing, schedule question operational), deferred optional
+    items, the no-fake-fragment evidence red line, all four scheduler safety
+    red lines, and the natural calendar day with zero config-file reading.
+    """
+    onboarding = _read("references/ONBOARDING_PLAYBOOK.md")
+    mirror = REPO_ROOT / "tools" / "_skill_artifacts" / "references" / "ONBOARDING_PLAYBOOK.md"
+    assert mirror.read_bytes() == onboarding.encode("utf-8")
+
+    # Business-first Scenario B.
+    assert "先 100% 认真办完当次请求" in onboarding
+
+    # Scenario A: strictly <=2 opening questions, no mandatory-prerequisite claim.
+    assert "严格最多 2 问" in onboarding
+    assert "绝不塞进首轮 2 问" in onboarding
+    assert "必须前提" not in onboarding
+
+    # Mode question is equal-standing; schedule question may carry a default.
+    assert "相处模式（严格平权，严禁标“推荐”）" in onboarding
+    assert "`相处模式：亲密`" in onboarding
+    assert "`相处模式：保守`" in onboarding
+    assert "每日回顾节奏（操作类，可标推荐默认项）" in onboarding
+    assert "21:00" in onboarding
+    assert "轻量快速模型" in onboarding
+
+    # Deferred optional items stay out of the first round.
+    for token in (
+        "常驻城市",
+        "`life-index entity --set-self`",
+        "冷启动画像草案",
+        "10–15 篇",
+        "≤12 条",
+    ):
+        assert token in onboarding, f"ONBOARDING_PLAYBOOK.md missing deferred item: {token}"
+
+    # Quiet read-only pre-flight and existing-user recognition.
+    for token in (
         "has_self_anchor",
+        "self_entity_id",
+        "life-index entity profile --id <self_entity_id> --json",
+        "entity_graph.self_entity_id",
         "exists: false",
-        "场景 A",
-        "场景 B",
-        "先 100% 认真办完当次请求",
-        "21:00",
-        "day_boundary",
-        "### 2. 每日回顾定时任务配置红线（适用所有支持定时的宿主）",
+        "life-index health --json",
+        "user-profile show --view session",
+    ):
+        assert token in onboarding, f"ONBOARDING_PLAYBOOK.md missing pre-flight token: {token}"
+
+    # Option-card picks never synthesize fake user fragments.
+    assert "严禁拼凑或合成一条假的用户原话塞进 `fragment add`" in onboarding
+    assert "inferred" in onboarding
+
+    # All four scheduler safety red lines.
+    for token in (
         "绝不硬编码带版本号或临时提交哈希的可执行路径",
         "严格限定每日整理范围",
+        "最多近 1–2 天",
         "试跑方式必须与定时落盘配置完全一致",
-        "life-index digest pending",
-        "life-index health --json",
-        "life-index entity --set-self",
-        "life-index entity profile",
-        "Entities/<entity_id>.md",
-        "entity_graph.yaml",
-        "ENTITY_MAINTENANCE_PLAYBOOK.md",
+        "由用户本人确认启用",
+        "`LAUNCHER.json`",
     ):
-        assert token in playbook, f"STEWARD_PLAYBOOK.md missing onboarding token: {token}"
+        assert token in onboarding, f"ONBOARDING_PLAYBOOK.md missing scheduler red line: {token}"
 
-    assert "最多近 1–2 天" in digest_playbook
+    # Natural calendar day; zero config-file reading or legacy boundary hints.
+    assert "自然日历日" in onboarding
+    assert "`00:00`" in onboarding
+    assert "无需设置任何 `day_boundary`" in onboarding
+    assert "config.yaml" not in onboarding
+    assert ".life-index" not in onboarding
+    assert "04:00" not in onboarding
 
-    # Runtime portability (CHARTER §1.12): never hardcode host-specific scheduler commands.
-    lowered = playbook.lower()
-    for host_specific in ("agentapi", "sidecars", "crontab", "hermes", "openclaw"):
-        assert (
-            host_specific not in lowered
-        ), f"STEWARD_PLAYBOOK.md must stay runtime-neutral (found {host_specific!r})"
+
+def test_steward_playbook_delegates_onboarding_and_role_policy() -> None:
+    """M2 anti-duplication: STEWARD_PLAYBOOK.md is the pure alfred.md contract.
+
+    Onboarding, scheduler red lines and role policy are delegated to
+    ONBOARDING_PLAYBOOK.md / ALFRED_ROLE.md via a pointer section instead of
+    the retired duplication, while the storage/transaction contract stays
+    100% intact.
+    """
+    steward = _read("references/STEWARD_PLAYBOOK.md")
+    mirror = REPO_ROOT / "tools" / "_skill_artifacts" / "references" / "STEWARD_PLAYBOOK.md"
+    assert mirror.read_bytes() == steward.encode("utf-8")
+
+    # The retired duplication is gone; delegation pointers are in.
+    assert "## 首次见面与新宿主检查" not in steward
+    assert "每日回顾定时任务配置红线" not in steward
+    assert "场景 A" not in steward
+    assert "场景 B" not in steward
+    assert "## 角色、首次见面与分工指针" in steward
+    assert "[Onboarding playbook](ONBOARDING_PLAYBOOK.md)" in steward
+    assert "[Alfred role playbook](ALFRED_ROLE.md)" in steward
+    assert "[Profile playbook](PROFILE_PLAYBOOK.md)" in steward
+
+    # Pure alfred.md storage/transaction contract stays intact.
+    for token in (
+        "steward show --view session",
+        "user-profile show --view session",
+        "`expected_sha256`",
+        "`withdrawn`",
+        "E1000",
+        "E1001",
+        "E1002",
+        "E1003",
+        "`source_state`",
+        "hand_created",
+        " ⤷ ",
+    ):
+        assert token in steward, f"STEWARD_PLAYBOOK.md lost storage token: {token}"
+
+    # No config reading, no legacy boundary hint, runtime neutral.
+    assert "config.yaml" not in steward
+    assert ".life-index" not in steward
+    assert "04:00" not in steward
+
+
+def test_fragment_and_digest_playbooks_point_to_role_and_onboarding() -> None:
+    """M2: FRAGMENT/DIGEST playbooks stay pure and delegate behavior by pointer."""
+    fragment = _read("references/FRAGMENT_PLAYBOOK.md")
+    digest = _read("references/DIGEST_PLAYBOOK.md")
+    artifacts = REPO_ROOT / "tools" / "_skill_artifacts" / "references"
+    assert (artifacts / "FRAGMENT_PLAYBOOK.md").read_bytes() == fragment.encode("utf-8")
+    assert (artifacts / "DIGEST_PLAYBOOK.md").read_bytes() == digest.encode("utf-8")
+
+    # Fragment: post-write behavior and the no-fake-fragment rule are pointers;
+    # the fragment note contract stays pinned.
+    assert "[Alfred role playbook](ALFRED_ROLE.md)" in fragment
+    assert "[Onboarding playbook](ONBOARDING_PLAYBOOK.md)" in fragment
+    assert "严禁合成假碎片" in fragment
+    assert "`journal get` 输出顶层的 `id`" in fragment
+    assert "metadata.id" not in fragment
+
+    # Digest: tone/attribution and scheduler-scope pointers; the 1-2-day
+    # scheduler scope and the scan contract stay intact.
+    assert "[Alfred role playbook](ALFRED_ROLE.md)" in digest
+    assert "[Onboarding playbook](ONBOARDING_PLAYBOOK.md)" in digest
+    assert "`written_by`" in digest
+    assert "最多近 1–2 天" in digest
+    assert "conflict_scan_incomplete" in digest
+
+
+def test_all_reference_playbooks_stay_runtime_neutral() -> None:
+    """M2: runtime neutrality covers every delivered reference, new ones too."""
+    for path in sorted((REPO_ROOT / "references").rglob("*.md")):
+        lowered = path.read_text(encoding="utf-8").lower()
+        for host_specific in ("agentapi", "sidecars", "crontab", "hermes", "openclaw"):
+            assert (
+                host_specific not in lowered
+            ), f"references/{path.name} must stay runtime-neutral (found {host_specific!r})"
+
+
+def _skill_section(text: str, heading: str) -> str:
+    """Return one SKILL.md section: from `heading` to the next heading or rule."""
+    start = text.index(heading)
+    ends = [
+        pos for pos in (text.find("\n## ", start + 1), text.find("\n---", start + 1)) if pos != -1
+    ]
+    end = min(ends) if ends else len(text)
+    return text[start:end]
 
 
 def test_profile_playbook_documents_user_profile_surface_and_stays_neutral() -> None:
-    """Regression: PROFILE_PLAYBOOK.md covers the user-profile command surface.
+    """Regression (M2): PROFILE_PLAYBOOK.md is the pure user_profile.md contract.
 
-    The playbook documents the three-file subject split, the four entry
-    sections, the pending date slot and the 80-item long_reference cap, both
-    user-chosen intimacy modes, and the legacy cold-start draft flow, while
-    staying runtime-neutral (no host-specific names, dev-mode command
-    spellings, or repo docs/ pointers) like every delivered reference.
+    The playbook keeps the short section-subject boundary note, the four entry
+    sections, the pending date slot and the 80-item long_reference cap, the
+    mode recognition prefixes with CLI non-interception plus behavioral
+    delegation to ALFRED_ROLE.md, the home-city storage rule, and the legacy
+    cold-start draft flow — with no duplicated subject table or mode-matrix
+    prose — while staying runtime-neutral like every delivered reference.
     """
     profile = _read("references/PROFILE_PLAYBOOK.md")
+    mirror = REPO_ROOT / "tools" / "_skill_artifacts" / "references" / "PROFILE_PLAYBOOK.md"
+    assert mirror.read_bytes() == profile.encode("utf-8")
     flattened = " ".join(profile.split())
 
-    # Three-file subject split: profile vs steward vs entity graph, plus the
-    # runtime-derived pointers that must never be hand-copied into the file.
+    # Short subject-boundary note keeps the three standing docs distinct and
+    # delegates the repo-wide table to the Alfred role playbook.
     for token in (
         "user_profile.md",
         "alfred.md",
         "entity_graph.yaml",
         "self_entity_id",
         "entity_graph_hint",
+        "is_self",
     ):
         assert token in profile, f"PROFILE_PLAYBOOK.md missing subject-split token: {token}"
     assert "**用户这个人**" in profile
-    assert "**管家如何服务与当前待办**" in profile
-    assert "**硬身份、稳定别名与人际/项目关系网**" in profile
+    assert "全仓唯一主语分工表见" in profile
+    assert "[Alfred role playbook](ALFRED_ROLE.md)" in profile
+    assert "**管家如何服务与当前待办**：" not in profile  # full table duplicated no more
+    assert "**硬身份、稳定别名与人际/项目关系网**" not in profile
 
-    # Four entry sections and the habit-vs-condition routing rule.
+    # Four entry sections, the habit-vs-condition routing rule, and the
+    # home-city storage rule (identity/preferences, never a config edit).
     for section in ("`identity`", "`preferences`", "`wellbeing`", "`focus`"):
         assert section in profile, f"PROFILE_PLAYBOOK.md missing section: {section}"
     assert "是习惯进 `preferences`，是状况进 `wellbeing`" in flattened
+    assert "常驻城市" in profile
+    assert "user-profile write" in profile
+    assert "不改配置文件" in profile
 
     # Line grammar: pending date slot, four sources, 80-item soft cap.
     assert "- <8位小写hex> <文本> ⤷ <日期槽> ⤷ <来源>" in profile
@@ -756,15 +1034,13 @@ def test_profile_playbook_documents_user_profile_surface_and_stays_neutral() -> 
     assert "long: true" in profile
     assert ".revisions/" in profile
 
-    # Both user-chosen intimacy modes plus the fixed recognition prefixes.
-    for token in (
-        "亲密模式",
-        "保守模式",
-        "`相处模式：亲密`",
-        "`相处模式：保守`",
-        "平权",
-    ):
-        assert token in profile, f"PROFILE_PLAYBOOK.md missing intimacy-mode token: {token}"
+    # Mode handling: recognition prefixes + CLI non-interception, and the
+    # behavioral matrix delegated to the Alfred role playbook.
+    for token in ("`相处模式：亲密`", "`相处模式：保守`", "不做语义或模式拦截"):
+        assert token in profile, f"PROFILE_PLAYBOOK.md missing mode token: {token}"
+    assert "由宿主按" in profile
+    assert "[Alfred role playbook](ALFRED_ROLE.md) 执行" in profile
+    assert "允许全面感知并记录用户的脾性特征" not in profile  # matrix prose delegated
 
     # Shared baseline: real evidence only; the Fast pulse is never persisted.
     assert "绝不编造" in profile
@@ -791,18 +1067,17 @@ def test_profile_playbook_documents_user_profile_surface_and_stays_neutral() -> 
         assert token not in profile, f"forbidden command spelling {token!r} in PROFILE_PLAYBOOK.md"
 
 
-def test_skill_and_steward_playbook_route_user_profile_session_view() -> None:
-    """Regression: SKILL.md and STEWARD_PLAYBOOK.md route session start and
-    onboarding through the user-profile session view.
+def test_skill_and_playbooks_route_user_profile_session_view() -> None:
+    """Regression (M2): session start routes through the profile session view.
 
     SKILL.md keeps its line budget and carries the session-start pairing, the
-    backup canonical-source list, and the playbook link; STEWARD_PLAYBOOK.md
-    pairs session start with the profile session view and asks the intimacy
-    mode (equal standing) plus the entity-profile cold-start recognition
-    check during onboarding.
+    backup canonical-source list, and the playbook links; STEWARD_PLAYBOOK.md
+    keeps the session pairing, and ONBOARDING_PLAYBOOK.md owns the equal-
+    standing mode question plus the entity-profile recognition check.
     """
     skill = _read("SKILL.md")
     steward = _read("references/STEWARD_PLAYBOOK.md")
+    onboarding = _read("references/ONBOARDING_PLAYBOOK.md")
 
     assert (REPO_ROOT / "references" / "PROFILE_PLAYBOOK.md").is_file()
     assert len(skill.splitlines()) <= 290
@@ -827,16 +1102,19 @@ def test_skill_and_steward_playbook_route_user_profile_session_view() -> None:
         < canonical_line.index("`.revisions/`")
     )
 
-    # Steward playbook: session pairing, onboarding mode choice, cold start.
+    # Steward playbook: session pairing stays; role policy is delegated.
     assert "life-index steward show --view session" in steward
     assert "life-index user-profile show --view session" in steward
     assert "PROFILE_PLAYBOOK.md" in steward
-    for token in ("亲密模式", "保守模式", "相处模式", "平权自选", "轻量快速模型"):
-        assert token in steward, f"STEWARD_PLAYBOOK.md missing onboarding token: {token}"
-    assert "life-index entity profile --id <self_entity_id> --json" in steward
-    assert "冷启动" in steward
-    assert "entity_graph.self_entity_id" in steward
-    assert "返回里的 `self_entity_id` 供下一项使用" not in steward
+    assert "ALFRED_ROLE.md" in steward
+
+    # Onboarding playbook: equal-standing mode choice, model/session options,
+    # cold-start recognition.
+    for token in ("亲密模式", "保守模式", "相处模式", "严禁标“推荐”", "轻量快速模型"):
+        assert token in onboarding, f"ONBOARDING_PLAYBOOK.md missing onboarding token: {token}"
+    assert "life-index entity profile --id <self_entity_id> --json" in onboarding
+    assert "冷启动" in onboarding
+    assert "entity_graph.self_entity_id" in onboarding
 
     # Regression for friction 2026-12-14_1625: PROFILE_PLAYBOOK index-tree flags
     # must match the real CLI (--from/--to), never non-existent --level/--range.
@@ -848,19 +1126,21 @@ def test_skill_and_steward_playbook_route_user_profile_session_view() -> None:
     assert "discover --range" not in profile
 
 
-def test_digest_and_steward_playbooks_teach_natural_day_and_no_config_reading() -> None:
-    """Regression (sol audit 3): day digests use the natural calendar day.
+def test_digest_and_onboarding_playbooks_teach_natural_day_and_no_config_reading() -> None:
+    """Regression (sol audit 3, M2-migrated): natural calendar day only.
 
     DIGEST_PLAYBOOK.md no longer describes a default ``04:00`` day boundary
     and its ``pending`` / ``digest_problems`` bullets match the tool's actual
-    triggers; STEWARD_PLAYBOOK.md neither recommends ``digest.day_boundary``
-    nor tells the agent to read ``.life-index/config.yaml`` during onboarding.
-    Both delivered mirrors stay byte-identical to their canonical references.
+    triggers; the natural-day / zero-config teaching now lives in
+    ONBOARDING_PLAYBOOK.md, and STEWARD_PLAYBOOK.md neither reads config files
+    nor recommends a boundary. Delivered mirrors stay byte-identical.
     """
     digest_playbook = _read("references/DIGEST_PLAYBOOK.md")
+    onboarding = _read("references/ONBOARDING_PLAYBOOK.md")
     steward = _read("references/STEWARD_PLAYBOOK.md")
     artifacts = REPO_ROOT / "tools" / "_skill_artifacts" / "references"
     assert (artifacts / "DIGEST_PLAYBOOK.md").read_bytes() == digest_playbook.encode("utf-8")
+    assert (artifacts / "ONBOARDING_PLAYBOOK.md").read_bytes() == onboarding.encode("utf-8")
     assert (artifacts / "STEWARD_PLAYBOOK.md").read_bytes() == steward.encode("utf-8")
 
     # No default 04:00 boundary: new digests use the natural calendar day,
@@ -881,13 +1161,18 @@ def test_digest_and_steward_playbooks_teach_natural_day_and_no_config_reading() 
     assert "放错位置" in digest_playbook
     assert "同一天多份" in digest_playbook
 
-    # Steward onboarding: no direct config-file reading, no 04:00
-    # recommendation, and an explicit "no day-boundary setup needed" note.
+    # Onboarding owns the natural-day teaching: no config-file reading, no
+    # 04:00 recommendation, an explicit "no day-boundary setup needed" note.
+    assert "自然日历日" in onboarding
+    assert "无需设置任何 `day_boundary`" in onboarding
+    assert "config.yaml" not in onboarding
+    assert ".life-index" not in onboarding
+    assert "04:00" not in onboarding
+
+    # Steward stays config-free too.
     assert "config.yaml" not in steward
     assert ".life-index" not in steward
     assert "04:00" not in steward
-    assert "自然日历日" in steward
-    assert "无需设置任何 `day_boundary`" in steward
 
 
 def test_skill_documents_raw_fragment_edit_rules_with_byte_identical_mirror() -> None:
