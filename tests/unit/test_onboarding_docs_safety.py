@@ -835,11 +835,16 @@ def test_alfred_role_playbook_is_the_sole_behavioral_ssot() -> None:
     assert 28 not in mentioned_days, "day 28 must not be a silence-care knock day"
     assert "days_since_last_journal" in cadence
 
-    # Home city is user data in user_profile.md, never a config edit; and
-    # fragment add never smuggles a default location.
+    # Home city is user data in user_profile.md, never a config edit; fragment
+    # add never smuggles a default location; digest proposes day-level location
+    # via the 3-tier priority + default on-demand weather (persist first, confirm
+    # naturally, rewrite on correction), and evening replies ban report headings.
     assert "常驻城市" in alfred
     assert "user-profile write" in alfred
     assert "绝不给 `fragment add` 偷渡默认地点" in alfred
+    assert "三档地点提案与按需天气" in alfred
+    assert "先主动落盘" in alfred
+    assert "公文汇报体" in alfred
 
     # Host degradation table.
     for token in ("无定时调度能力", "无结构化选项卡片", "宁可静音"):

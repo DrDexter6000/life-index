@@ -73,7 +73,7 @@
      "date": "2026-03-07",
      "body": "## 一天的开头\n\n> 今天下雨了，我带了伞。\n> 〔15c1cf2c〕\n",
      "title": "雨天的暂停（可选描述字段，全部 9 个见下一节）",
-     "mood": ["calm"],
+     "mood": ["平静"],
      "topic": ["life"],
      "written_by": {"persona": "host-agent", "model": "<模型名，可选>"},
      "snapshot": { "...": "digest prepare 返回的 snapshot，原样粘贴" }
@@ -119,15 +119,20 @@
 
 - 这些字段是**你署名的描述**，不是用户原话：携带任意一个时必须同时给 `written_by`
   （否则 `E0001`）。Core 只校验形状并原样存读，绝不推断、修改或拥有这些解释。
-  事实字段（当天天气、位置）只能取自 `digest prepare` 的
-  `fragments[].weather` / `fragments[].location`（碎片里存了就原样用），其余是你
-  自己的概括。晚间的 `weather` 也可以按需补取：当天地点已知时，按
-  [Weather flow](WEATHER_FLOW.md) 查询当天天气作为日级 `weather` 字段——这是对
-  `fragments[].weather`（碎片里存了就原样用）之外的按需补充，仍是你署名的事实
-  字段。
+- **日级 `location` 与 `weather` 提案（先落盘、再自然确认）**：严格按
+  [Alfred role playbook](ALFRED_ROLE.md) 第 7 节的三档优先级提案日级 `location`
+  （当日碎片线索 `fragments[].location`/原文城市 → 近期未结束的外出/行程城市 →
+  `user_profile.md` 已确认常驻城市，拿不准是否返程则留空）。确定 `location` 后，
+  若碎片已有 `fragments[].weather` 则沿用，否则默认按 [Weather flow](WEATHER_FLOW.md)
+  调用 `life-index weather --location "<地点>" --date YYYY-MM-DD` 补齐当天 `weather`
+  （离线或查询失败留空，绝不阻断 `digest write`）。与 `mood` 相同，先主动落盘并在
+  晚间回顾里自然请用户核对：无异议即默认认可，用户要求修改时用修正后的值
+  **重写一个新修订**（绝不手改文件）。
 - **`mood` 是你在晚间回顾里提出的归因提案**：随 digest 写入并附 `written_by` 署名，
   默认在晚间回顾时呈现给用户、无异议即视为接受；用户提出更正时，用修正后的值
-  **重写一个新修订**（不要手改文件），旧值保留在 `.revisions/` 里。
+  **重写一个新修订**（不要手改文件），旧值保留在 `.revisions/` 里。`mood` 与
+  `tags` 原则上跟随用户日记的主语言（中文日记优先写中文情绪词，如“温暖 / 专注 /
+  平静”，避免与历史中文日记中英混杂）。
 - **重写是全量替换**：重写时省略某个描述字段，即从新修订中移除它；给出新值即替换。
   只想改正文时，先看 `digest prepare` 的 `existing.descriptive`（已有 digest 存储的
   描述字段），把要保留的原样带上，不要让一次正文改写静默丢掉整天的元数据。
