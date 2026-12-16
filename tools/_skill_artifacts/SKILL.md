@@ -232,6 +232,7 @@ For the exact flag behavior of an installed command, run `life-index smart-searc
    - **结构化日志（`write` 生成，无 `kind: fragment`）**：必须同时更新 location 和 weather——先 `life-index weather --location "<新地点>" --date <该日志日期 YYYY-MM-DD>` 获取新天气；若失败，先确认当前未处于显式离线模式（未设置 `LIFE_INDEX_NO_NET=1` 且 CLI 未返回 `error.details.reason == "offline"`），非离线时才可由 Agent 手动联网查询后再一起更新（显式离线时不得联网兜底）；coupled-field prerequisite（如新地点对应天气）尚未解决时，不得把 edit 当作可安全执行；journal mutation 完成但 weather alignment 未完成时，诚实区分"编辑状态"和"字段语义对齐状态"
    - **原始碎片（`kind: fragment`）**：`edit` 只允许事实字段 `--set-location` / `--set-date` / `--set-links`，**禁止传 `--set-weather` 或解释性字段**（会报 `E0505`）；location 修改不要求同步天气；若需更正原话/补充说明，改用 `life-index fragment note`；当天天气归每日整理稿（`digest`）处理
 5. **`E0202` fail-closed**：`edit` 返回 `E0202` 且 `details.reason` 为 `unreadable` / `not_round_trippable` / `content_key_in_frontmatter` / `no_frontmatter_block` 四种之一时，告诉用户是哪个文件、为什么（该 frontmatter 无法在不丢失内容的前提下重写）；**不要重试，也不要改用其它方式修复该文件**，除非用户明确要求（运行 `life-index edit --help` 查看重写边界规则）
+6. **补挂附件（仅结构化日志）**：用户事后提供本地文件/PDF/图片路径时，用 `life-index edit --journal "<journal_path>" --add-attachment "<local_path>"`（可重复）原地归档至 `attachments/YYYY/MM/`；原始碎片不可编辑附件（报 `E0505`），按工作流 1 用带 `reply_to` 的碎片归档。
 
 ### 工作流5: 索引维护
 

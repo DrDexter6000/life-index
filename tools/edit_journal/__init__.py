@@ -13,6 +13,7 @@ Public API:
 """
 
 import os
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Any, Tuple
@@ -69,7 +70,14 @@ from ..lib.revisions import save_revision_bytes
 from ..lib.pending_writes import mark_pending
 from ..lib.schema import fragment_date_problem
 from ..lib.text_normalize import normalize_text_list
-from ..write_journal.attachments import process_attachments
+from ..write_journal.attachments import (
+    AttachmentStaging,
+    compensate_published_attachments,
+    discard_attachment_staging,
+    process_attachments,
+    publish_staged_attachments,
+    stage_attachments,
+)
 from ..write_journal.index_updater import (
     build_index_filename,
     refresh_index_b,
@@ -78,6 +86,7 @@ from ..write_journal.index_updater import (
     update_tag_indices,
     update_topic_index,
 )
+from ..write_journal.utils import convert_path_for_platform
 
 logger = get_logger(__name__)
 
@@ -296,6 +305,234 @@ def _not_round_trippable_refusal(journal_path: Path) -> Dict[str, Any]:
         {"path": str(journal_path), "reason": "not_round_trippable"},
         "Leave the file unchanged and report the file and reason to the user;"
         " do not retry or repair it automatically",
+    )
+
+
+def _strip_cjk_spaces(path_str: str) -> str:
+    """Remove accidental spaces between ASCII and CJK inside a file name."""
+    dir_part = os.path.dirname(path_str)
+    filename = os.path.basename(path_str)
+    if not filename:
+        return path_str
+    filename = re.sub(r"([\x00-\x7F])\s+([\u4e00-\u9fff])", r"\1\2", filename)
+    filename = re.sub(r"([\u4e00-\u9fff])\s+([\x00-\x7F])", r"\1\2", filename)
+    if dir_part:
+        return os.path.join(dir_part, filename)
+    return filename
+
+
+def _resolve_add_attachment_source(source_path: str, converted_path: str) -> Optional[str]:
+    """Resolve one attachment source like ``write_journal.attachments``.
+
+    The same resolution ladder as the shared attachment processor: exact
+    path, cross-platform converted path, then the CJK-space tolerant forms.
+    """
+    if os.path.exists(source_path):
+        return source_path
+    if converted_path != source_path and os.path.exists(converted_path):
+        return converted_path
+    stripped_source = _strip_cjk_spaces(source_path)
+    if stripped_source != source_path and os.path.exists(stripped_source):
+        return stripped_source
+    if converted_path != source_path:
+        stripped_converted = _strip_cjk_spaces(converted_path)
+        if stripped_converted != converted_path and os.path.exists(stripped_converted):
+            return stripped_converted
+    return None
+
+
+def _normalize_existing_attachments(value: Any) -> List[Any]:
+    """Existing locked attachments preserved verbatim as a list.
+
+    ``None`` becomes ``[]``; a single string/dict becomes ``[value]``; a list
+    becomes a shallow copy of itself, keeping entry order and shapes.
+    """
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return list(value)
+    return [value]
+
+
+def _attachment_target_date(
+    frontmatter_updates: Dict[str, Any], frontmatter: Dict[str, Any]
+) -> str:
+    """The ``YYYY-MM-DD`` date deciding the ``attachments/YYYY/MM/`` folder."""
+    if "date" in frontmatter_updates:
+        date_value = frontmatter_updates.get("date")
+    else:
+        date_value = frontmatter.get("date")
+    if not date_value:
+        return datetime.now().strftime("%Y-%m-%d")
+    if isinstance(date_value, str):
+        return date_value[:10]
+    return str(date_value)[:10]
+
+
+def _discard_attachment_staging_quietly(staging: Optional[AttachmentStaging]) -> None:
+    """Drop staged attachment bytes; log, never raise, on leftover paths."""
+    if staging is None:
+        return
+    cleanup_errors = discard_attachment_staging(staging)
+    if cleanup_errors:
+        logger.warning(f"附件暂存清理失败：{'; '.join(cleanup_errors)}")
+
+
+def _compensate_published_attachments_quietly(staging: Optional[AttachmentStaging]) -> None:
+    """Remove this transaction's published attachment files after a failure."""
+    if staging is None:
+        return
+    compensation_errors = compensate_published_attachments(staging)
+    if compensation_errors:
+        logger.warning(f"附件补偿清理失败（请检查残留路径）：{'; '.join(compensation_errors)}")
+
+
+def _add_attachment_input_refusal(
+    journal_path: Path, message: str, details: Dict[str, Any], suggestion: str
+) -> Dict[str, Any]:
+    """The E0001 envelope for an invalid ``add_attachments`` value."""
+    return create_error_response(
+        ErrorCode.INVALID_INPUT,
+        message,
+        {"path": str(journal_path), "field": "add_attachments", **details},
+        suggestion,
+    )
+
+
+def _validate_add_attachments(
+    journal_path: Path, add_attachments: Any
+) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, str]]]:
+    """Validate ``add_attachments`` sources inside the lock, before staging.
+
+    Every source must be a non-empty single-line local file path (never a URL
+    or directory) that resolves to an existing regular file. Any failure
+    refuses the whole request: nothing is copied, staged, revised or written.
+    """
+    if not isinstance(add_attachments, list) or not add_attachments:
+        return (
+            _add_attachment_input_refusal(
+                journal_path,
+                "add_attachments must be a non-empty list of local file paths",
+                {},
+                "Pass at least one existing local file path with --add-attachment;"
+                " the journal was not changed",
+            ),
+            [],
+        )
+
+    resolved_items: List[Dict[str, str]] = []
+    missing_paths: List[str] = []
+    for raw_item in add_attachments:
+        if (
+            not isinstance(raw_item, str)
+            or not raw_item.strip()
+            or "\n" in raw_item
+            or "\r" in raw_item
+        ):
+            return (
+                _add_attachment_input_refusal(
+                    journal_path,
+                    "each add_attachments entry must be a non-empty single-line string",
+                    {"value": raw_item if isinstance(raw_item, str) else repr(raw_item)},
+                    "Pass one existing local file path per --add-attachment;"
+                    " the journal was not changed",
+                ),
+                [],
+            )
+        source = raw_item.strip()
+        if source.lower().startswith(("http://", "https://")):
+            return (
+                _add_attachment_input_refusal(
+                    journal_path,
+                    f"attachment must be a local file path, not a URL: {source}",
+                    {"source": source},
+                    "Download the file locally first, then pass its local path;"
+                    " the journal was not changed",
+                ),
+                [],
+            )
+        converted = convert_path_for_platform(source)
+        if os.path.isdir(source) or (converted != source and os.path.isdir(converted)):
+            return (
+                _add_attachment_input_refusal(
+                    journal_path,
+                    f"attachment source is a directory, not a file: {source}",
+                    {"source": source},
+                    "Pass a single file path; the journal was not changed",
+                ),
+                [],
+            )
+        resolved = _resolve_add_attachment_source(source, converted)
+        if resolved is None:
+            missing_paths.append(source)
+            continue
+        if os.path.isdir(resolved):
+            return (
+                _add_attachment_input_refusal(
+                    journal_path,
+                    f"attachment source is a directory, not a file: {source}",
+                    {"source": source},
+                    "Pass a single file path; the journal was not changed",
+                ),
+                [],
+            )
+        if not os.path.isfile(resolved):
+            missing_paths.append(source)
+            continue
+        resolved_items.append({"source_path": resolved, "description": ""})
+
+    if missing_paths:
+        logger.warning(f"附件源文件不存在：{missing_paths}")
+        return (
+            create_error_response(
+                ErrorCode.FILE_NOT_FOUND,
+                "Attachment source file(s) not found: " + ", ".join(missing_paths),
+                {"path": str(journal_path), "missing_paths": missing_paths},
+                "Check the local file path(s) and retry; the journal was not changed"
+                " and no attachment was copied",
+            ),
+            [],
+        )
+    return None, resolved_items
+
+
+def _attachment_processing_refusal(
+    journal_path: Path,
+    processed: List[Dict[str, Any]],
+    requested_sources: List[str],
+) -> Dict[str, Any]:
+    """The E0100 / E0200 envelope when attachment processing did not succeed."""
+    failed = [entry for entry in processed if entry.get("error") or not entry.get("rel_path")]
+    missing_paths: List[str] = []
+    for entry in failed:
+        filename = str(entry.get("filename", ""))
+        if (
+            entry.get("error") == "源文件不存在"
+            and filename.startswith("[未找到: ")
+            and filename.endswith("]")
+        ):
+            missing_paths.append(filename[len("[未找到: ") : -1])
+    if missing_paths:
+        return create_error_response(
+            ErrorCode.FILE_NOT_FOUND,
+            "Attachment source file(s) not found: " + ", ".join(missing_paths),
+            {"path": str(journal_path), "missing_paths": missing_paths},
+            "Check the local file path(s) and retry; the journal was not changed"
+            " and no attachment was copied",
+        )
+    errors = [
+        str(entry.get("error") or "attachment processing produced no rel_path") for entry in failed
+    ]
+    if len(processed) != len(requested_sources) and not errors:
+        errors.append(
+            f"expected {len(requested_sources)} processed attachment(s), got {len(processed)}"
+        )
+    return create_error_response(
+        ErrorCode.WRITE_FAILED,
+        "Attachment processing failed: " + "; ".join(errors),
+        {"path": str(journal_path), "sources": requested_sources, "errors": errors},
+        "Check the attachment source(s) and data directory permissions, then retry;"
+        " the journal was not changed and no attachment was published",
     )
 
 
@@ -660,6 +897,7 @@ def _apply_edit_updates(  # noqa: C901
     append_content: Optional[str],
     replace_content: Optional[str],
     dry_run: bool,
+    added_attachments: Optional[List[Dict[str, Any]]] = None,
 ) -> tuple[Dict[str, Any], Dict[str, Any], str, Dict[str, Any]]:
     result: Dict[str, Any] = {
         "changes": {},
@@ -753,6 +991,25 @@ def _apply_edit_updates(  # noqa: C901
         else:
             # 空附件列表，表示删除所有附件
             frontmatter_updates["attachments"] = []
+
+    # ===== 追加附件（--add-attachment）=====
+    # ``add_attachments`` is an internal request key and is never written to the
+    # frontmatter. New entries were already validated, processed and staged
+    # inside the lock; existing locked attachments are preserved verbatim (in
+    # order) and the new entries are appended after them.
+    frontmatter_updates.pop("add_attachments", None)
+    if added_attachments is not None:
+        base_attachments = (
+            frontmatter_updates["attachments"]
+            if "attachments" in frontmatter_updates
+            else old_frontmatter.get("attachments")
+        )
+        existing_attachments = _normalize_existing_attachments(base_attachments)
+        merged_attachments = existing_attachments + list(added_attachments)
+        frontmatter_updates["attachments"] = merged_attachments
+        result["attachments_processed"] = len(added_attachments)
+        result["attachments_added"] = [str(entry.get("rel_path")) for entry in added_attachments]
+        logger.info(f"追加附件完成: {len(added_attachments)} 个新附件")
 
     # 应用 frontmatter 更新
     new_frontmatter = dict(old_frontmatter)
@@ -990,6 +1247,18 @@ def edit_journal(  # noqa: C901 - flat commit + post-commit ladder
                 if refusal is not None:
                     return refusal
 
+                # ``add_attachments`` validation happens inside the lock before
+                # any file mutation or attachment staging: invalid or missing
+                # sources refuse the whole request with zero side effects.
+                add_attachments_requested = "add_attachments" in fragment_updates
+                resolved_add_attachments: List[Dict[str, str]] = []
+                if add_attachments_requested:
+                    add_attachments_refusal, resolved_add_attachments = _validate_add_attachments(
+                        journal_path, fragment_updates.get("add_attachments")
+                    )
+                    if add_attachments_refusal is not None:
+                        return add_attachments_refusal
+
                 # A file with notes: a content edit applies to the original
                 # text and keeps the notes region bytes verbatim after it;
                 # supplied content containing the boundary is refused (the
@@ -1008,53 +1277,113 @@ def edit_journal(  # noqa: C901 - flat commit + post-commit ladder
                         locked_frontmatter, locked_body
                     ).original_text
 
-                old_frontmatter, new_frontmatter, new_body, computed_result = _apply_edit_updates(
-                    journal_path=journal_path,
-                    current_frontmatter=locked_frontmatter,
-                    current_body=locked_body,
-                    frontmatter_updates=dict(fragment_updates),
-                    append_content=append_content,
-                    replace_content=replace_content,
-                    dry_run=dry_run,
-                )
-                result.update(computed_result)
-
-                # 正文编辑（legacy journal）写出的正文不含任何 CR：携带
-                # 旧正文的文本与调用方提供的文本都经同一个 LF 归一器。
-                # 带更正 note 的文件在正文之后按追加规则接回原样的 note
-                # 区字节（`fragment note` 的同一条 separator 规则）。
-                if content_edit_requested:
-                    new_body = normalize_lf(new_body)
-                    if region_bytes:
-                        separator = region_append_separator(new_body.encode("utf-8"))
-                        new_body = (
-                            new_body + separator.decode("ascii") + region_bytes.decode("utf-8")
+                # Process/stage new attachments before applying updates: the
+                # journal's own replaceability is checked before staging so a
+                # read-only/symlink journal leaves no staging dir and publishes
+                # zero attachment bytes.
+                add_attachments_processed: Optional[List[Dict[str, Any]]] = None
+                attachment_staging: Optional[AttachmentStaging] = None
+                if add_attachments_requested:
+                    attachment_date = _attachment_target_date(fragment_updates, locked_frontmatter)
+                    requested_sources = [item["source_path"] for item in resolved_add_attachments]
+                    if dry_run:
+                        processed_attachments = process_attachments(
+                            resolved_add_attachments, attachment_date, dry_run=True
                         )
+                    else:
+                        ensure_replaceable_journal(journal_path)
+                        try:
+                            attachment_staging = stage_attachments(
+                                resolved_add_attachments, attachment_date
+                            )
+                        except (OSError, IOError, RuntimeError) as exc:
+                            leftover_paths = list(getattr(exc, "leftover_paths", []))
+                            logger.warning(f"附件暂存失败：{exc}")
+                            return create_error_response(
+                                ErrorCode.WRITE_FAILED,
+                                f"附件暂存失败：{exc}",
+                                {
+                                    "path": str(journal_path),
+                                    "leftover_paths": leftover_paths,
+                                },
+                                "检查附件源文件与数据目录权限后重试；日志未被修改，附件未发布",
+                            )
+                        processed_attachments = attachment_staging.processed
+                    failed_attachments = [
+                        entry
+                        for entry in processed_attachments
+                        if entry.get("error") or not entry.get("rel_path")
+                    ]
+                    if (
+                        len(processed_attachments) != len(resolved_add_attachments)
+                        or failed_attachments
+                    ):
+                        _discard_attachment_staging_quietly(attachment_staging)
+                        attachment_staging = None
+                        return _attachment_processing_refusal(
+                            journal_path, processed_attachments, requested_sources
+                        )
+                    add_attachments_processed = processed_attachments
 
-                # content_modified 恰好在正文字节变化时为真：仅改元数据时
-                # 后缀逐字节不变；改正文时与原后缀比较。
-                new_body_bytes = new_body.encode("utf-8")
-                if replace_content is None and append_content is None:
-                    result["content_modified"] = False
-                else:
-                    result["content_modified"] = (b"\n\n" + new_body_bytes) != split.suffix
-
-                if dry_run:
-                    logger.info("模拟运行模式（dry-run）")
-                    result["success"] = True
-                    result["preview"] = {
-                        "frontmatter": format_frontmatter(new_frontmatter),
-                        "body_preview": new_body[:200] + "..." if len(new_body) > 200 else new_body,
-                    }
-                    return result
-
-                metadata_only_edit = replace_content is None and append_content is None
-                if metadata_only_edit:
-                    new_file_bytes = render_frontmatter_block(new_frontmatter) + split.suffix
-                else:
-                    new_file_bytes = (
-                        render_frontmatter_block(new_frontmatter) + b"\n\n" + new_body_bytes
+                try:
+                    old_frontmatter, new_frontmatter, new_body, computed_result = (
+                        _apply_edit_updates(
+                            journal_path=journal_path,
+                            current_frontmatter=locked_frontmatter,
+                            current_body=locked_body,
+                            frontmatter_updates=dict(fragment_updates),
+                            append_content=append_content,
+                            replace_content=replace_content,
+                            dry_run=dry_run,
+                            added_attachments=add_attachments_processed,
+                        )
                     )
+                    result.update(computed_result)
+
+                    # 正文编辑（legacy journal）写出的正文不含任何 CR：携带
+                    # 旧正文的文本与调用方提供的文本都经同一个 LF 归一器。
+                    # 带更正 note 的文件在正文之后按追加规则接回原样的 note
+                    # 区字节（`fragment note` 的同一条 separator 规则）。
+                    if content_edit_requested:
+                        new_body = normalize_lf(new_body)
+                        if region_bytes:
+                            separator = region_append_separator(new_body.encode("utf-8"))
+                            new_body = (
+                                new_body + separator.decode("ascii") + region_bytes.decode("utf-8")
+                            )
+
+                    # content_modified 恰好在正文字节变化时为真：仅改元数据时
+                    # 后缀逐字节不变；改正文时与原后缀比较。
+                    new_body_bytes = new_body.encode("utf-8")
+                    if replace_content is None and append_content is None:
+                        result["content_modified"] = False
+                    else:
+                        result["content_modified"] = (b"\n\n" + new_body_bytes) != split.suffix
+
+                    if dry_run:
+                        logger.info("模拟运行模式（dry-run）")
+                        result["success"] = True
+                        result["preview"] = {
+                            "frontmatter": format_frontmatter(new_frontmatter),
+                            "body_preview": (
+                                new_body[:200] + "..." if len(new_body) > 200 else new_body
+                            ),
+                        }
+                        return result
+
+                    metadata_only_edit = replace_content is None and append_content is None
+                    if metadata_only_edit:
+                        new_file_bytes = render_frontmatter_block(new_frontmatter) + split.suffix
+                    else:
+                        new_file_bytes = (
+                            render_frontmatter_block(new_frontmatter) + b"\n\n" + new_body_bytes
+                        )
+                except BaseException:
+                    # Any failure before the commit ladder discards
+                    # transaction-owned staging bytes (nothing was published).
+                    _discard_attachment_staging_quietly(attachment_staging)
+                    attachment_staging = None
+                    raise
 
                 if metadata_only_edit and same_value(locked_frontmatter, new_frontmatter):
                     # 没有任何字段值变化（类型敏感比较，与提交前核验同一
@@ -1062,10 +1391,17 @@ def edit_journal(  # noqa: C901 - flat commit + post-commit ladder
                     # revision（revision_path 保持为 None）。后续派生步骤照常
                     # 按当前文件执行，结果字段保持原形状。
                     logger.info("没有任何字段变化，文件未重写")
+                    _discard_attachment_staging_quietly(attachment_staging)
+                    attachment_staging = None
                 else:
                     # 可替换前置检查（符号链接 / 只读）先于 revision 与一切
                     # 写入；拒绝时字节不变、无 revision、无临时文件。
-                    ensure_replaceable_journal(journal_path)
+                    try:
+                        ensure_replaceable_journal(journal_path)
+                    except BaseException:
+                        _discard_attachment_staging_quietly(attachment_staging)
+                        attachment_staging = None
+                        raise
                     # 提交前用公共 reader 读回新文件做最后核验；拒绝时
                     # 不保存 revision、不创建临时文件、不替换任何字节。
                     try:
@@ -1077,12 +1413,31 @@ def edit_journal(  # noqa: C901 - flat commit + post-commit ladder
                             computed_body=None if metadata_only_edit else new_body,
                         )
                     except OutgoingJournalRefused:
+                        _discard_attachment_staging_quietly(attachment_staging)
+                        attachment_staging = None
                         return _not_round_trippable_refusal(journal_path)
+                    except BaseException:
+                        _discard_attachment_staging_quietly(attachment_staging)
+                        attachment_staging = None
+                        raise
 
-                    # revision 保存原始字节（字节级一致）；失败则日志不被替换。
-                    revision_path = save_revision_bytes(journal_path, raw_bytes)
-                    result["revision_path"] = str(revision_path)
-                    replace_journal_bytes(journal_path, new_file_bytes)
+                    # 崩溃安全发布顺序：先发布附件，再保存 revision 快照，
+                    # 最后原子替换日志；发布之后任一步失败都补偿删除本次已
+                    # 发布的附件文件，绝不留孤儿附件。
+                    try:
+                        if attachment_staging is not None:
+                            publish_staged_attachments(attachment_staging)
+                        # revision 保存原始字节（字节级一致）；失败则日志不被替换。
+                        revision_path = save_revision_bytes(journal_path, raw_bytes)
+                        result["revision_path"] = str(revision_path)
+                        replace_journal_bytes(journal_path, new_file_bytes)
+                    except BaseException:
+                        _compensate_published_attachments_quietly(attachment_staging)
+                        attachment_staging = None
+                        raise
+                    else:
+                        _discard_attachment_staging_quietly(attachment_staging)
+                        attachment_staging = None
                     logger.info(f"已写入文件：{journal_path.name}")
 
                 # 走到这里 journal 的最终状态已经落盘：要么新字节已替换，要么

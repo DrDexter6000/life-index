@@ -669,6 +669,20 @@ def test_api_marks_retired_entity_primitives_as_removed_with_replacements() -> N
     assert "`entity maintain --delete --id ENTITY_ID --preview --json`" in api
 
 
+def test_skill_and_alfred_archive_chat_attachments_by_default_without_asking() -> None:
+    """Chat attachments are archived by default; `--add-attachment` backfills."""
+    alfred = _read("references/ALFRED_ROLE.md")
+    skill = _read("SKILL.md")
+
+    assert "随消息附带的文件默认直接归档（禁反问要不要加附件）" in alfred
+    assert "严禁反问“要不要加附件 / 要不要收进档案库”" in alfred
+    assert "life-index edit --journal" in alfred
+    assert "--add-attachment" in alfred
+    assert "补挂附件（仅结构化日志）" in skill
+    assert "--add-attachment" in skill
+    assert "E0505" in skill
+
+
 def test_skill_keeps_l0_role_card_with_all_safety_brakes() -> None:
     """M2: SKILL.md opens with the 6-line L0 Role Card carrying every brake.
 

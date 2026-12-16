@@ -41,7 +41,14 @@ def main() -> None:
 原始碎片（frontmatter 带 kind: fragment）:
     edit 只接受事实字段 --set-location / --set-date / --set-links；
     --set-weather 与解释性字段会被拒绝（E0505），location 修改不要求同步天气。
+    --add-attachment 同样被拒绝（E0505）；附件请按原话另记带 reply_to 的碎片。
     原话更正用 `life-index fragment note`；当天天气归每日整理稿（digest）。
+
+附件追加（--add-attachment，仅结构化日志）:
+    可重复传入本地文件/PDF/图片路径，复制/归档到 attachments/YYYY/MM/ 并追加到
+    结构化日志 frontmatter 的 attachments（已有附件原样保留）；
+    源文件缺失（E0100）、目录/URL/空路径（E0001）一律 fail-closed 零修改；
+    原始碎片（kind: fragment）拒绝（E0505）。
 
 Frontmatter 重写边界 (fail-closed, 零修改):
     E0202  frontmatter 无法无损重写时整个编辑被拒绝（文件保持原样）。
@@ -67,6 +74,10 @@ Examples:
 
     # 追加正文内容
     life-index edit --journal "..." --append-content "下午还讨论了部署方案。"
+
+    # 追加本地附件（仅结构化日志；原始碎片会以 E0505 拒绝）
+    life-index edit --journal "Journals/2026/03/life-index_2026-03-05_001.md" \\
+        --add-attachment "/path/to/photo.jpg"
 
     # 修改 topic（会触发索引重建）
     life-index edit --journal "..." --set-topic "learn"
@@ -108,6 +119,16 @@ Examples:
         action="append",
         dest="remove_related_entries",
         help="移除单个关联日志路径",
+    )
+    parser.add_argument(
+        "--add-attachment",
+        action="append",
+        dest="add_attachments",
+        metavar="PATH",
+        help=(
+            "追加本地附件：复制/归档到 attachments/YYYY/MM/ 并追加到结构化日志的 "
+            "attachments frontmatter；可重复；仅结构化日志支持（原始碎片报 E0505）"
+        ),
     )
 
     # 内容编辑
@@ -179,6 +200,8 @@ Examples:
         frontmatter_updates["remove_related_entries"] = [
             entry.strip() for entry in args.remove_related_entries if str(entry).strip()
         ]
+    if args.add_attachments:
+        frontmatter_updates["add_attachments"] = [str(p).strip() for p in args.add_attachments]
 
     logger.debug(f"Frontmatter 更新：{list(frontmatter_updates.keys())}")
 
