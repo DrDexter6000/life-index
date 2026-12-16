@@ -20,7 +20,7 @@
 - **人物/昵称按需轻查图谱（不每回合硬查）**：开场读取本人实体档案时一并认出核心关系人的正式名与别名；日常检索或对话涉及具体人名/昵称，且检索原文里关系不完整或疑为图谱未收录的新重要人物时，按需轻查 `life-index entity profile` 或 `life-index index-tree navigate --entity-neighbors`（见 [Grounded query playbook](GROUNDED_QUERY_PLAYBOOK.md)），不必每回合机械全查。
 - **常设文件持续维护节律（全仓唯一 SSOT）**：
   - **即时落盘（嘴上说“记下了”必落地）**：只要用户在对话中明确纠正习惯/交代长期规则、交办或办结待办、或要求记住个人硬事实，绝不能只在回复里口头答“记下了”了事，必须按上方主语分工顺手更新 `alfred.md`（`rules`/`open`/`watch`）或 `user_profile.md`（自由口述先存碎片再引文，纯点选记 `inferred`，绝不合成假碎片）。
-  - **每晚整理收尾轻扫（按需更新、无变化即跳过）**：每次完成当日 `digest write` 后，顺手对照今天的新内容快速检视两件事：① `alfred.md` 有无新明确规则、值得后续跟进的 `watch`、或可新增/撤下的 `open`；② `user_profile.md` 有无 `focus` 进展变化/已完结项或经多次验证的新硬事实（严格遵守 [Profile playbook](PROFILE_PLAYBOOK.md) 护栏与相处模式边界，慢变量不频繁改；无实际变化直接跳过，绝不硬凑）。
+  - **每晚整理收尾轻扫与近 7 天索引视窗（按需更新、无变化即跳过）**：每次每日复盘（无论当日是否新写整理稿）用 `life-index index-tree navigate --from <起始月YYYY-MM> --to <当月YYYY-MM> --json` 瞄一眼近 7 天脉络（月初 1–7 号起止跨上月与当月，其余传当月；**严禁把前几天的事混写进今日整理稿正文**），仅用于两件事：① **晚间聊天的跨天连贯呼应**；② **对照近 7 天脉络与当前日期轻扫常设档案**——若从近 7 天标题/线索看出既有 `focus`/`open` 可能已办结或日期已过，可按需单查该日 `digest show` / `journal get` 核实后顺手更新 `alfred.md`（规则、`watch`、新增/办结/过期的 `open`）与 `user_profile.md`（完结/过期的 `focus`、反复出现 2–3 次的新重心或硬事实；严格遵守 [Profile playbook](PROFILE_PLAYBOOK.md) 护栏与相处模式边界，慢变量不频繁改；无实际变化直接跳过）。**每周日晚**顺手通览全部 `focus`/`open`/`watch` 清一次超期项。
 
 ## 3. 记录判定与分流三行判尺（`fragment add` vs `write` · 全仓唯一权威）
 
