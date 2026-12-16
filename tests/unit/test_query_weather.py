@@ -17,6 +17,8 @@ from tools.query_weather import (
     query_weather,
     reverse_geocode_location,
     main,
+    _is_country_level_result,
+    _strip_admin_suffix,
     GEOCODING_API,
     WEATHER_API,
     FORECAST_API,
@@ -32,6 +34,18 @@ def _allow_mocked_online(monkeypatch):
     Dedicated offline tests below set it back explicitly.
     """
     monkeypatch.delenv("LIFE_INDEX_NO_NET", raising=False)
+
+
+def _build_geocode_response(results):
+    mock_response = MagicMock()
+    mock_response.read.return_value = json.dumps({"results": results}).encode("utf-8")
+    mock_response.__enter__ = MagicMock(return_value=mock_response)
+    mock_response.__exit__ = MagicMock(return_value=False)
+    return mock_response
+
+
+def _requested_query_name(url):
+    return urllib.parse.parse_qs(urllib.parse.urlparse(url).query)["name"][0]
 
 
 class TestGeocodeLocation:
@@ -236,8 +250,216 @@ class TestGeocodeLocation:
         assert requested_names == [
             "Kosofe, Lagos State, Nigeria",
             "Lagos State, Nigeria",
+            "Kosofe, Lagos, Nigeria",
+            "Lagos, Nigeria",
             "Nigeria",
         ]
+
+    @patch("tools.query_weather.urllib.request.urlopen")
+    def test_geocode_suffix_stripped_candidate_hits_city(self, mock_urlopen):
+        """Suffix stripping retries '<city>, <country>' before the bare country."""
+        requested_names = []
+
+        def side_effect(url, **kwargs):
+            query_name = _requested_query_name(url)
+            requested_names.append(query_name)
+            if query_name == "Lagos, Nigeria":
+                return _build_geocode_response(
+                    [
+                        {
+                            "name": "Lagos",
+                            "latitude": 6.5244,
+                            "longitude": 3.3792,
+                            "country": "Nigeria",
+                            "admin1": "Lagos",
+                            "feature_code": "PPLA",
+                        }
+                    ]
+                )
+            return _build_geocode_response([])
+
+        mock_urlopen.side_effect = side_effect
+
+        result = geocode_location("Kosofe, Lagos State, Nigeria")
+
+        assert result is not None
+        assert requested_names == [
+            "Kosofe, Lagos State, Nigeria",
+            "Lagos State, Nigeria",
+            "Kosofe, Lagos, Nigeria",
+            "Lagos, Nigeria",
+        ]
+        assert result["matched_query"] == "Lagos, Nigeria"
+        assert "precision_fallback" not in result
+
+    @patch("tools.query_weather.urllib.request.urlopen")
+    def test_geocode_full_width_comma_is_normalized(self, mock_urlopen):
+        """Full-width Chinese commas are normalized before candidate building."""
+        requested_names = []
+
+        def side_effect(url, **kwargs):
+            query_name = _requested_query_name(url)
+            requested_names.append(query_name)
+            if query_name == "Lagos, Nigeria":
+                return _build_geocode_response(
+                    [
+                        {
+                            "name": "Lagos",
+                            "latitude": 6.5244,
+                            "longitude": 3.3792,
+                            "country": "Nigeria",
+                            "admin1": "Lagos",
+                            "feature_code": "PPLA",
+                        }
+                    ]
+                )
+            return _build_geocode_response([])
+
+        mock_urlopen.side_effect = side_effect
+
+        result = geocode_location("Kosofe，Lagos State，Nigeria")
+
+        assert result is not None
+        assert result["matched_query"] == "Lagos, Nigeria"
+        assert requested_names == [
+            "Kosofe, Lagos State, Nigeria",
+            "Lagos State, Nigeria",
+            "Kosofe, Lagos, Nigeria",
+            "Lagos, Nigeria",
+        ]
+
+    @patch("tools.query_weather.urllib.request.urlopen")
+    def test_geocode_country_fallback_sets_precision_fallback(self, mock_urlopen):
+        """A multi-part query resolving to a PCL* country sets the fallback warning."""
+
+        def side_effect(url, **kwargs):
+            if _requested_query_name(url) == "Nigeria":
+                return _build_geocode_response(
+                    [
+                        {
+                            "name": "Nigeria",
+                            "latitude": 9.082,
+                            "longitude": 8.6753,
+                            "country": "Nigeria",
+                            "feature_code": "PCLI",
+                        }
+                    ]
+                )
+            return _build_geocode_response([])
+
+        mock_urlopen.side_effect = side_effect
+
+        result = geocode_location("Kosofe, Lagos State, Nigeria")
+
+        assert result is not None
+        assert result["matched_query"] == "Nigeria"
+        fallback = result["precision_fallback"]
+        assert fallback["level"] == "country"
+        assert fallback["requested_location"] == "Kosofe, Lagos State, Nigeria"
+        assert fallback["matched_query"] == "Nigeria"
+        assert "country-level" in fallback["warning"]
+        assert "Nigeria" in fallback["warning"]
+        assert "--lat/--lon" in fallback["warning"]
+
+    @patch("tools.query_weather.urllib.request.urlopen")
+    def test_geocode_country_fallback_without_feature_code(self, mock_urlopen):
+        """Empty admin1 plus name == country also marks a country-level fallback."""
+
+        def side_effect(url, **kwargs):
+            if _requested_query_name(url) == "Nigeria":
+                return _build_geocode_response(
+                    [
+                        {
+                            "name": "Nigeria",
+                            "latitude": 9.082,
+                            "longitude": 8.6753,
+                            "country": "Nigeria",
+                        }
+                    ]
+                )
+            return _build_geocode_response([])
+
+        mock_urlopen.side_effect = side_effect
+
+        result = geocode_location("Kosofe, Lagos State, Nigeria")
+
+        assert result is not None
+        assert result["matched_query"] == "Nigeria"
+        assert result["precision_fallback"]["level"] == "country"
+        assert result["precision_fallback"]["matched_query"] == "Nigeria"
+
+    @patch("tools.query_weather.urllib.request.urlopen")
+    def test_geocode_single_part_country_has_no_precision_fallback(self, mock_urlopen):
+        """A single-part country query is explicit intent, not an accidental fallback."""
+
+        def side_effect(url, **kwargs):
+            if _requested_query_name(url) == "Nigeria":
+                return _build_geocode_response(
+                    [
+                        {
+                            "name": "Nigeria",
+                            "latitude": 9.082,
+                            "longitude": 8.6753,
+                            "country": "Nigeria",
+                            "feature_code": "PCLI",
+                        }
+                    ]
+                )
+            return _build_geocode_response([])
+
+        mock_urlopen.side_effect = side_effect
+
+        result = geocode_location("Nigeria")
+
+        assert result is not None
+        assert result["matched_query"] == "Nigeria"
+        assert "precision_fallback" not in result
+
+
+class TestAdminSuffixHelpers:
+    """Focused tests for the admin-suffix detection helpers."""
+
+    def test_strip_admin_suffix(self):
+        assert _strip_admin_suffix("Lagos State") == "Lagos"
+        assert _strip_admin_suffix("Lagos state") == "Lagos"
+        assert _strip_admin_suffix("Guangxi Autonomous Region") == "Guangxi"
+        assert _strip_admin_suffix("Hong Kong Special Administrative Region") == "Hong Kong"
+        assert _strip_admin_suffix("Ikeja Metropolitan Area") == "Ikeja"
+        assert _strip_admin_suffix("Abuja Federal Capital Territory") == "Abuja"
+
+    def test_strip_admin_suffix_keeps_city_names(self):
+        assert _strip_admin_suffix("New York City") == "New York City"
+        assert _strip_admin_suffix("Mexico City") == "Mexico City"
+        assert _strip_admin_suffix("States") == "States"
+        assert _strip_admin_suffix("State") == "State"
+        assert _strip_admin_suffix("  ") == ""
+
+    def test_is_country_level_result(self):
+        assert _is_country_level_result(
+            {
+                "name": "Nigeria",
+                "country": "Nigeria",
+                "admin1": "",
+                "feature_code": "PCLI",
+            }
+        )
+        assert _is_country_level_result({"name": "Nigeria", "country": "Nigeria", "admin1": ""})
+        assert not _is_country_level_result(
+            {
+                "name": "Lagos",
+                "country": "Nigeria",
+                "admin1": "Lagos",
+                "feature_code": "PPLA",
+            }
+        )
+        assert not _is_country_level_result(
+            {
+                "name": "Lagos",
+                "country": "Nigeria",
+                "admin1": "",
+                "feature_code": "PPLA",
+            }
+        )
 
 
 class TestGetWeatherCodeDescription:
@@ -1044,6 +1266,163 @@ class TestMainCLI:
         mock_exit.assert_called_with(0)
 
 
+class TestMainCLIPrecisionFallback:
+    """CLI output for multi-level locations and country-level precision fallback."""
+
+    @staticmethod
+    def _printed_payload(mock_print):
+        payloads = []
+        for call in mock_print.call_args_list:
+            if not call.args or not isinstance(call.args[0], str):
+                continue
+            try:
+                payloads.append(json.loads(call.args[0]))
+            except json.JSONDecodeError:
+                continue
+        assert payloads, "main() did not print a JSON payload"
+        return payloads[-1]
+
+    @staticmethod
+    def _urlopen_side_effect(geocode_results_by_query):
+        def side_effect(url, **kwargs):
+            mock_response = MagicMock()
+            if "geocoding-api" in url:
+                query_name = _requested_query_name(url)
+                results = geocode_results_by_query.get(query_name, [])
+                mock_response.read.return_value = json.dumps({"results": results}).encode("utf-8")
+            else:
+                mock_response.read.return_value = json.dumps(
+                    {
+                        "daily": {
+                            "weather_code": [2],
+                            "temperature_2m_max": [18.5],
+                            "temperature_2m_min": [8.2],
+                            "precipitation_sum": [0.0],
+                        }
+                    }
+                ).encode("utf-8")
+            mock_response.__enter__ = MagicMock(return_value=mock_response)
+            mock_response.__exit__ = MagicMock(return_value=False)
+            return mock_response
+
+        return side_effect
+
+    @staticmethod
+    def _country_result():
+        return {
+            "name": "Nigeria",
+            "latitude": 9.082,
+            "longitude": 8.6753,
+            "country": "Nigeria",
+            "feature_code": "PCLI",
+        }
+
+    @patch("tools.query_weather.urllib.request.urlopen")
+    @patch("sys.exit")
+    @patch("builtins.print")
+    def test_main_detailed_country_fallback(self, mock_print, mock_exit, mock_urlopen):
+        """Detailed output carries the fallback object, warning, and clean name."""
+        mock_urlopen.side_effect = self._urlopen_side_effect({"Nigeria": [self._country_result()]})
+
+        with patch(
+            "sys.argv",
+            [
+                "query_weather",
+                "--location",
+                "Kosofe, Lagos State, Nigeria",
+                "--date",
+                "2026-03-10",
+            ],
+        ):
+            main()
+
+        payload = self._printed_payload(mock_print)
+        mock_exit.assert_called_with(0)
+        assert payload["location_name"] == "Nigeria"
+        assert payload["precision_fallback"]["level"] == "country"
+        assert payload["warning"] == payload["precision_fallback"]["warning"]
+
+    @patch("tools.query_weather.urllib.request.urlopen")
+    @patch("sys.exit")
+    @patch("builtins.print")
+    def test_main_simple_country_fallback(self, mock_print, mock_exit, mock_urlopen):
+        """Simple output carries the same fallback object and warning."""
+        mock_urlopen.side_effect = self._urlopen_side_effect({"Nigeria": [self._country_result()]})
+
+        with patch(
+            "sys.argv",
+            [
+                "query_weather",
+                "--location",
+                "Kosofe, Lagos State, Nigeria",
+                "--date",
+                "2026-03-10",
+                "--format",
+                "simple",
+            ],
+        ):
+            main()
+
+        payload = self._printed_payload(mock_print)
+        mock_exit.assert_called_with(0)
+        assert payload["location"] == "Nigeria"
+        assert payload["precision_fallback"]["level"] == "country"
+        assert payload["warning"] == payload["precision_fallback"]["warning"]
+
+    @patch("tools.query_weather.urllib.request.urlopen")
+    @patch("sys.exit")
+    @patch("builtins.print")
+    def test_main_empty_admin1_city_name_is_clean(self, mock_print, mock_exit, mock_urlopen):
+        """An empty admin1 must not leave ', , ' or duplicate the country."""
+        city = {
+            "name": "Lagos",
+            "latitude": 6.5244,
+            "longitude": 3.3792,
+            "country": "Nigeria",
+            "feature_code": "PPLA",
+        }
+        mock_urlopen.side_effect = self._urlopen_side_effect({"Lagos": [city]})
+
+        with patch(
+            "sys.argv",
+            ["query_weather", "--location", "Lagos", "--date", "2026-03-10"],
+        ):
+            main()
+
+        payload = self._printed_payload(mock_print)
+        mock_exit.assert_called_with(0)
+        assert payload["location_name"] == "Lagos, Nigeria"
+        assert "precision_fallback" not in payload
+        assert "warning" not in payload
+
+    @patch("tools.query_weather.urllib.request.urlopen")
+    @patch("sys.exit")
+    @patch("builtins.print")
+    def test_main_city_hit_omits_precision_fallback(self, mock_print, mock_exit, mock_urlopen):
+        """A normal city-level hit includes no fallback keys."""
+        city = {
+            "name": "Lagos",
+            "latitude": 6.5244,
+            "longitude": 3.3792,
+            "country": "Nigeria",
+            "admin1": "Lagos",
+            "feature_code": "PPLA",
+        }
+        mock_urlopen.side_effect = self._urlopen_side_effect({"Lagos, Nigeria": [city]})
+
+        with patch(
+            "sys.argv",
+            ["query_weather", "--location", "Lagos, Nigeria", "--date", "2026-03-10"],
+        ):
+            main()
+
+        payload = self._printed_payload(mock_print)
+        mock_exit.assert_called_with(0)
+        assert payload["location_name"] == "Lagos, Lagos, Nigeria"
+        assert "precision_fallback" not in payload
+        assert "warning" not in payload
+
+
 class TestIntegration:
     """Integration tests for geocode_location and query_weather"""
 
@@ -1258,7 +1637,10 @@ class TestOfflineNoNet:
         assert result["error"]["recovery_strategy"] == "skip_optional"
         assert result["error"]["details"]["reason"] == "offline"
         assert result["error"]["details"]["date"] == "2026-03-07"
-        assert result["error"]["details"]["location"] == {"lat": 39.9042, "lon": 116.4074}
+        assert result["error"]["details"]["location"] == {
+            "lat": 39.9042,
+            "lon": 116.4074,
+        }
 
     def test_reverse_geocode_location_offline_returns_flat_failure(self, monkeypatch):
         monkeypatch.setenv("LIFE_INDEX_NO_NET", "1")

@@ -6366,6 +6366,7 @@ python -m tools.query_weather --location "<location>" [options]
 ```json
 {
   "success": true,
+  "location_name": "Beijing, Beijing, China",
   "date": "2026-03-10",
   "location": {"lat": 39.9, "lon": 116.4},
   "weather": {
@@ -6379,6 +6380,23 @@ python -m tools.query_weather --location "<location>" [options]
   "error": null
 }
 ```
+
+`location_name` 为展示用规范名：按 `name, admin1, country` 拼接并跳过空段；当仅命中到国家（`name` 与 `country` 相同且 `admin1` 为空）时只输出国家名，不会出现 `", , "` 或重复国家名。
+
+### 多级行政区与精度回退
+
+`--location` 支持 `<district>, <state>, <country>` 这类多级行政区输入。地理编码会逐级简化，并在回退到国家之前先去掉常见行政后缀（`State` / `Province` / `District` / `Prefecture` / `Municipality` 等），用 `<city>, <country>` 候选重试；全部城市级候选失败后才回退到国家级别。
+
+当多段 `--location` 最终只解析到国家级坐标时，返回值额外包含：
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `precision_fallback` | object | `requested_location` / `matched_query` / `level: "country"` / `warning` |
+| `warning` | string | 显式精度告警，提示坐标可能不代表请求的城市；应改用 `"<city>, <country>"` 或 `--lat` / `--lon` 重查 |
+
+`precision_fallback` 只在多段查询回退到国家级别时出现；单段国家查询（如 `--location "Nigeria"`）和城市级命中（如 `--location "Lagos, Nigeria"`）不会带该字段。
+
+`write_journal` 自动填充天气时，若 `query_weather` 返回 `precision_fallback`，会跳过自动填充并返回空天气（调用方按 `weather_auto_filled: false`、`needs_confirmation: true` 处理），需按上面的方式重查。
 
 ### 错误码
 

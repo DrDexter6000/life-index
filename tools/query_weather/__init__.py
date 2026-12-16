@@ -15,6 +15,7 @@ Public API:
 
 import json
 import os
+import re
 import urllib.request
 import urllib.parse
 import urllib.error
@@ -43,6 +44,57 @@ _OFFLINE_SUGGESTION = "Unset LIFE_INDEX_NO_NET to enable weather lookup"
 def _is_offline() -> bool:
     """Whether the explicit offline opt-in (LIFE_INDEX_NO_NET=1) is active."""
     return os.environ.get("LIFE_INDEX_NO_NET") == "1"
+
+
+# Multi-word suffixes must be checked before the single-word ones they end with
+# (for example "Autonomous Region" before "Region").
+_ADMIN_SUFFIXES: tuple[str, ...] = (
+    "Special Administrative Region",
+    "Autonomous Region",
+    "Metropolitan Area",
+    "Federal Capital Territory",
+    "State",
+    "Province",
+    "Prefecture",
+    "Municipality",
+    "District",
+    "County",
+    "Region",
+    "Borough",
+    "Township",
+    "Parish",
+    "Department",
+    "Governorate",
+    "Metropolis",
+)
+
+
+def _strip_admin_suffix(segment: str) -> str:
+    """Strip one trailing English administrative suffix from a query segment.
+
+    Matching is case-insensitive and whole-word at the end of the string, so
+    ``"Lagos State"`` becomes ``"Lagos"`` while ``"States"`` and
+    ``"LagosState"`` stay untouched. ``"City"`` is deliberately not stripped:
+    it is part of official names such as ``"New York City"`` and
+    ``"Mexico City"``.
+    """
+    stripped = segment.strip()
+    for suffix in _ADMIN_SUFFIXES:
+        if re.search(rf"\s+{re.escape(suffix)}$", stripped, re.IGNORECASE):
+            without_suffix = stripped[: -len(suffix)].strip()
+            return without_suffix or stripped
+    return stripped
+
+
+def _is_country_level_result(geo_result: Dict[str, Any]) -> bool:
+    """Whether a geocoding hit resolves only to country-level coordinates."""
+    feature_code = str(geo_result.get("feature_code") or "").strip().upper()
+    if feature_code.startswith("PCL"):
+        return True
+    admin1 = str(geo_result.get("admin1") or "").strip()
+    name = str(geo_result.get("name") or "").strip()
+    country = str(geo_result.get("country") or "").strip()
+    return not admin1 and bool(name) and name.casefold() == country.casefold()
 
 
 def _geocode_single(location: str) -> Optional[Dict[str, Any]]:
@@ -79,6 +131,7 @@ def _geocode_single(location: str) -> Optional[Dict[str, Any]]:
             "longitude": result.get("longitude", 0),
             "country": result.get("country", ""),
             "admin1": result.get("admin1", ""),
+            "feature_code": result.get("feature_code", ""),
         }
 
     except (
@@ -101,17 +154,46 @@ def geocode_location(location: str) -> Optional[Dict[str, Any]]:
     """
     将地点名称转换为经纬度
 
+    Multi-part queries are simplified progressively. Suffix-stripped
+    sub-country candidates are tried before the bare country candidate, so a
+    query such as ``"<district>, <state>, <country>"`` can still hit
+    ``"<city>, <country>"`` before falling back to country-level coordinates.
+
     Returns:
         {
             "name": str,
             "latitude": float,
             "longitude": float,
             "country": str,
-            "admin1": str (省份/州)
+            "admin1": str (省份/州),
+            "feature_code": str (Open-Meteo feature code),
+            "matched_query": str (candidate that produced this hit),
+            "precision_fallback": dict (only when a multi-part query resolves
+                to country level; carries requested_location / matched_query /
+                level / warning)
         }
     """
-    parts = [part.strip() for part in location.split(",") if part.strip()]
-    candidates = [", ".join(parts[index:]) for index in range(len(parts))]
+    normalized = location.replace("，", ",")
+    parts = [part.strip() for part in normalized.split(",") if part.strip()]
+    if not parts:
+        return None
+
+    candidates: list[str] = []
+    if len(parts) == 1:
+        candidates.append(parts[0])
+    else:
+        # Phase 1: raw progressive simplification, e.g.
+        # "Kosofe, Lagos State, Nigeria" -> "Lagos State, Nigeria".
+        for index in range(len(parts) - 1):
+            candidates.append(", ".join(parts[index:]))
+        # Phase 2: suffix-stripped sub-country candidates, tried before the
+        # bare country, e.g. "Kosofe, Lagos, Nigeria" / "Lagos, Nigeria".
+        for index in range(len(parts) - 1):
+            stripped_segments = [_strip_admin_suffix(segment) for segment in parts[index:-1]]
+            stripped_segments.append(parts[-1])
+            candidates.append(", ".join(stripped_segments))
+        # Phase 3: bare last segment (country) as the last resort.
+        candidates.append(parts[-1])
 
     seen: set[str] = set()
     deduped_candidates: list[str] = []
@@ -123,8 +205,24 @@ def geocode_location(location: str) -> Optional[Dict[str, Any]]:
 
     for candidate in deduped_candidates:
         result = _geocode_single(candidate)
-        if result:
+        if not result:
+            continue
+        if "error" in result:
             return result
+        result["matched_query"] = candidate
+        if len(parts) >= 2 and _is_country_level_result(result):
+            result["precision_fallback"] = {
+                "requested_location": location,
+                "matched_query": candidate,
+                "level": "country",
+                "warning": (
+                    f"Geocoding fell back to country-level coordinates "
+                    f"('{result.get('name') or candidate}'); "
+                    "weather may not reflect the requested city. "
+                    "Retry with '<city>, <country>' or pass --lat/--lon."
+                ),
+            }
+        return result
 
     return None
 
@@ -344,7 +442,11 @@ def query_weather(
         return create_error_response(
             ErrorCode.WEATHER_API_FAILED,
             _OFFLINE_MESSAGE,
-            {"date": date, "location": {"lat": latitude, "lon": longitude}, "reason": "offline"},
+            {
+                "date": date,
+                "location": {"lat": latitude, "lon": longitude},
+                "reason": "offline",
+            },
             _OFFLINE_SUGGESTION,
         )
 

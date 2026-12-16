@@ -281,6 +281,35 @@ class TestQueryWeatherForLocation:
         assert call_args[date_idx + 1] == "2026-03-14"
 
     @patch("tools.write_journal.weather.subprocess.run")
+    def test_query_with_precision_fallback_returns_empty(self, mock_run):
+        """Country-centroid fallback weather must never be auto-filled silently."""
+        mock_run.return_value = MagicMock(
+            returncode=0,
+            stdout=json.dumps(
+                {
+                    "success": True,
+                    "location_name": "Nigeria",
+                    "weather": {
+                        "description": "Partly cloudy (多云)",
+                        "temperature_max": 30,
+                        "temperature_min": 22,
+                    },
+                    "precision_fallback": {
+                        "requested_location": "Kosofe, Lagos State, Nigeria",
+                        "matched_query": "Nigeria",
+                        "level": "country",
+                        "warning": "Geocoding fell back to country-level coordinates.",
+                    },
+                    "warning": "Geocoding fell back to country-level coordinates.",
+                }
+            ),
+        )
+
+        result = query_weather_for_location("Kosofe, Lagos State, Nigeria", "2026-03-14")
+
+        assert result == ""
+
+    @patch("tools.write_journal.weather.subprocess.run")
     def test_query_with_description_at_root(self, mock_run):
         """Test weather query with description at root level (fallback)
 

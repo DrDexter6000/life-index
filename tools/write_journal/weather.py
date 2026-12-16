@@ -110,8 +110,13 @@ def query_weather_for_location(location: str, date_str: str = "") -> str:
 
         if proc.returncode == 0:
             output: Dict[str, Any] = json.loads(proc.stdout)
-            # 提取天气描述（处理嵌套结构）
             if isinstance(output, dict):
+                # Country-centroid weather must never be silently auto-filled
+                # into a journal: the caller treats "" as not auto-filled and
+                # asks the user to confirm/retry with a concrete city.
+                if output.get("precision_fallback"):
+                    return ""
+                # 提取天气描述（处理嵌套结构）
                 weather_data = output.get("weather", {})
                 if isinstance(weather_data, dict):
                     # 构建完整天气描述：描述 + 温度

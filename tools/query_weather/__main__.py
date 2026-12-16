@@ -24,6 +24,25 @@ def _emit_json(payload: dict) -> None:
         print(fallback_text)
 
 
+def _attach_precision_fallback(payload: dict, geo_result: dict | None) -> dict:
+    """Surface geocoding precision fallback (with its warning) in CLI output."""
+    fallback = geo_result.get("precision_fallback") if geo_result else None
+    if fallback:
+        payload["precision_fallback"] = fallback
+        payload["warning"] = fallback["warning"]
+    return payload
+
+
+def _format_location_name(geo_result: dict) -> str:
+    """Join name/admin1/country without empty segments or duplicated country."""
+    name = str(geo_result.get("name") or "").strip()
+    admin1 = str(geo_result.get("admin1") or "").strip()
+    country = str(geo_result.get("country") or "").strip()
+    if not admin1 and name and country and name.casefold() == country.casefold():
+        return name
+    return ", ".join(part for part in (name, admin1, country) if part)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Life Index - Query Weather Tool (Open-Meteo)",
@@ -69,6 +88,7 @@ Examples:
         sys.exit(1)
 
     # 获取坐标（通过模块引用以允许测试中的 monkey-patching）
+    geo_result: dict | None = None
     if args.location:
         geo_result = _qw.geocode_location(args.location)
         if geo_result is None:
@@ -103,10 +123,7 @@ Examples:
 
         latitude = geo_result["latitude"]
         longitude = geo_result["longitude"]
-        _name_parts = (
-            f"{geo_result['name']}, " f"{geo_result.get('admin1', '')}, " f"{geo_result['country']}"
-        )
-        location_name = _name_parts.strip(", ")
+        location_name = _format_location_name(geo_result)
     else:
         latitude = args.lat
         longitude = args.lon
@@ -126,9 +143,9 @@ Examples:
             "temp_high": result["weather"].get("temperature_max"),
             "temp_low": result["weather"].get("temperature_min"),
         }
-        print(json.dumps(simple_output, ensure_ascii=False, indent=2))
+        _emit_json(_attach_precision_fallback(simple_output, geo_result))
     else:
-        print(json.dumps(result, ensure_ascii=False, indent=2))
+        _emit_json(_attach_precision_fallback(result, geo_result))
 
     sys.exit(0 if result["success"] else 1)
 

@@ -57,6 +57,18 @@
 | "Tokyo, Japan" | "Tokyo, Japan" (不变) |
 | 其他中文城市 | "{城市}, China" |
 
+### 多级行政区地点与精度回退
+
+对 `<district>, <state>, <country>` 这类多级行政区输入，`life-index weather` 会逐级简化，并在回退到国家之前先去掉常见行政后缀（`State` / `Province` / `District` / `Prefecture` / `Municipality` 等），用 `<city>, <country>` 候选重试。只有所有城市级候选都失败时，才会回退到国家坐标。
+
+当多段查询最终只解析到国家级坐标时，返回 JSON 会显式带上 `precision_fallback` 与 `warning`；此时 `location_name` 与 `location.lat` / `location.lon` 也可能只代表国家中心点。
+
+**Agent 核对规则（多段行政区查询）**：
+
+1. 查询后先检查 `location_name` 与 `location.lat` / `location.lon` 是否符合预期城市。
+2. 若响应含 `precision_fallback` / `warning`，或只解析到国家，**不要**直接写入该天气；改用 `"<city>, <country>"` 形式重查，例如 `life-index weather --location "<city>, <country>" --date <日志日期 YYYY-MM-DD>`，或直接传 `--lat` / `--lon`（同样带 `--date`）。
+3. `life-index write` 的天气自动填充遇到 `precision_fallback` 时会跳过写入（`weather_auto_filled: false`、`needs_confirmation: true`）；按第 2 步重查后再用 `life-index edit` 写入。
+
 ### 第三层：写入后确认（强制）
 
 `life-index write` 返回 JSON 后，Agent **必须执行**：
