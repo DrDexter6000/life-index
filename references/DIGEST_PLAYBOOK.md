@@ -73,7 +73,7 @@
      "date": "2026-03-07",
      "body": "## 一天的开头\n\n> 今天下雨了，我带了伞。\n> 〔15c1cf2c〕\n",
      "title": "雨天的暂停（可选描述字段，全部 9 个见下一节）",
-     "mood": ["平静"],
+     "mood": ["calm"],
      "topic": ["life"],
      "written_by": {"persona": "host-agent", "model": "<模型名，可选>"},
      "snapshot": { "...": "digest prepare 返回的 snapshot，原样粘贴" }
@@ -130,9 +130,10 @@
   **重写一个新修订**（绝不手改文件）。
 - **`mood` 是你在晚间回顾里提出的归因提案**：随 digest 写入并附 `written_by` 署名，
   默认在晚间回顾时呈现给用户、无异议即视为接受；用户提出更正时，用修正后的值
-  **重写一个新修订**（不要手改文件），旧值保留在 `.revisions/` 里。`mood` 与
-  `tags` 原则上跟随用户日记的主语言（中文日记优先写中文情绪词，如“温暖 / 专注 /
-  平静”，避免与历史中文日记中英混杂）。
+  **重写一个新修订**（不要手改文件），旧值保留在 `.revisions/` 里。**字段语言约定**：
+  `location`、`weather`、`mood` 均可使用英文（如 `Lagos, Nigeria`、`Partly cloudy 31°C`、
+  `["warm", "focused"]`）；其余面向人读的字段（`title`、`abstract`、`tags`、`people`、
+  `project`）与整理稿正文以用户原话/日记的主语言为准。
 - **重写是全量替换**：重写时省略某个描述字段，即从新修订中移除它；给出新值即替换。
   只想改正文时，先看 `digest prepare` 的 `existing.descriptive`（已有 digest 存储的
   描述字段），把要保留的原样带上，不要让一次正文改写静默丢掉整天的元数据。
