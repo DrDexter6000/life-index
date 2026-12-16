@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import ast
+import importlib.util
 import re
+import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -1326,3 +1330,214 @@ def test_digest_projection_is_documented_with_byte_identical_mirrors() -> None:
     # Evening weather may also be fetched on demand when the location is known.
     assert "WEATHER_FLOW.md" in flattened_digest
     assert "fragments[].weather" in flattened_digest
+
+
+# ── Docs gate inventory guard: every repo Markdown reader is registered ──────
+
+GATE_PATH = REPO_ROOT / "scripts" / "gate.py"
+DOCS_READER_SCAN_EXCLUDED = frozenset({"tests/conftest.py", "tests/unit/test_gate.py"})
+DOCS_MARKDOWN_DIRS = ("docs/", "references/", "tools/_skill_artifacts/references/")
+_REPO_ROOT_TEXT_RE = re.compile(
+    r"^Path\(__file__\)(?:\.resolve\(\))?(?:\.parents\[2\]|\.parent\.parent\.parent)$"
+)
+
+
+@dataclass(frozen=True)
+class _RepoPath:
+    kind: str = "other"  # "repo" | "relative" | "other"
+    parts: tuple[str, ...] = ()
+
+
+def _load_gate_module():
+    spec = importlib.util.spec_from_file_location("life_index_gate_docs_inventory", GATE_PATH)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # dataclasses resolve annotations via sys.modules
+    spec.loader.exec_module(module)
+    return module
+
+
+def _is_path_ctor(node: ast.AST) -> bool:
+    if not isinstance(node, ast.Call):
+        return False
+    func = node.func
+    if isinstance(func, ast.Name):
+        return func.id == "Path"
+    return isinstance(func, ast.Attribute) and func.attr == "Path"
+
+
+def _is_repo_root_anchor(node: ast.AST) -> bool:
+    if isinstance(node, ast.Name):
+        return node.id in {"REPO_ROOT", "repo_root"}
+    if isinstance(node, (ast.Attribute, ast.Subscript, ast.Call)):
+        return bool(_REPO_ROOT_TEXT_RE.fullmatch(ast.unparse(node)))
+    return False
+
+
+def _path_info(node: ast.AST, env: dict[str, _RepoPath]) -> _RepoPath:
+    if _is_repo_root_anchor(node):
+        return _RepoPath("repo")
+    if isinstance(node, ast.Name):
+        return env.get(node.id, _RepoPath())
+    if isinstance(node, ast.Attribute):
+        base = _path_info(node.value, env)
+        if base.kind in ("repo", "relative"):
+            return _RepoPath(base.kind, base.parts + (node.attr,))
+        return _RepoPath()
+    if isinstance(node, ast.Call):
+        if _is_path_ctor(node) and len(node.args) == 1:
+            arg = node.args[0]
+            if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                return _RepoPath("relative", (arg.value,))
+            if isinstance(arg, ast.Name):
+                return env.get(arg.id, _RepoPath())
+        return _RepoPath()
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+        left = _path_info(node.left, env)
+        if left.kind not in ("repo", "relative"):
+            return _RepoPath()
+        right = node.right
+        if isinstance(right, ast.Constant) and isinstance(right.value, str):
+            return _RepoPath(left.kind, left.parts + (right.value,))
+        if isinstance(right, ast.Name):
+            info = env.get(right.id, _RepoPath())
+            if info.kind == "relative":
+                return _RepoPath(left.kind, left.parts + info.parts)
+        return _RepoPath()
+    return _RepoPath()
+
+
+def _is_repo_markdown_doc(relative: str, is_docs_tier_path) -> bool:
+    if is_docs_tier_path(relative):
+        return True
+    for prefix in DOCS_MARKDOWN_DIRS:
+        if not relative.startswith(prefix):
+            continue
+        name = relative[len(prefix) :]
+        return bool(name) and "/" not in name and name.endswith(".md")
+    return False
+
+
+def _doc_relative(info: _RepoPath, is_docs_tier_path) -> str | None:
+    if info.kind not in ("repo", "relative") or not info.parts:
+        return None
+    relative = "/".join(info.parts)
+    if relative.startswith("./"):
+        relative = relative[2:]
+    if relative.startswith(("/", "\\", "../")) or "\\" in relative:
+        return None
+    if _is_repo_markdown_doc(relative, is_docs_tier_path):
+        return relative
+    return None
+
+
+def _call_doc_read(node: ast.Call, env, is_docs_tier_path) -> str | None:
+    func = node.func
+    if isinstance(func, ast.Name) and func.id == "_read":
+        if node.args and isinstance(node.args[0], ast.Constant):
+            arg = node.args[0].value
+            if isinstance(arg, str) and _is_repo_markdown_doc(arg, is_docs_tier_path):
+                return arg
+        return None
+    if isinstance(func, ast.Attribute) and func.attr in {"read_text", "read_bytes", "open"}:
+        return _doc_relative(_path_info(func.value, env), is_docs_tier_path)
+    if isinstance(func, ast.Name) and func.id == "open" and node.args:
+        return _doc_relative(_path_info(node.args[0], env), is_docs_tier_path)
+    return None
+
+
+def _iter_scope_nodes(body: list[ast.stmt]):
+    ordered: list[ast.AST] = []
+    stack: list[ast.AST] = list(reversed(body))
+    while stack:
+        node = stack.pop()
+        ordered.append(node)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        children = list(ast.iter_child_nodes(node))
+        stack.extend(reversed(children))
+    return ordered
+
+
+def _apply_assignment(node: ast.AST, env: dict[str, _RepoPath]) -> None:
+    if isinstance(node, ast.Assign):
+        for target in node.targets:
+            if isinstance(target, ast.Name):
+                env[target.id] = _path_info(node.value, env)
+    elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value:
+        env[node.target.id] = _path_info(node.value, env)
+
+
+def _scope_doc_reads(nodes, env, is_docs_tier_path) -> list[str]:
+    hits = []
+    for node in nodes:
+        if isinstance(node, ast.Call):
+            hit = _call_doc_read(node, env, is_docs_tier_path)
+            if hit:
+                hits.append(hit)
+    return hits
+
+
+def _function_local_env(node, base_env) -> dict[str, _RepoPath]:
+    env = dict(base_env)
+    args = node.args
+    for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs):
+        env[arg.arg] = _RepoPath()
+    local_nodes: list[ast.AST] = []
+    for statement in node.body:
+        local_nodes.extend(_iter_scope_nodes([statement]))
+    for child in local_nodes:
+        _apply_assignment(child, env)
+    return env
+
+
+def _repo_markdown_reads(path: Path, is_docs_tier_path) -> list[str]:
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    module_env: dict[str, _RepoPath] = {
+        "REPO_ROOT": _RepoPath("repo"),
+        "repo_root": _RepoPath("repo"),
+    }
+    module_nodes = _iter_scope_nodes(tree.body)
+    for node in module_nodes:
+        _apply_assignment(node, module_env)
+    hits = _scope_doc_reads(module_nodes, module_env, is_docs_tier_path)
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        local_env = _function_local_env(node, module_env)
+        local_nodes: list[ast.AST] = []
+        for statement in node.body:
+            local_nodes.extend(_iter_scope_nodes([statement]))
+        hits.extend(_scope_doc_reads(local_nodes, local_env, is_docs_tier_path))
+    return hits
+
+
+def test_docs_gate_inventory_covers_every_repo_markdown_reader() -> None:
+    gate = _load_gate_module()
+    registered: set[str] = set()
+    for target in gate.DOCS_TEST_TARGETS:
+        relative = target.split("::", 1)[0]
+        assert (
+            REPO_ROOT / relative
+        ).is_file(), f"DOCS_TEST_TARGETS entry does not exist under REPO_ROOT: {target}"
+        registered.add(relative)
+
+    readers: dict[str, list[str]] = {}
+    for path in sorted((REPO_ROOT / "tests").rglob("*.py")):
+        relative = path.relative_to(REPO_ROOT).as_posix()
+        if relative.startswith("tests/benchmark/") or relative in DOCS_READER_SCAN_EXCLUDED:
+            continue
+        hits = _repo_markdown_reads(path, gate.is_docs_tier_path)
+        if hits:
+            readers[relative] = hits
+
+    unregistered = sorted(relative for relative in readers if relative not in registered)
+    assert not unregistered, (
+        "Unregistered repository Markdown doc readers in tests: "
+        + ", ".join(
+            f"{relative} ({', '.join(sorted(set(readers[relative]))[:3])})"
+            for relative in unregistered
+        )
+        + ". Register each file in DOCS_TEST_TARGETS in scripts/gate.py so the "
+        "strict docs gate tier runs it."
+    )

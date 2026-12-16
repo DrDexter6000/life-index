@@ -14,9 +14,20 @@ The gate is one command with one verdict, installed as a native Git
 pre-push hook:
 
 ```bash
-python scripts/gate.py          # full gate on HEAD
+python scripts/gate.py          # full gate on HEAD (default manual mode)
+python scripts/gate.py --docs   # strict docs-only tier (allowlisted Markdown edits)
 python scripts/gate.py --fast   # static checks only, for quick feedback
+python scripts/gate.py --full   # force the full gate
 ```
+
+The three mutually exclusive modes are `full` (the default manual mode: all
+static checks, the sentinel, and the full test suite on both legs with
+coverage), `docs` (strict docs-only tier: static checks, the sentinel, and
+the dual-leg `DOCS_TEST_TARGETS` contract tests with `--no-cov`), and `fast`
+(static checks only). `--docs` fails preflight loudly, directing the caller
+to `--full`, when the resolved outgoing range is ineligible or empty.
+`--list` honors `--fast` and `--docs` (`--list --docs` prints the docs
+inventory including `DOCS_TEST_TARGETS`).
 
 What it is for: proving that the *committed* candidate — never the working
 tree — passes every check before it is pushed to `main`. The gate exports
@@ -26,10 +37,13 @@ untracked files can never make a push pass.
 The hook reads **every** record Git sends on stdin (`<local ref> <local
 sha> <remote ref> <remote sha>`): pre-commit's pre-push support collapses a
 multi-ref push to its first record, so the gate ships as a native hook
-instead. Deletions are ignored; every remaining candidate is gated once, at
-the strongest mode any of its records needs — a record whose remote ref is
-`refs/heads/main` means the full gate, anything else the fast gate. The
-push is allowed only when all candidates pass. Install it (once per clone):
+instead. Deletions are ignored; every remaining candidate is gated once.
+A non-`refs/heads/main` record runs `fast`. A `refs/heads/main` record runs
+`full`, except that a push whose outgoing commits are provably docs-only is
+automatically gated in the strict `docs` mode (fail-closed, described
+below; a main record with nothing new still runs the full gate). `--full`
+explicitly forces the full gate in hook mode. The push is allowed only when
+all candidates pass. Install it (once per clone):
 
 ```bash
 python scripts/gate.py --install-hook
@@ -68,6 +82,40 @@ its own temporary directory. The suite excludes `tests/benchmark/`
 (`--ignore=tests/benchmark`): the slow performance baselines are not a
 push blocker and keep running on demand through `pytest tests/benchmark`
 and `.github/workflows/benchmark.yml`.
+
+The `docs` tier is fail-closed. For a `refs/heads/main` push, the gate
+classifies the outgoing range automatically: a new `main` ref
+(`0000000000000000000000000000000000000000` remote SHA) or a
+non-fast-forward `main` push requires the full gate; every outgoing commit
+is inspected with
+`git diff-tree --root --no-commit-id -r -m --no-renames --raw -z <commit>`.
+An empty diff (an empty commit, or a merge whose non-`-m` diff would be
+empty), malformed output, a git error, or any record that is not an
+existing `100644` content-only `M` edit with `100644` old and new modes
+(adds, deletes, renames, copies, type changes, symlinks, executable-bit
+changes, and submodules are all rejected) falls back to `full`. Every path
+must match the exact, case-sensitive allowlist: `SKILL.md`,
+`AGENT_ONBOARDING.md`, `README.md`, `README.en.md`, `CHANGELOG.md`;
+one-level `docs/<name>.md` except `docs/CI_HARD_CHECKS.md`,
+`docs/CHARTER_AMENDMENTS.md`, and `docs/VERSIONING.md`; one-level
+`references/<name>.md`; and the packaged skill mirrors
+`tools/_skill_artifacts/SKILL.md` and
+`tools/_skill_artifacts/references/<name>.md`. Everything else — including
+`CHARTER.md`, `AGENTS.md`, nested paths, and non-Markdown files — requires
+the full gate. Manual `--docs` runs the same classification on the resolved
+outgoing range and fails preflight with instructions to use `--full` when it
+is ineligible or empty.
+
+The `docs` tier still runs every static check and the sentinel, then both
+the native and WSL Linux legs execute `DOCS_TEST_TARGETS` (the single
+inventory of tests that read repository Markdown docs) with `--no-cov`; no
+coverage threshold applies in that mode, so `pyproject.toml`'s
+`fail_under` stays exclusively for `full`. `verdict.json` reports the honest
+mode and scope (`"mode": "docs"`, `"test_scope": "docs-contract"`,
+`pytest_targets`, and `"coverage": {"enabled": false}`) instead of
+mislabeling a docs run as full. A `docs` or `full` run is
+`"complete": true` only when every expected leg ran and passed; an empty leg
+list or `--no-linux` on Windows is never complete.
 
 Every process that runs candidate code — static checks, sentinel and test
 legs alike — gets one sanitized environment: nothing inherited that starts
@@ -140,7 +188,9 @@ with no usable base — first push or manual dispatch — the head commit
 against its first parent, and the log says so), then the sentinel, the
 full suite (also without `tests/benchmark/`, like the push gate) and the
 package smoke, each even when an earlier step failed
-(`if: !cancelled()`), so a red fast pass cannot hide the rest.
+(`if: !cancelled()`), so a red fast pass cannot hide the rest. The online
+backstop still runs the full Linux test suite on every `main` push; the
+local `docs` tier never narrows it.
 
 How a red backstop gets seen: the gate's preflight prints the conclusion
 of the latest backstop run on `main` whenever the `gh` command is
@@ -217,6 +267,13 @@ The gate does not call either script: their test targets are part of
 
 ## Version History
 
+- v2.2-public (2026-12-16): added the strict fail-closed `docs` gate tier
+  and `--docs`/`--full` flags: existing `100644` content-only Markdown edits
+  from the exact allowlist, per-commit `--raw -z -m --no-renames`
+  inspection, dual-leg `DOCS_TEST_TARGETS` with `--no-cov`, honest
+  `verdict.json` mode/scope reporting, and automatic docs selection on
+  `refs/heads/main` pushes (the online backstop still runs the full Linux
+  suite).
 - v2.1.1-public (2026-11-14): the WSL leg runs pytest from inside the clone
   it creates (`cd` after the checkout) and disables bytecode writing, so the
   leg tests the candidate commit on the WSL filesystem instead of silently

@@ -12,7 +12,9 @@ online backstop is ``.github/workflows/backstop.yml``.
 
 from __future__ import annotations
 
+import importlib.util
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -155,6 +157,15 @@ def test_eval_runner_owns_exact_deterministic_inventory_and_public_sentinel() ->
     assert "|| true" not in source
 
 
+def _load_docs_test_target_files() -> frozenset[str]:
+    spec = importlib.util.spec_from_file_location("life_index_gate_eval_ci", GATE_RUNNER_PATH)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return frozenset(target.split("::", 1)[0] for target in module.DOCS_TEST_TARGETS)
+
+
 @pytest.mark.parametrize("surface", [GATE_RUNNER_PATH, BACKSTOP_PATH])
 def test_external_gate_surface_delegates_without_duplicate_inventory(
     surface: Path,
@@ -167,4 +178,9 @@ def test_external_gate_surface_delegates_without_duplicate_inventory(
         '"-m", "pytest"' in source and '"tests"' in source
     )
     assert runs_whole_suite
-    assert _normalized_test_targets(source) == frozenset()
+    targets = _normalized_test_targets(source)
+    assert (targets & EXPECTED_DETERMINISTIC_TARGETS) == frozenset()
+    if surface == GATE_RUNNER_PATH:
+        assert targets == _load_docs_test_target_files()
+    else:
+        assert targets == frozenset()

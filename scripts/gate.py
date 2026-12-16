@@ -10,7 +10,9 @@ else may list them: the native pre-push hook delegates here
 Modes::
 
     python scripts/gate.py                      # full gate on HEAD
+    python scripts/gate.py --docs               # strict docs-only tier
     python scripts/gate.py --fast               # static checks only, no tests
+    python scripts/gate.py --full               # force the full gate
     python scripts/gate.py --base A --head B    # explicit outgoing range
     python scripts/gate.py --no-linux           # skip the WSL Linux leg (loud)
     python scripts/gate.py --list               # print the inventory, in order
@@ -18,6 +20,12 @@ Modes::
     python scripts/gate.py --from-hook [REMOTE [URL]]   # gate a push (stdin)
     python scripts/gate.py --install-hook       # install the native pre-push hook
     python scripts/gate.py --check-hook         # is the gate's hook installed?
+
+The three gate modes are ``fast`` (static checks only), ``docs`` (strict
+docs-only tier: allowlisted content-only Markdown edits plus the dual-leg
+``DOCS_TEST_TARGETS`` contract tests without coverage), and ``full`` (the
+default manual mode). Hook mode selects the mode from Git's push records and
+falls back to ``full`` whenever docs eligibility cannot be proven.
 
 The checks always run on the *committed* candidate (a detached worktree of
 the resolved SHA), never on the working tree. The two public-diff scans run
@@ -41,6 +49,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -74,6 +83,58 @@ ZERO_SHA = "0" * 40
 MAIN_BRANCH_REF = "refs/heads/main"
 # The empty tree: the scan base of a root commit, which has no first parent.
 EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+# The strict, case-sensitive allowlist of files the ``docs`` tier may touch
+# in a content-only edit. Everything else needs the full gate.
+DOCS_TIER_TOP_LEVEL_FILES = frozenset(
+    {
+        "SKILL.md",
+        "AGENT_ONBOARDING.md",
+        "README.md",
+        "README.en.md",
+        "CHANGELOG.md",
+    }
+)
+DOCS_TIER_EXCLUDED_PATHS = frozenset(
+    {
+        "docs/CI_HARD_CHECKS.md",
+        "docs/CHARTER_AMENDMENTS.md",
+        "docs/VERSIONING.md",
+    }
+)
+DOCS_TIER_ONE_LEVEL_DIRS = (
+    "docs/",
+    "references/",
+    "tools/_skill_artifacts/references/",
+)
+DOCS_TIER_PACKAGED_SKILL = "tools/_skill_artifacts/SKILL.md"
+
+# The single inventory of tests that read repository Markdown docs and must
+# run in the docs tier on both legs without coverage.
+DOCS_TEST_TARGETS: tuple[str, ...] = (
+    "tests/contract/test_aggregate_trajectory_boundary_docs.py",
+    "tests/contract/test_core_command_classification.py",
+    "tests/contract/test_entity_maintain_normalize_contract.py",
+    "tests/contract/test_entity_signal_hygiene_contract.py",
+    "tests/contract/test_error_contract.py",
+    "tests/contract/test_host_agent_channel_docs.py",
+    "tests/contract/test_index_tree_legacy_boundary_docs.py",
+    "tests/contract/test_layer_invariants.py",
+    "tests/contract/test_m16_public_contract_docs.py",
+    "tests/contract/test_mcp_discovery_contract.py",
+    "tests/contract/test_on_this_day_cli_contract.py",
+    "tests/contract/test_pas2_api_contract_alignment.py",
+    "tests/contract/test_platform_ssot_absorption.py",
+    "tests/contract/test_search_coverage_phase1_contract.py",
+    "tests/contract/test_steward_contract.py",
+    "tests/unit/test_onboarding_docs_safety.py",
+    "tests/unit/test_cli_docs_contract.py",
+    "tests/unit/test_bootstrap_manifest_packaging.py",
+    "tests/unit/test_sync_skill.py",
+    "tests/unit/test_sync_skill_artifacts.py",
+    "tests/unit/test_fragment_note.py::TestJournalGetIdFlow::"
+    "test_e0208_recovery_text_matches_the_playbook",
+)
 
 PER_TEST_TIMEOUT = 600  # seconds per test; mirrors the retired workflows
 LEG_TIMEOUT = int(os.environ.get("GATE_LEG_TIMEOUT", "5400"))
@@ -343,6 +404,115 @@ def push_record_outgoing(
     return merged, ""
 
 
+# ── The docs tier: fail-closed eligibility classification ───────────────────
+
+
+def is_docs_tier_path(path: str) -> bool:
+    """Exact, case-sensitive allowlist of paths the ``docs`` tier may modify."""
+    if path in DOCS_TIER_TOP_LEVEL_FILES or path == DOCS_TIER_PACKAGED_SKILL:
+        return True
+    if path in DOCS_TIER_EXCLUDED_PATHS:
+        return False
+    for prefix in DOCS_TIER_ONE_LEVEL_DIRS:
+        if not path.startswith(prefix):
+            continue
+        name = path[len(prefix) :]
+        return (
+            bool(name)
+            and len(name) > len(".md")
+            and name.endswith(".md")
+            and "/" not in name
+            and "\\" not in name
+        )
+    return False
+
+
+_DIFF_MODE_RE = re.compile(r"^[0-7]{6}$")
+_DIFF_OID_RE = re.compile(r"^[0-9a-f]{40,64}$")
+
+
+def _parse_diff_tree_raw_z(output: str) -> tuple[list[tuple[str, str, str, str]], str]:
+    """Parse ``git diff-tree --raw -z`` entries strictly, with no renames.
+
+    Each entry is ``:<old_mode> <new_mode> <old_oid> <new_oid> <status>\\0
+    <path>\\0``. Anything malformed (missing terminator, trailing garbage,
+    odd field count, zero records) is rejected so the caller fails closed.
+    """
+    if not output.endswith("\0"):
+        return [], "malformed diff-tree output (missing NUL terminator)"
+    fields = output[:-1].split("\0")
+    if len(fields) % 2 != 0:
+        return [], "malformed diff-tree output (odd field count)"
+    records: list[tuple[str, str, str, str]] = []
+    for index in range(0, len(fields), 2):
+        header = fields[index]
+        path = fields[index + 1]
+        if not header.startswith(":"):
+            return [], "malformed diff-tree record (missing colon)"
+        parts = header[1:].split(" ")
+        if len(parts) != 5:
+            return [], "malformed diff-tree record (expected five header fields)"
+        old_mode, new_mode, old_oid, new_oid, status = parts
+        if not _DIFF_MODE_RE.fullmatch(old_mode) or not _DIFF_MODE_RE.fullmatch(new_mode):
+            return [], "malformed diff-tree record (invalid mode)"
+        if not _DIFF_OID_RE.fullmatch(old_oid) or not _DIFF_OID_RE.fullmatch(new_oid):
+            return [], "malformed diff-tree record (invalid object id)"
+        if not status or not path:
+            return [], "malformed diff-tree record (empty status or path)"
+        records.append((old_mode, new_mode, status, path))
+    if not records:
+        return [], "malformed diff-tree output (zero records)"
+    return records, ""
+
+
+def classify_docs_only(
+    commits: Sequence[str], *, push_records: Sequence[PushRecord] = ()
+) -> tuple[bool, str]:
+    """Fail-closed classification of an outgoing range for the docs tier.
+
+    Eligible only when every main push record is a fast-forward non-new ref,
+    every commit has a non-empty diff, and every record is a content-only
+    ``100644`` -> ``100644`` modification of an allowlisted Markdown path.
+    """
+    if not commits:
+        return False, "no outgoing commits"
+    for record in push_records:
+        if record.remote_ref != MAIN_BRANCH_REF:
+            continue
+        if record.is_new_remote_ref:
+            return False, "new main ref requires full gate"
+        if not is_ancestor(record.remote_sha, record.local_sha):
+            return False, "non-fast-forward main push requires full gate"
+    for commit in commits:
+        proc = git(
+            "diff-tree",
+            "--root",
+            "--no-commit-id",
+            "-r",
+            "-m",
+            "--no-renames",
+            "--raw",
+            "-z",
+            commit,
+        )
+        if proc.returncode != 0:
+            return False, f"git diff-tree failed for {commit[:12]}"
+        if not proc.stdout:
+            return False, f"empty diff for {commit[:12]}"
+        records, error = _parse_diff_tree_raw_z(proc.stdout)
+        if error:
+            return False, f"{error} for {commit[:12]}"
+        for old_mode, new_mode, status, path in records:
+            if not is_docs_tier_path(path):
+                return False, f"ineligible path {path} in {commit[:12]}"
+            if status != "M" or old_mode != "100644" or new_mode != "100644":
+                return False, (
+                    f"non-content-only change ({status} {old_mode}->{new_mode}) "
+                    f"at {path} in {commit[:12]}"
+                )
+    return True, f"all {len(commits)} outgoing commit(s) modify only allowlisted docs"
+
+
 # ── The inventory (D1): this module, and nothing else, lists the checks ─────
 
 
@@ -442,19 +612,30 @@ def sentinel_check() -> Check:
     )
 
 
-def pytest_argv(junit: Path, basetemp: Path, *, coverage: bool) -> list[str]:
+def pytest_argv(
+    junit: Path,
+    basetemp: Path,
+    *,
+    coverage: bool,
+    targets: Sequence[str] | None = None,
+) -> list[str]:
     # tests/benchmark stays out of the gate: the slow performance baselines run
     # through `pytest tests/benchmark` (locally or via benchmark.yml) instead.
+    if targets is None:
+        selected = ["tests", "--ignore=tests/benchmark"]
+    else:
+        selected = list(targets)
     argv = [
         sys.executable,
         "-m",
         "pytest",
-        "tests",
-        "--ignore=tests/benchmark",
+        *selected,
         f"--timeout={PER_TEST_TIMEOUT}",
     ]
     if coverage:
         argv += ["--cov=tools", "--cov-report=term-missing"]
+    elif targets is not None:
+        argv += ["--no-cov"]
     argv += [f"--basetemp={basetemp}", f"--junitxml={junit}"]
     return argv
 
@@ -657,7 +838,14 @@ def _record_counts(leg: LegResult, counts: dict[str, int] | None) -> bool:
     return True
 
 
-def run_native_leg(export: Path, leg_temp: Path, *, coverage: bool, log_path: Path) -> LegResult:
+def run_native_leg(
+    export: Path,
+    leg_temp: Path,
+    *,
+    coverage: bool,
+    log_path: Path,
+    targets: Sequence[str] | None = None,
+) -> LegResult:
     """The leg that runs on the interpreter running the gate."""
     label = "windows" if os.name == "nt" else "native"
     leg = LegResult(platform=label, python_version=platform.python_version())
@@ -672,7 +860,7 @@ def run_native_leg(export: Path, leg_temp: Path, *, coverage: bool, log_path: Pa
     leg.log_path = log_path
     env = sanitized_env(home_dir, data_dir, export, leg_temp / ".coverage" if coverage else None)
     proc = run_process(
-        pytest_argv(junit, basetemp, coverage=coverage),
+        pytest_argv(junit, basetemp, coverage=coverage, targets=targets),
         cwd=export,
         env=env,
         timeout=LEG_TIMEOUT,
@@ -702,7 +890,7 @@ def linux_env_probe_script() -> str:
     )
 
 
-def linux_leg_script(sha: str, git_source_wsl: str) -> str:
+def linux_leg_script(sha: str, git_source_wsl: str, *, targets: Sequence[str] | None = None) -> str:
     """The bash script the Linux leg runs inside WSL.
 
     It clones the repository's common Git directory onto the WSL filesystem
@@ -718,6 +906,12 @@ def linux_leg_script(sha: str, git_source_wsl: str) -> str:
     default data directory is fingerprinted (stat only) before and after.
     """
     quoted_source = git_source_wsl.replace("'", "'\\''")
+    if targets is None:
+        pytest_selection = "tests --ignore=tests/benchmark"
+        no_cov_flag = ""
+    else:
+        pytest_selection = shlex.join(targets)
+        no_cov_flag = " --no-cov"
     return (
         "set -euo pipefail\n"
         f'VENV="{WSL_VENV}"\n'
@@ -747,7 +941,7 @@ def linux_leg_script(sha: str, git_source_wsl: str) -> str:
         "PYTHONIOENCODING=utf-8 "
         'LIFE_INDEX_INDEX_FTS_ONLY=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$TMP/repo" '
         f"timeout --kill-after=30 {LEG_TIMEOUT}s "
-        '"$VENV/bin/python" -m pytest tests --ignore=tests/benchmark '
+        f'"$VENV/bin/python" -m pytest {pytest_selection}{no_cov_flag} '
         f"--timeout={PER_TEST_TIMEOUT} "
         '--basetemp="$TMP/basetemp" --junitxml="$TMP/junit.xml"\n'
         "RC=$?\n"
@@ -788,7 +982,13 @@ def dependency_hash(pyproject: Path) -> str | None:
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
-def run_linux_leg(sha: str, leg_temp: Path, expected_hash: str, log_path: Path) -> LegResult:
+def run_linux_leg(
+    sha: str,
+    leg_temp: Path,
+    expected_hash: str,
+    log_path: Path,
+    targets: Sequence[str] | None = None,
+) -> LegResult:
     """The Linux leg: Python 3.11 inside WSL, on its own clone of the SHA."""
     leg = LegResult(platform="linux")
     leg.log_path = log_path
@@ -825,7 +1025,7 @@ def run_linux_leg(sha: str, leg_temp: Path, expected_hash: str, log_path: Path) 
         leg.detail = f"wslpath failed to translate {git_common}: {translated.stderr.strip()}"
         return leg
 
-    script = linux_leg_script(sha, translated.stdout.strip())
+    script = linux_leg_script(sha, translated.stdout.strip(), targets=targets)
     proc = run_wsl(["bash", "-c", script], timeout=LEG_TIMEOUT + 300)
     log_path.write_text(proc.stdout + "\n" + proc.stderr, encoding="utf-8", errors="replace")
     leg.ran = not proc.detail
@@ -1041,11 +1241,11 @@ class StageOutcome:
 
 @dataclass
 class GateOptions:
-    base: str | None
-    head: str
-    fast: bool
-    no_linux: bool
-    from_hook: bool
+    base: str | None = None
+    head: str = "HEAD"
+    mode: str = "full"  # "fast" | "docs" | "full"
+    no_linux: bool = False
+    from_hook: bool = False
     push_records: list[PushRecord] = field(default_factory=list)
     remote_name: str | None = None
 
@@ -1139,6 +1339,16 @@ class GateRun:
                     )
             else:
                 self.outgoing = commits
+            if self.options.mode == "docs" and not self.options.from_hook and not error:
+                try:
+                    eligible, reason = classify_docs_only(self.outgoing)
+                except Exception:  # fail closed on any unexpected classification error
+                    eligible, reason = False, "docs classification failed"
+                if not eligible:
+                    problems.append(
+                        "--docs requires an eligible docs-only outgoing range, but "
+                        f"{reason}; re-run with --full to run the full gate"
+                    )
 
         missing = missing_tools()
         if missing:
@@ -1160,7 +1370,7 @@ class GateRun:
                 "the gate's pre-push hook is not installed in this clone; " + hook_install_hint()
             )
 
-        if not self.options.fast:
+        if self.options.mode != "fast":
             self.notes.append(latest_backstop_run())
 
         for note in self.notes:
@@ -1278,6 +1488,8 @@ class GateRun:
         self.run_dir.mkdir(parents=True, exist_ok=True)
         leg_temps: list[Path] = []
         jobs: dict[str, Callable[[], LegResult]] = {}
+        targets = DOCS_TEST_TARGETS if self.options.mode == "docs" else None
+        coverage = self.options.mode == "full"
 
         native_label = "windows" if os.name == "nt" else "native"
         native_temp = Path(tempfile.mkdtemp(prefix="life-index-gate-native-"))
@@ -1287,7 +1499,8 @@ class GateRun:
             return run_native_leg(
                 export,
                 native_temp,
-                coverage=True,
+                coverage=coverage,
+                targets=targets,
                 log_path=self.run_dir / f"{native_label}.log",
             )
 
@@ -1318,6 +1531,7 @@ class GateRun:
                             linux_temp,
                             expected,
                             log_path=self.run_dir / "linux.log",
+                            targets=targets,
                         )
 
                     jobs["linux"] = linux_job
@@ -1362,14 +1576,20 @@ class GateRun:
         """True only when every expected leg ran and passed and no stage failed."""
         if self._failed():
             return False
-        if self.options.fast:
+        if self.options.mode == "fast":
             return True
-        return all(leg.passed for leg in self.legs)
+        expected = 2 if os.name == "nt" else 1
+        return len(self.legs) == expected and all(leg.passed for leg in self.legs)
 
     def verdict(self, exit_code: int) -> None:
         failed = [stage.key for stage in self.stages if stage.status == "fail"]
         outcome = "PASS" if exit_code == 0 else "FAIL"
-        mode = "fast (static checks only)" if self.options.fast else "full"
+        mode_labels = {
+            "fast": "fast (static checks only)",
+            "docs": "docs (docs-contract checks, both legs)",
+            "full": "full",
+        }
+        mode = mode_labels.get(self.options.mode, self.options.mode)
 
         print()
         print("=" * 70)
@@ -1420,9 +1640,22 @@ class GateRun:
         print("=" * 70)
 
     def as_dict(self, exit_code: int) -> dict[str, object]:
+        mode = self.options.mode
+        if mode == "fast":
+            test_scope = "none"
+            pytest_targets: list[str] = []
+        elif mode == "docs":
+            test_scope = "docs-contract"
+            pytest_targets = list(DOCS_TEST_TARGETS)
+        else:
+            test_scope = "full"
+            pytest_targets = ["tests"]
         return {
             "gate": "life-index-gate",
-            "mode": "fast" if self.options.fast else "full",
+            "mode": mode,
+            "test_scope": test_scope,
+            "pytest_targets": pytest_targets,
+            "coverage": {"enabled": mode == "full"},
             "outcome": "pass" if exit_code == 0 else "fail",
             "exit_code": exit_code,
             "complete": self.complete(),
@@ -1463,7 +1696,7 @@ class GateRun:
                 export = self.export_candidate()
             if export is not None and not self._failed():
                 if self.run_static(export):
-                    if self.options.fast:
+                    if self.options.mode == "fast":
                         exit_code = 0
                     elif self.run_sentinel(export):
                         self.run_legs(export)
@@ -1579,9 +1812,14 @@ def setup_linux() -> int:
 # ── --list ──────────────────────────────────────────────────────────────────
 
 
-def print_inventory(*, fast: bool, no_linux: bool) -> int:
+def print_inventory(*, mode: str = "full", no_linux: bool = False) -> int:
     checks = static_checks(())
-    print("Life Index gate - inventory" + (" (fast: static checks only)" if fast else ""))
+    suffix = {
+        "fast": " (fast: static checks only)",
+        "docs": " (docs: docs-contract checks)",
+        "full": "",
+    }.get(mode, "")
+    print("Life Index gate - inventory" + suffix)
     number = 1
     print(f"  {number}. preflight           resolve candidate, outgoing commits, tools")
     number += 1
@@ -1592,22 +1830,38 @@ def print_inventory(*, fast: bool, no_linux: bool) -> int:
             " --per-commit", " --base <first parent> --head <commit>"
         )
         print(f"  {number}. {check.key:<22} {shown}")
-    if not fast:
+    if mode != "fast":
         number += 1
         check = sentinel_check()
         print(f"  {number}. {check.key:<22} {' '.join(check.argv[1:])}")
         number += 1
         native = "windows" if os.name == "nt" else "native"
-        argv = pytest_argv(Path("<junit>"), Path("<basetemp>"), coverage=True)
+        targets = DOCS_TEST_TARGETS if mode == "docs" else None
+        argv = pytest_argv(
+            Path("<junit>"),
+            Path("<basetemp>"),
+            coverage=mode == "full",
+            targets=targets,
+        )
         print(f"  {number}. tests:{native:<17} {' '.join(argv[1:])}")
+        if mode == "docs":
+            print(f"         DOCS_TEST_TARGETS ({len(DOCS_TEST_TARGETS)}):")
+            for target in DOCS_TEST_TARGETS:
+                print(f"           - {target}")
         if os.name == "nt":
             number += 1
             if no_linux:
                 print(f"  {number}. tests:linux           SKIPPED via --no-linux")
             else:
+                if targets is None:
+                    selection = "tests --ignore=tests/benchmark"
+                    extra = ""
+                else:
+                    selection = shlex.join(targets)
+                    extra = " --no-cov"
                 print(
                     f"  {number}. tests:linux           WSL Python 3.11 ({WSL_VENV}),"
-                    f" env -i: python -m pytest tests --ignore=tests/benchmark"
+                    f" env -i: python -m pytest {selection}{extra}"
                     f" --timeout={PER_TEST_TIMEOUT}"
                 )
         else:
@@ -1649,7 +1903,13 @@ def check_hook() -> int:
     return 1
 
 
-def run_from_hook(remote_name: str | None, remote_url: str | None, *, no_linux: bool) -> int:
+def run_from_hook(
+    remote_name: str | None,
+    remote_url: str | None,
+    *,
+    no_linux: bool,
+    force_full: bool = False,
+) -> int:
     """Gate every ref Git is pushing, at the strongest mode it needs."""
     del remote_url  # part of the hook's argv shape; not used by the gate
     try:
@@ -1681,20 +1941,36 @@ def run_from_hook(remote_name: str | None, remote_url: str | None, *, no_linux: 
             # must not block the push; only main is gated regardless.
             print(f"refs {refs} publish no new commit; allowing without a gate run.")
             continue
+        mode = "fast"
+        note = ""
+        if force_full:
+            mode = "full"
+        elif full:
+            if not outgoing:
+                mode = "full"
+            else:
+                try:
+                    docs_only, docs_reason = classify_docs_only(outgoing, push_records=recs)
+                except Exception:  # fail closed to the full gate on any error
+                    docs_only, docs_reason = False, "docs classification failed"
+                if docs_only:
+                    mode = "docs"
+                    note = f"docs mode selected: {docs_reason}"
+                else:
+                    mode = "full"
         print()
-        print(
-            f"=== gating candidate {sha[:12]} for {refs} (mode: {'full' if full else 'fast'}) ==="
-        )
+        print(f"=== gating candidate {sha[:12]} for {refs} (mode: {mode}) ===")
         run = GateRun(
             options=GateOptions(
                 base=None,
                 head=sha,
-                fast=not full,
+                mode=mode,
                 no_linux=no_linux,
                 from_hook=True,
                 push_records=recs,
                 remote_name=remote_name,
-            )
+            ),
+            notes=[note] if note else [],
         )
         code = run.run()
         if code == 130:
@@ -1715,7 +1991,15 @@ def build_parser() -> argparse.ArgumentParser:
         "(default in hook mode: the push records; else origin/main)",
     )
     parser.add_argument("--head", default="HEAD", help="Candidate ref (default HEAD)")
-    parser.add_argument("--fast", action="store_true", help="Static checks only, no tests")
+    mode_group = parser.add_mutually_exclusive_group()
+    mode_group.add_argument("--fast", action="store_true", help="Static checks only, no tests")
+    mode_group.add_argument(
+        "--docs",
+        action="store_true",
+        help="Strict docs-only tier (allowlisted Markdown edits); fails preflight "
+        "when the outgoing range is ineligible",
+    )
+    mode_group.add_argument("--full", action="store_true", help="Force the full gate")
     parser.add_argument(
         "--no-linux",
         action="store_true",
@@ -1752,11 +2036,19 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _requested_mode(args: argparse.Namespace) -> str:
+    if args.fast:
+        return "fast"
+    if args.docs:
+        return "docs"
+    return "full"
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
 
     if args.list:
-        return print_inventory(fast=args.fast, no_linux=args.no_linux)
+        return print_inventory(mode=_requested_mode(args), no_linux=args.no_linux)
     if args.install_hook:
         return install_hook(force=args.force)
     if args.check_hook:
@@ -1775,13 +2067,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "--from-hook reads its range from Git's stdin records; do not pass --base/--head."
             )
             return 2
-        return run_from_hook(args.remote_name, args.remote_url, no_linux=no_linux)
+        return run_from_hook(
+            args.remote_name,
+            args.remote_url,
+            no_linux=no_linux,
+            force_full=args.full,
+        )
 
     run = GateRun(
         options=GateOptions(
             base=args.base,
             head=args.head,
-            fast=args.fast,
+            mode=_requested_mode(args),
             no_linux=no_linux,
             from_hook=False,
         )

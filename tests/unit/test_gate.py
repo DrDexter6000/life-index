@@ -88,6 +88,23 @@ def native_platform() -> str:
     return "windows" if os.name == "nt" else "native"
 
 
+def raw_diff_entry(
+    path: str,
+    *,
+    old_mode: str = "100644",
+    new_mode: str = "100644",
+    status: str = "M",
+    old_oid: str | None = None,
+    new_oid: str | None = None,
+) -> str:
+    """One ``git diff-tree --raw -z`` entry for the mocked recorder."""
+    if old_oid is None:
+        old_oid = ZERO_SHA if old_mode == "000000" else "1" * 40
+    if new_oid is None:
+        new_oid = ZERO_SHA if new_mode == "000000" else "2" * 40
+    return f":{old_mode} {new_mode} {old_oid} {new_oid} {status}\x00{path}\x00"
+
+
 def _full_native_run(gate):
     """A full run whose only test leg is the native one (platform-independent)."""
     if os.name == "nt":
@@ -116,6 +133,8 @@ class GateRecorder:
     parents: dict[str, str] = field(default_factory=lambda: {C_OLD: MAIN_SHA, HEAD_SHA: C_OLD})
     ancestor_ok: bool = True
     rev_list_error: bool = False
+    diff_tree_outputs: dict[str, str] = field(default_factory=dict)
+    diff_tree_errors: set[str] = field(default_factory=set)
     status_output: str = ""
     fail_black: bool = False
     interrupt_on_black: bool = False
@@ -197,6 +216,11 @@ class GateRecorder:
             return gate.ProcResult(0, "".join(commit + "\n" for commit in commits))
         if argv[1] == "merge-base" and "--is-ancestor" in argv:
             return gate.ProcResult(0 if self.ancestor_ok else 1)
+        if argv[1] == "diff-tree":
+            commit = argv[-1]
+            if commit in self.diff_tree_errors:
+                return gate.ProcResult(128, "", "fatal: bad object")
+            return gate.ProcResult(0, self.diff_tree_outputs.get(commit, ""))
         if argv[1] == "status":
             return gate.ProcResult(0, self.status_output)
         if argv[1] == "worktree" and argv[2] == "add":
@@ -1478,3 +1502,643 @@ def test_gate_run_prunes_the_report_dir_and_keeps_its_own_artifacts(gate):
     assert (report / f"{sha_hex(6)}-{retention_stamp(6)}-1").is_dir()
     assert not (report / f"{sha_hex(1005)}.json").is_file()
     assert (report / f"{sha_hex(1006)}.json").is_file()
+
+
+# ── Docs tier: path allowlist, classification, and CLI selection ─────────────
+
+
+def _docs_range(gate):
+    """Mock a two-commit outgoing range that only edits allowlisted Markdown."""
+    gate.rec.diff_tree_outputs[C_OLD] = raw_diff_entry("docs/API.md")
+    gate.rec.diff_tree_outputs[HEAD_SHA] = raw_diff_entry("SKILL.md") + raw_diff_entry(
+        "tools/_skill_artifacts/SKILL.md"
+    )
+
+
+def _native_pytest_call(gate):
+    calls = [call for call in gate.rec.calls if "-m" in call.argv and "pytest" in call.argv]
+    assert len(calls) == 1, calls
+    return calls[0]
+
+
+def _assert_docs_pytest_argv(argv, targets):
+    assert "--no-cov" in argv
+    assert "--cov=tools" not in argv
+    assert "--ignore=tests/benchmark" not in argv
+    assert "tests" not in argv
+    for target in targets:
+        assert target in argv
+
+
+def test_is_docs_tier_path_accepts_the_exact_allowlist(gate):
+    allowed = (
+        "SKILL.md",
+        "AGENT_ONBOARDING.md",
+        "README.md",
+        "README.en.md",
+        "CHANGELOG.md",
+        "docs/API.md",
+        "docs/ARCHITECTURE.md",
+        "docs/ENTITY_GRAPH.md",
+        "docs/NEW_GUIDE.md",
+        "references/GROUNDED_QUERY_PLAYBOOK.md",
+        "references/ALFRED_ROLE.md",
+        "references/ANY_NAME.md",
+        "tools/_skill_artifacts/SKILL.md",
+        "tools/_skill_artifacts/references/ALFRED_ROLE.md",
+        "tools/_skill_artifacts/references/ANY_NAME.md",
+    )
+    for path in allowed:
+        assert gate.module.is_docs_tier_path(path), path
+
+
+def test_is_docs_tier_path_rejects_everything_outside_the_allowlist(gate):
+    rejected = (
+        "",
+        "CHARTER.md",
+        "AGENTS.md",
+        "docs/CI_HARD_CHECKS.md",
+        "docs/CHARTER_AMENDMENTS.md",
+        "docs/VERSIONING.md",
+        "docs/nested/API.md",
+        "references/nested/PLAYBOOK.md",
+        "tools/_skill_artifacts/references/nested/PLAYBOOK.md",
+        "tools/_skill_artifacts/README.md",
+        "tools/_skill_artifacts/references/.md",
+        "docs/.md",
+        "docs/",
+        "references/",
+        "docs/API.txt",
+        "docs/API.md.py",
+        "tools/example.py",
+        "scripts/gate.py",
+        "pyproject.toml",
+        "workflow.yaml",
+        "data.json",
+        "config.toml",
+        "skill.md",
+        "README.MD",
+        "Docs/API.md",
+        "docs/api.MD",
+        "tools/_skill_artifacts/skill.md",
+        "docs\\API.md",
+        "docs/API.md/",
+    )
+    for path in rejected:
+        assert not gate.module.is_docs_tier_path(path), path
+
+
+def test_classify_docs_only_accepts_content_only_allowlisted_edits(gate):
+    _docs_range(gate)
+    main_record = gate.module.PushRecord("refs/heads/main", HEAD_SHA, "refs/heads/main", REMOTE_SHA)
+    eligible, reason = gate.module.classify_docs_only([C_OLD, HEAD_SHA], push_records=[main_record])
+    assert eligible is True
+    assert reason == "all 2 outgoing commit(s) modify only allowlisted docs"
+    calls = gate.rec.with_argv("diff-tree --root --no-commit-id -r -m --no-renames --raw -z")
+    assert [call.argv[-1] for call in calls] == [C_OLD, HEAD_SHA]
+
+
+def test_classify_docs_only_rejects_non_content_only_records(gate):
+    cases = (
+        raw_diff_entry("docs/NEW.md", old_mode="000000", status="A"),
+        raw_diff_entry("docs/API.md", new_mode="000000", status="D"),
+        raw_diff_entry("docs/API.md", status="R100"),
+        raw_diff_entry("docs/API.md", status="C100"),
+        raw_diff_entry("docs/API.md", status="T"),
+        raw_diff_entry("docs/LINK.md", old_mode="120000", new_mode="120000"),
+        raw_diff_entry("docs/SCRIPT.md", old_mode="100755", new_mode="100755"),
+        raw_diff_entry("docs/API.md", new_mode="100755"),
+        raw_diff_entry("docs/SUBMODULE.md", old_mode="160000", new_mode="160000"),
+    )
+    for output in cases:
+        gate.rec.diff_tree_outputs[HEAD_SHA] = output
+        eligible, reason = gate.module.classify_docs_only([HEAD_SHA])
+        assert not eligible, output
+        assert "non-content-only" in reason, reason
+
+
+def test_classify_docs_only_rejects_ineligible_paths(gate):
+    for path in ("tools/example.py", "CHARTER.md", "docs/CI_HARD_CHECKS.md"):
+        gate.rec.diff_tree_outputs[HEAD_SHA] = raw_diff_entry(path)
+        eligible, reason = gate.module.classify_docs_only([HEAD_SHA])
+        assert not eligible, path
+        assert reason == f"ineligible path {path} in {HEAD_SHA[:12]}"
+
+
+def test_classify_docs_only_fails_closed_on_empty_diff_and_git_error(gate):
+    eligible, reason = gate.module.classify_docs_only([HEAD_SHA])
+    assert not eligible
+    assert reason == f"empty diff for {HEAD_SHA[:12]}"
+    gate.rec.diff_tree_errors.add(HEAD_SHA)
+    eligible, reason = gate.module.classify_docs_only([HEAD_SHA])
+    assert not eligible
+    assert reason == f"git diff-tree failed for {HEAD_SHA[:12]}"
+
+
+def test_classify_docs_only_rejects_malformed_diff_output(gate):
+    valid = raw_diff_entry("docs/API.md")
+    header = ":100644 100644 " + "1" * 40 + " " + "2" * 40
+    malformed = (
+        valid.rstrip("\x00") + "\x00garbage",
+        valid[:-1],
+        "100644 100644 " + "1" * 40 + " " + "2" * 40 + " M\x00docs/API.md\x00",
+        header + "\x00docs/API.md\x00",
+        header + " M\x00\x00",
+        ":abcdef 100644 " + "1" * 40 + " " + "2" * 40 + " M\x00docs/API.md\x00",
+        ":100644 100644 " + "z" * 40 + " " + "2" * 40 + " M\x00docs/API.md\x00",
+        "\x00\x00",
+    )
+    for output in malformed:
+        gate.rec.diff_tree_outputs[HEAD_SHA] = output
+        eligible, reason = gate.module.classify_docs_only([HEAD_SHA])
+        assert not eligible, repr(output)
+        assert "malformed" in reason, (repr(output), reason)
+
+
+def test_classify_docs_only_rejects_mixed_commits(gate):
+    gate.rec.diff_tree_outputs[C_OLD] = raw_diff_entry("docs/API.md")
+    gate.rec.diff_tree_outputs[HEAD_SHA] = raw_diff_entry("tools/example.py")
+    eligible, reason = gate.module.classify_docs_only([C_OLD, HEAD_SHA])
+    assert not eligible
+    assert reason == f"ineligible path tools/example.py in {HEAD_SHA[:12]}"
+
+
+def test_classify_docs_only_rejects_new_or_non_fast_forward_main(gate):
+    gate.rec.diff_tree_outputs[HEAD_SHA] = raw_diff_entry("docs/API.md")
+    new_main = gate.module.PushRecord("refs/heads/main", HEAD_SHA, "refs/heads/main", ZERO_SHA)
+    eligible, reason = gate.module.classify_docs_only([HEAD_SHA], push_records=[new_main])
+    assert not eligible
+    assert reason == "new main ref requires full gate"
+
+    gate.rec.ancestor_ok = False
+    non_ff = gate.module.PushRecord("refs/heads/main", HEAD_SHA, "refs/heads/main", REMOTE_SHA)
+    eligible, reason = gate.module.classify_docs_only([HEAD_SHA], push_records=[non_ff])
+    assert not eligible
+    assert reason == "non-fast-forward main push requires full gate"
+
+    other_ref = gate.module.PushRecord(
+        "refs/heads/feature", HEAD_SHA, "refs/heads/feature", ZERO_SHA
+    )
+    eligible, _ = gate.module.classify_docs_only([HEAD_SHA], push_records=[other_ref])
+    assert eligible is True
+
+
+def test_classify_docs_only_empty_commits_is_rejected(gate):
+    eligible, reason = gate.module.classify_docs_only([])
+    assert not eligible
+    assert reason == "no outgoing commits"
+
+
+def test_hook_main_docs_only_push_selects_docs_mode(gate, monkeypatch, capsys):
+    gate.rec.rev_lists[HEAD_SHA] = [HEAD_SHA]
+    gate.rec.diff_tree_outputs[HEAD_SHA] = raw_diff_entry("docs/API.md")
+    feed_stdin(monkeypatch, HOOK_STDIN_MAIN)
+    assert gate.module.main(["--from-hook", "origin"]) == 0
+    assert "(mode: docs)" in capsys.readouterr().out
+    report = latest_report(gate)
+    assert report["mode"] == "docs"
+    assert report["test_scope"] == "docs-contract"
+    assert report["pytest_targets"] == list(gate.module.DOCS_TEST_TARGETS)
+    assert report["coverage"] == {"enabled": False}
+    assert report["complete"] is True
+    assert report["outgoing_commits"] == [HEAD_SHA]
+    assert any("docs mode selected" in note for note in report["notes"])
+    assert any("allowlisted docs" in note for note in report["notes"])
+    keys = [stage["key"] for stage in report["stages"]]
+    assert all(key in keys for key in STATIC_KEYS)
+    assert keys[keys.index("export") + 1 : keys.index("sentinel")] == STATIC_KEYS
+    assert "sentinel" in keys
+    native = _native_pytest_call(gate)
+    _assert_docs_pytest_argv(native.argv, gate.module.DOCS_TEST_TARGETS)
+    assert gate.rec.with_argv(".github/scripts/run_public_core_assertions.py")
+    if os.name == "nt":
+        scripts = [
+            call
+            for call in gate.rec.calls
+            if call.argv[:1] == ("wsl.exe",) and "mktemp" in call.argv[-1]
+        ]
+        assert len(scripts) == 1
+        script = scripts[0].argv[-1]
+        assert "--no-cov" in script
+        assert "--cov=tools" not in script
+        assert "--ignore=tests/benchmark" not in script
+        for target in gate.module.DOCS_TEST_TARGETS:
+            assert target in script
+
+
+def test_hook_main_ineligible_docs_range_falls_back_to_full(gate, monkeypatch):
+    gate.rec.rev_lists[HEAD_SHA] = [HEAD_SHA]
+    gate.rec.diff_tree_outputs[HEAD_SHA] = raw_diff_entry("tools/example.py")
+    feed_stdin(monkeypatch, HOOK_STDIN_MAIN)
+    assert gate.module.main(["--from-hook", "origin"]) == 0
+    report = latest_report(gate)
+    assert report["mode"] == "full"
+    assert report["test_scope"] == "full"
+    assert report["pytest_targets"] == ["tests"]
+    assert report["coverage"] == {"enabled": True}
+    assert not any("docs mode selected" in note for note in report["notes"])
+    native = _native_pytest_call(gate)
+    assert "--cov=tools" in native.argv
+    assert "tests" in native.argv
+    assert "--ignore=tests/benchmark" in native.argv
+    assert "--no-cov" not in native.argv
+
+
+def test_hook_main_non_fast_forward_falls_back_to_full(gate, monkeypatch):
+    gate.rec.rev_lists[HEAD_SHA] = [HEAD_SHA]
+    gate.rec.diff_tree_outputs[HEAD_SHA] = raw_diff_entry("docs/API.md")
+    gate.rec.ancestor_ok = False
+    feed_stdin(monkeypatch, HOOK_STDIN_MAIN)
+    assert gate.module.main(["--from-hook", "origin"]) == 0
+    assert latest_report(gate)["mode"] == "full"
+
+
+def test_hook_main_new_ref_falls_back_to_full(gate, monkeypatch):
+    gate.rec.rev_lists[HEAD_SHA] = [HEAD_SHA]
+    gate.rec.diff_tree_outputs[HEAD_SHA] = raw_diff_entry("docs/API.md")
+    feed_stdin(monkeypatch, f"refs/heads/main {HEAD_SHA} refs/heads/main {ZERO_SHA}\n")
+    assert gate.module.main(["--from-hook", "origin"]) == 0
+    assert latest_report(gate)["mode"] == "full"
+
+
+def test_hook_full_flag_forces_full_mode_on_docs_only_push(gate, monkeypatch):
+    gate.rec.rev_lists[HEAD_SHA] = [HEAD_SHA]
+    gate.rec.diff_tree_outputs[HEAD_SHA] = raw_diff_entry("docs/API.md")
+    feed_stdin(monkeypatch, HOOK_STDIN_MAIN)
+    assert gate.module.main(["--from-hook", "origin", "--full"]) == 0
+    report = latest_report(gate)
+    assert report["mode"] == "full"
+    assert report["test_scope"] == "full"
+    assert report["coverage"] == {"enabled": True}
+    assert not any("docs mode selected" in note for note in report["notes"])
+    assert not gate.rec.with_argv("diff-tree")
+
+
+def test_manual_docs_eligible_range_runs_static_sentinel_and_dual_leg_docs(gate):
+    _docs_range(gate)
+    assert run_gate(gate, "--docs") == 0
+    report = latest_report(gate)
+    assert report["outcome"] == "pass"
+    assert report["mode"] == "docs"
+    assert report["test_scope"] == "docs-contract"
+    assert report["pytest_targets"] == list(gate.module.DOCS_TEST_TARGETS)
+    assert report["coverage"] == {"enabled": False}
+    assert report["complete"] is True
+    keys = [stage["key"] for stage in report["stages"]]
+    assert keys[:2] == ["preflight", "export"]
+    assert keys[2:11] == STATIC_KEYS
+    assert keys[11] == "sentinel"
+    assert keys[12] == f"tests:{native_platform()}"
+    if os.name == "nt":
+        assert keys[13] == "tests:linux"
+        assert {leg["platform"] for leg in report["legs"]} == {"windows", "linux"}
+        assert all(leg["passed"] for leg in report["legs"])
+    else:
+        assert {leg["platform"] for leg in report["legs"]} == {"native"}
+    native = _native_pytest_call(gate)
+    _assert_docs_pytest_argv(native.argv, gate.module.DOCS_TEST_TARGETS)
+    if os.name == "nt":
+        scripts = [
+            call
+            for call in gate.rec.calls
+            if call.argv[:1] == ("wsl.exe",) and "mktemp" in call.argv[-1]
+        ]
+        assert len(scripts) == 1
+        script = scripts[0].argv[-1]
+        assert "--no-cov" in script
+        assert "--cov=tools" not in script
+        assert "--ignore=tests/benchmark" not in script
+        for target in gate.module.DOCS_TEST_TARGETS:
+            assert target in script
+
+
+def test_manual_docs_ineligible_range_fails_preflight_loudly(gate, capsys):
+    gate.rec.diff_tree_outputs[C_OLD] = raw_diff_entry("docs/API.md")
+    gate.rec.diff_tree_outputs[HEAD_SHA] = raw_diff_entry("tools/example.py")
+    assert run_gate(gate, "--docs") == 1
+    out = capsys.readouterr().out
+    assert "--full" in out
+    assert "ineligible path tools/example.py" in out
+    report = latest_report(gate)
+    assert report["mode"] == "docs"
+    assert report["complete"] is False
+    assert run_stage(gate, "preflight", report)["status"] == "fail"
+    assert not gate.rec.with_argv("worktree add --detach")
+    assert not gate.rec.with_argv("pytest")
+
+
+def test_manual_docs_empty_range_fails_preflight_loudly(gate, capsys):
+    gate.rec.rev_lists[None] = []
+    assert run_gate(gate, "--docs") == 1
+    out = capsys.readouterr().out
+    assert "--full" in out
+    assert "no outgoing commits" in out
+    assert run_stage(gate, "preflight")["status"] == "fail"
+    assert not gate.rec.with_argv("worktree add --detach")
+
+
+def test_full_flag_forces_full_mode_even_on_docs_only_range(gate):
+    _docs_range(gate)
+    assert run_gate(gate, "--full") == 0
+    report = latest_report(gate)
+    assert report["mode"] == "full"
+    assert report["test_scope"] == "full"
+    assert report["pytest_targets"] == ["tests"]
+    assert report["coverage"] == {"enabled": True}
+    native = _native_pytest_call(gate)
+    assert "--cov=tools" in native.argv
+    assert "--ignore=tests/benchmark" in native.argv
+    assert "tests" in native.argv
+    assert "--no-cov" not in native.argv
+    assert all(target not in native.argv for target in gate.module.DOCS_TEST_TARGETS)
+
+
+def test_manual_default_mode_is_full(gate):
+    assert run_gate(gate) == 0
+    report = latest_report(gate)
+    assert report["mode"] == "full"
+    assert report["test_scope"] == "full"
+    assert report["coverage"] == {"enabled": True}
+
+
+@pytest.mark.parametrize(
+    "flags", [("--fast", "--docs"), ("--fast", "--full"), ("--docs", "--full")]
+)
+def test_mode_flags_are_mutually_exclusive(gate, capsys, flags):
+    with pytest.raises(SystemExit) as excinfo:
+        gate.module.main(list(flags))
+    assert excinfo.value.code == 2
+    assert "not allowed with argument" in capsys.readouterr().err
+
+
+def test_list_docs_prints_docs_inventory_and_targets(gate, capsys):
+    assert gate.module.main(["--list", "--docs"]) == 0
+    out = capsys.readouterr().out
+    assert "docs" in out
+    assert "static:black" in out
+    assert "sentinel" in out
+    assert "--no-cov" in out
+    assert "--cov=tools" not in out
+    assert "--ignore=tests/benchmark" not in out
+    for target in gate.module.DOCS_TEST_TARGETS:
+        assert target in out
+
+
+def test_complete_never_passes_on_empty_legs(gate):
+    module = gate.module
+    fast = module.GateRun(options=module.GateOptions(mode="fast", head=HEAD_SHA))
+    assert fast.complete() is True
+    for mode in ("docs", "full"):
+        run = module.GateRun(options=module.GateOptions(mode=mode, head=HEAD_SHA))
+        assert run.complete() is False
+
+
+def test_complete_requires_every_expected_leg_to_pass(gate):
+    module = gate.module
+    passed = module.LegResult(platform="a", ran=True, passed=True)
+    failed = module.LegResult(platform="b", ran=True, passed=False)
+    run = module.GateRun(options=module.GateOptions(mode="docs", head=HEAD_SHA))
+    expected = 2 if os.name == "nt" else 1
+    assert not run.complete()
+    if expected == 2:
+        run.legs = [passed]
+        assert not run.complete()
+        run.legs = [passed, passed]
+        assert run.complete() is True
+        run.legs = [passed, failed]
+        assert not run.complete()
+    else:
+        run.legs = [passed]
+        assert run.complete() is True
+        run.legs = [failed]
+        assert not run.complete()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="--no-linux only exists on Windows")
+def test_docs_mode_no_linux_is_never_complete(gate):
+    _docs_range(gate)
+    assert run_gate(gate, "--docs", "--no-linux") == 0
+    report = latest_report(gate)
+    assert report["mode"] == "docs"
+    assert report["test_scope"] == "docs-contract"
+    assert report["complete"] is False
+    assert report["linux_leg"] == "skipped"
+
+
+def test_pytest_argv_default_and_docs_targets(gate):
+    junit = gate.tmp / "junit.xml"
+    basetemp = gate.tmp / "basetemp"
+    default = gate.module.pytest_argv(junit, basetemp, coverage=True)
+    assert default[3:5] == ["tests", "--ignore=tests/benchmark"]
+    assert "--cov=tools" in default
+    assert "--no-cov" not in default
+    docs = gate.module.pytest_argv(
+        junit, basetemp, coverage=False, targets=gate.module.DOCS_TEST_TARGETS
+    )
+    assert "tests" not in docs
+    assert "--ignore=tests/benchmark" not in docs
+    assert "--no-cov" in docs
+    assert "--cov=tools" not in docs
+    for target in gate.module.DOCS_TEST_TARGETS:
+        assert target in docs
+
+
+def test_linux_leg_script_docs_targets_are_shell_quoted_and_no_cov(gate):
+    script = gate.module.linux_leg_script(HEAD_SHA, "/mnt/c/some repo/.git")
+    assert " -m pytest tests --ignore=tests/benchmark " in script
+    assert "--no-cov" not in script
+    targets = (
+        "tests/contract/test_error_contract.py",
+        "tests/unit/test_fragment_note.py::TestJournalGetIdFlow::"
+        "test_e0208_recovery_text_matches_the_playbook",
+    )
+    docs_script = gate.module.linux_leg_script(HEAD_SHA, "/mnt/c/some repo/.git", targets=targets)
+    line = next(line for line in docs_script.splitlines() if " -m pytest " in line)
+    assert "--no-cov" in line
+    assert "--cov=tools" not in line
+    assert "--ignore=tests/benchmark" not in line
+    for target in targets:
+        assert target in line
+    spaced = gate.module.linux_leg_script(
+        HEAD_SHA, "/mnt/c/repo/.git", targets=("tests/with space.py",)
+    )
+    spaced_line = next(line for line in spaced.splitlines() if " -m pytest " in line)
+    assert "'tests/with space.py'" in spaced_line
+
+
+def test_run_native_leg_forwards_docs_targets_without_coverage(gate, monkeypatch):
+    monkeypatch.setattr(gate.module, "real_data_root", lambda: gate.tmp / "no-data")
+    export = gate.tmp / "export"
+    export.mkdir()
+    leg = gate.module.run_native_leg(
+        export,
+        gate.tmp / "native-leg",
+        coverage=False,
+        log_path=gate.tmp / "native.log",
+        targets=("tests/contract/test_error_contract.py",),
+    )
+    assert leg.passed, leg.detail
+    call = _native_pytest_call(gate)
+    assert "tests/contract/test_error_contract.py" in call.argv
+    assert "--no-cov" in call.argv
+    assert "--cov=tools" not in call.argv
+    assert "--ignore=tests/benchmark" not in call.argv
+
+
+def test_run_linux_leg_forwards_docs_targets_to_wsl(gate):
+    expected = _expected_hash(gate)
+    leg = gate.module.run_linux_leg(
+        HEAD_SHA,
+        gate.tmp / "linux",
+        expected,
+        gate.tmp / "linux.log",
+        targets=("tests/contract/test_error_contract.py",),
+    )
+    assert leg.ran and leg.passed, leg.detail
+    scripts = [
+        call
+        for call in gate.rec.calls
+        if call.argv[:1] == ("wsl.exe",) and "mktemp" in call.argv[-1]
+    ]
+    assert len(scripts) == 1
+    script = scripts[0].argv[-1]
+    assert "tests/contract/test_error_contract.py" in script
+    assert "--no-cov" in script
+
+
+# ── Docs tier: real temporary Git repository tests ───────────────────────────
+
+
+def _git_cli(repo: Path, *args: str) -> subprocess.CompletedProcess:
+    env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    proc = subprocess.run(
+        [
+            "git",
+            "-c",
+            "core.autocrlf=false",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "user.name=Gate Test",
+            "-c",
+            "user.email=gate-test@example.com",
+            *args,
+        ],
+        cwd=str(repo),
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+        check=False,
+    )
+    assert proc.returncode == 0, f"git {' '.join(args)} failed: {proc.stderr}"
+    return proc
+
+
+def _write_repo_file(repo: Path, relative: str, text: str) -> None:
+    path = repo / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8", newline="\n")
+
+
+def _commit_repo(repo: Path, message: str) -> str:
+    _git_cli(repo, "add", "-A")
+    _git_cli(repo, "commit", "-q", "-m", message)
+    return _git_cli(repo, "rev-parse", "HEAD").stdout.strip()
+
+
+def _init_real_repo(tmp_path: Path, monkeypatch, gate) -> Path:
+    repo = tmp_path / "real-repo"
+    repo.mkdir()
+    _git_cli(repo, "init", "-q", "-b", "main")
+    for name in list(os.environ):
+        if name.startswith("GIT_"):
+            monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(gate.module, "REPO_ROOT", repo)
+    monkeypatch.setattr(gate.module, "run_process", gate.real_run)
+    return repo
+
+
+def test_real_git_pure_docs_edit_is_eligible_for_docs_tier(gate, tmp_path, monkeypatch):
+    repo = _init_real_repo(tmp_path, monkeypatch, gate)
+    _write_repo_file(repo, "README.md", "# Life Index\n")
+    _write_repo_file(repo, "SKILL.md", "# Skill v1\n")
+    _write_repo_file(repo, "docs/GUIDE.md", "# Guide v1\n")
+    _write_repo_file(repo, "references/PLAYBOOK.md", "# Playbook v1\n")
+    _write_repo_file(repo, "tools/_skill_artifacts/SKILL.md", "# Skill v1\n")
+    _write_repo_file(repo, "tools/_skill_artifacts/references/PLAYBOOK.md", "# Playbook v1\n")
+    _write_repo_file(repo, "tools/example.py", "x = 1\n")
+    base_sha = _commit_repo(repo, "initial")
+    _write_repo_file(repo, "SKILL.md", "# Skill v2\n")
+    _write_repo_file(repo, "tools/_skill_artifacts/SKILL.md", "# Skill v2\n")
+    _write_repo_file(repo, "references/PLAYBOOK.md", "# Playbook v2\n")
+    _write_repo_file(repo, "tools/_skill_artifacts/references/PLAYBOOK.md", "# Playbook v2\n")
+    docs_sha = _commit_repo(repo, "docs update")
+    eligible, reason = gate.module.classify_docs_only([docs_sha])
+    assert eligible, reason
+    assert reason == "all 1 outgoing commit(s) modify only allowlisted docs"
+    push = gate.module.PushRecord("refs/heads/main", docs_sha, "refs/heads/main", base_sha)
+    eligible, reason = gate.module.classify_docs_only([docs_sha], push_records=[push])
+    assert eligible, reason
+
+
+def test_real_git_merge_with_code_from_side_branch_is_ineligible(gate, tmp_path, monkeypatch):
+    repo = _init_real_repo(tmp_path, monkeypatch, gate)
+    _write_repo_file(repo, "README.md", "# Life Index\n")
+    _write_repo_file(repo, "tools/example.py", "x = 1\n")
+    _commit_repo(repo, "initial")
+    _git_cli(repo, "checkout", "-q", "-b", "side")
+    _write_repo_file(repo, "tools/feature.py", "y = 2\n")
+    _commit_repo(repo, "side code")
+    _git_cli(repo, "checkout", "-q", "main")
+    _git_cli(repo, "merge", "-q", "--no-ff", "side", "-m", "merge side")
+    merge_sha = _git_cli(repo, "rev-parse", "HEAD").stdout.strip()
+    plain = _git_cli(
+        repo, "diff-tree", "--root", "--no-commit-id", "-r", "--raw", "-z", merge_sha
+    ).stdout
+    assert plain == ""  # non -m diff-tree is empty on a merge commit
+    eligible, reason = gate.module.classify_docs_only([merge_sha])
+    assert not eligible
+    assert "ineligible path tools/feature.py" in reason
+
+
+def test_real_git_rename_into_docs_is_ineligible(gate, tmp_path, monkeypatch):
+    repo = _init_real_repo(tmp_path, monkeypatch, gate)
+    _write_repo_file(repo, "README.md", "# Life Index\n")
+    _write_repo_file(repo, "foo.py", "print(1)\n")
+    _write_repo_file(repo, "docs/API.md", "# API\n")
+    _commit_repo(repo, "initial")
+    _git_cli(repo, "mv", "foo.py", "docs/foo.md")
+    rename_sha = _commit_repo(repo, "rename")
+    eligible, reason = gate.module.classify_docs_only([rename_sha])
+    assert not eligible
+    assert "non-content-only" in reason or "ineligible path" in reason
+
+
+def test_real_git_empty_commit_is_ineligible(gate, tmp_path, monkeypatch):
+    repo = _init_real_repo(tmp_path, monkeypatch, gate)
+    _write_repo_file(repo, "README.md", "# Life Index\n")
+    _commit_repo(repo, "initial")
+    _git_cli(repo, "commit", "-q", "--allow-empty", "-m", "empty")
+    empty_sha = _git_cli(repo, "rev-parse", "HEAD").stdout.strip()
+    eligible, reason = gate.module.classify_docs_only([empty_sha])
+    assert not eligible
+    assert reason == f"empty diff for {empty_sha[:12]}"
+
+
+def test_real_git_code_commit_and_revert_in_same_range_is_ineligible(gate, tmp_path, monkeypatch):
+    repo = _init_real_repo(tmp_path, monkeypatch, gate)
+    _write_repo_file(repo, "README.md", "# Life Index\n")
+    _write_repo_file(repo, "tools/example.py", "x = 1\n")
+    base_sha = _commit_repo(repo, "initial")
+    _write_repo_file(repo, "tools/example.py", "x = 2\n")
+    code_sha = _commit_repo(repo, "change code")
+    _write_repo_file(repo, "tools/example.py", "x = 1\n")
+    revert_sha = _commit_repo(repo, "revert code")
+    assert _git_cli(repo, "diff", "--name-only", base_sha, revert_sha).stdout.strip() == ""
+    eligible, reason = gate.module.classify_docs_only([code_sha, revert_sha])
+    assert not eligible
+    assert "ineligible path tools/example.py" in reason
