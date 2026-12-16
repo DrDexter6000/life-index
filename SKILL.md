@@ -192,7 +192,7 @@ life-index fragment add --data '{"text":"用户刚说的话，一字不改"}'
 
 1. **解析意图**：title, content, date, topic；**提取元数据**：mood(1-3个)、tags、people、project（提取不到传空值如 `"people": []`）；**撰写摘要**：abstract ≤100字
 2. **调用工具**：`write` 包含所有必填字段（title/content/date/abstract/topic/mood/tags 必须有值）；完整字段表与类型运行 `life-index write --help` 查看；payload 很长时可用 `--data @entry.json`
-3. **地点/天气**：结构化 `location` 优先级依次为：① 当次明确地点/设备地点 → ② 经用户授权且适用于本次的 `user_profile.md` 常驻城市（由宿主作为 `location` 显式传入，以覆盖旧环境默认值）→ ③ 均未提供时省略 `location`，由 Core 按既有回退顺序处理；trim 后非空参数为权威值，正文 marker 行保持普通原文
+3. **地点/天气/时间**：用户正文或照片中已明确提及的日期、具体小地点（区县/古镇/景点/地标）与天气感受均属用户明示事实，必须按 [WEATHER_FLOW.md](references/WEATHER_FLOW.md) 第一层 SOP 提取——具体小地点必保留并据常识补全 `<城市>, <国家>`（绝不粗化删掉小地点）；正文写明天气时阴晴以用户为准并归一化为标准天气词，同时照常查接口补齐气温（绝不用接口阴晴覆盖用户体感）。无正文地点线索时按 `当次/设备地点 → user_profile.md 常驻城市 → 省略交由 Core 回退` 顺序处理；trim 后非空参数为权威值，正文 marker 行保持普通原文
 4. **检查确认**（⚠️ 最常见错误：直接跳过）：`needs_confirmation` 为 true？→ 展示 `confirmation_message` → 等待用户"是否正确？"
 5. **澄清规则**：分不清"新写一篇"还是"修改已有日志"，或无法负责任地构造最小可写 payload → 先澄清，不得把缺失的用户意图留给工具运行时"猜"
 6. **失败与后续**：tool failure 不得假装已保存；`journal_commit.status == "complete"` 即已持久化（durable commit），即使后续步骤失败也绝不能再次 write 创建同一篇日志；`write_outcome="success_degraded"` 表示 journal 已 durable commit 但部分 side effects 降级——同样绝不重写，逐项按 `side_effects[].recovery_strategy` 恢复；write 成功但用户拒绝自动补全值 → 走上面的 Correction Flow，不得把已成功写入重新表述为"写入失败"；必须区分：未保存 / 已保存但待确认 / 已保存但存在降级 side effects
