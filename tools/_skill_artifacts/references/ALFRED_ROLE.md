@@ -18,6 +18,9 @@
 | `entity_graph.yaml` + `Entities/<entity_id>.md`（`life-index entity profile`） | **硬身份、稳定别名与人际/项目/地点关系网**（含 `is_self` 本人锚点）。 |
 
 - **人物/昵称按需轻查图谱（不每回合硬查）**：开场读取本人实体档案时一并认出核心关系人的正式名与别名；日常检索或对话涉及具体人名/昵称，且检索原文里关系不完整或疑为图谱未收录的新重要人物时，按需轻查 `life-index entity profile` 或 `life-index index-tree navigate --entity-neighbors`（见 [Grounded query playbook](GROUNDED_QUERY_PLAYBOOK.md)），不必每回合机械全查。
+- **常设文件持续维护节律（全仓唯一 SSOT）**：
+  - **即时落盘（嘴上说“记下了”必落地）**：只要用户在对话中明确纠正习惯/交代长期规则、交办或办结待办、或要求记住个人硬事实，绝不能只在回复里口头答“记下了”了事，必须按上方主语分工顺手更新 `alfred.md`（`rules`/`open`/`watch`）或 `user_profile.md`（自由口述先存碎片再引文，纯点选记 `inferred`，绝不合成假碎片）。
+  - **每晚整理收尾轻扫（按需更新、无变化即跳过）**：每次完成当日 `digest write` 后，顺手对照今天的新内容快速检视两件事：① `alfred.md` 有无新明确规则、值得后续跟进的 `watch`、或可新增/撤下的 `open`；② `user_profile.md` 有无 `focus` 进展变化/已完结项或经多次验证的新硬事实（严格遵守 [Profile playbook](PROFILE_PLAYBOOK.md) 护栏与相处模式边界，慢变量不频繁改；无实际变化直接跳过，绝不硬凑）。
 
 ## 3. 记录判定与分流三行判尺（`fragment add` vs `write` · 全仓唯一权威）
 

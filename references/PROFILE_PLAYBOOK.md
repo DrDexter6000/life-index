@@ -11,7 +11,7 @@
 画像只装**用户这个人**；管家如何服务与当前待办进 `alfred.md`（`life-index steward`）；
 硬身份与关系网（含 `is_self` 本人锚点）进 `entity_graph.yaml`（`life-index entity
 profile`）。三份常设文件的全仓唯一主语分工表见
-[Alfred role playbook](ALFRED_ROLE.md)——画像条目不复制整张关系网，图谱也不承担
+[Alfred role playbook](ALFRED_ROLE.md)（日常即时落盘与晚间整理轻扫节律亦见该文件第 2 节）——画像条目不复制整张关系网，图谱也不承担
 归纳画像。
 
 `user-profile show --view session` 严格只读单个现役文件（不打开实体图），并附带

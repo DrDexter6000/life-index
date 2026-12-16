@@ -44,7 +44,7 @@
 ## 角色、首次见面与分工指针
 
 - 首次见面引导、换新宿主检查与每日回顾定时红线 → [Onboarding playbook](ONBOARDING_PLAYBOOK.md)
-- 管家角色定位、相处模式矩阵、提问风格与三份常设文件主语分工 → [Alfred role playbook](ALFRED_ROLE.md)
+- 管家角色定位、相处模式矩阵、提问风格、三份常设文件主语分工与持续维护节律 → [Alfred role playbook](ALFRED_ROLE.md)
 - 用户画像存储契约 → [Profile playbook](PROFILE_PLAYBOOK.md)
 
 ## 更新

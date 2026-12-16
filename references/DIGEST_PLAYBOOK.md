@@ -91,7 +91,9 @@
    仍然成功，但 `write_outcome: "success_degraded"`，失败的记录带显式
    `recovery_strategy`（`life-index generate-index --rebuild` 或
    `life-index index-tree ensure --json`）——按提示补跑一次即可，绝不要重写 digest
-   本身。幂等重放（`deduplicated: true`）不做任何刷新。
+   本身。幂等重放（`deduplicated: true`）不做任何刷新。当日整理稿落盘后，按
+   [Alfred role playbook](ALFRED_ROLE.md) 第 2 节执行常设文件轻扫（有实际变化才按对应
+   playbook 更新，无变化直接跳过）。
 6. **失败就重来，不要绕过**：
    - `E0901`：这一天在 `prepare` 之后变了（加了碎片、改了碎片、日界改了）；
    - `E0903`：既有 digest 不是你 `prepare` 时看到的那一版；
