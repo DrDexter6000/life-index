@@ -41,14 +41,22 @@ def main() -> None:
 原始碎片（frontmatter 带 kind: fragment）:
     edit 只接受事实字段 --set-location / --set-date / --set-links；
     --set-weather 与解释性字段会被拒绝（E0505），location 修改不要求同步天气。
-    --add-attachment 同样被拒绝（E0505）；附件请按原话另记带 reply_to 的碎片。
-    原话更正用 `life-index fragment note`；当天天气归每日整理稿（digest）。
+    --add-attachment / --remove-attachment 同样被拒绝（E0505）；附件请按原话另记带
+    reply_to 的碎片。原话更正用 `life-index fragment note`；当天天气归每日整理稿（digest）。
 
 附件追加（--add-attachment，仅结构化日志）:
     可重复传入本地文件/PDF/图片路径，复制/归档到 attachments/YYYY/MM/ 并追加到
-    结构化日志 frontmatter 的 attachments（已有附件原样保留）；
+    结构化日志 frontmatter 的 attachments（已有附件原样保留）；源文件已在目标目录内
+    则原地复用（不复制、不加 _001）；同名冲突的 _001 后缀在 --dry-run 与真实写入中
+    预测一致；
     源文件缺失（E0100）、目录/URL/空路径（E0001）一律 fail-closed 零修改；
     原始碎片（kind: fragment）拒绝（E0505）。
+
+附件移除（--remove-attachment，仅结构化日志）:
+    可重复传入附件引用路径或唯一 filename，仅从结构化日志 frontmatter 的
+    attachments 移除匹配引用（保留其余顺序；绝不删除磁盘文件）；
+    目标不存在或有歧义（E0001）、空/多行参数（E0001）一律 fail-closed 零修改；
+    原始碎片（kind: fragment）拒绝（E0505）；支持 --dry-run。
 
 Frontmatter 重写边界 (fail-closed, 零修改):
     E0202  frontmatter 无法无损重写时整个编辑被拒绝（文件保持原样）。
@@ -78,6 +86,10 @@ Examples:
     # 追加本地附件（仅结构化日志；原始碎片会以 E0505 拒绝）
     life-index edit --journal "Journals/2026/03/life-index_2026-03-05_001.md" \\
         --add-attachment "/path/to/photo.jpg"
+
+    # 移除附件引用（仅改 frontmatter，不删除磁盘文件）
+    life-index edit --journal "Journals/2026/03/life-index_2026-03-05_001.md" \\
+        --remove-attachment "attachments/2026/03/photo.jpg"
 
     # 修改 topic（会触发索引重建）
     life-index edit --journal "..." --set-topic "learn"
@@ -127,7 +139,19 @@ Examples:
         metavar="PATH",
         help=(
             "追加本地附件：复制/归档到 attachments/YYYY/MM/ 并追加到结构化日志的 "
-            "attachments frontmatter；可重复；仅结构化日志支持（原始碎片报 E0505）"
+            "attachments frontmatter；源文件已在目标目录内则原地复用；可重复；"
+            "仅结构化日志支持（原始碎片报 E0505）"
+        ),
+    )
+    parser.add_argument(
+        "--remove-attachment",
+        action="append",
+        dest="remove_attachments",
+        metavar="PATH",
+        help=(
+            "移除结构化日志 frontmatter attachments 中的附件引用（只改引用，不删除磁盘文件）；"
+            "支持旧式字符串路径与字典条目的 rel_path/path 或唯一 filename；可重复；"
+            "仅结构化日志支持（原始碎片报 E0505）；目标缺失或有歧义报 E0001"
         ),
     )
 
@@ -202,6 +226,10 @@ Examples:
         ]
     if args.add_attachments:
         frontmatter_updates["add_attachments"] = [str(p).strip() for p in args.add_attachments]
+    if args.remove_attachments:
+        frontmatter_updates["remove_attachments"] = [
+            str(p).strip() for p in args.remove_attachments
+        ]
 
     logger.debug(f"Frontmatter 更新：{list(frontmatter_updates.keys())}")
 

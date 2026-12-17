@@ -337,3 +337,42 @@ def test_edit_journal_cli_parses_remove_related_entry(monkeypatch, tmp_path: Pat
 
     assert exc_info.value.code == 0
     assert captured["frontmatter_updates"]["remove_related_entries"] == ["Journals/2026/03/a.md"]
+
+
+def test_edit_journal_cli_parses_remove_attachment(monkeypatch, tmp_path: Path) -> None:
+    captured: dict = {}
+
+    def fake_edit_journal(**kwargs):
+        captured.update(kwargs)
+        return {
+            "success": True,
+            "journal_path": str(kwargs["journal_path"]),
+            "changes": {},
+            "revision_path": None,
+        }
+
+    monkeypatch.setattr("tools.edit_journal.__main__.edit_journal", fake_edit_journal)
+    monkeypatch.setattr("tools.edit_journal.__main__.ensure_dirs", lambda: None)
+    monkeypatch.setattr("tools.edit_journal.__main__._emit_json", lambda payload: None)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "edit_journal",
+            "--journal",
+            str(tmp_path / "sample.md"),
+            "--remove-attachment",
+            "attachments/2026/03/a.png",
+            "--remove-attachment",
+            "attachments/2026/03/b.png",
+        ],
+    )
+
+    with pytest.raises(SystemExit) as exc_info:
+        main()
+
+    assert exc_info.value.code == 0
+    assert captured["frontmatter_updates"]["remove_attachments"] == [
+        "attachments/2026/03/a.png",
+        "attachments/2026/03/b.png",
+    ]

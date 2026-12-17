@@ -344,3 +344,456 @@ def test_add_attachment_uses_set_date_for_target_month(
     metadata, _body = parse_frontmatter(journal.read_text(encoding="utf-8"))
     assert metadata["date"] == "2025-11-02"
     assert metadata["attachments"][0]["rel_path"] == ("../../../attachments/2025/11/old-note.txt")
+
+
+def test_add_attachment_in_place_reuse_matches_dry_run_and_makes_no_copy(
+    isolated_data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    journal = _write_structured_journal(isolated_data_dir)
+    original = journal.read_bytes()
+    month_dir = _month_dir(isolated_data_dir)
+    month_dir.mkdir(parents=True, exist_ok=True)
+    existing = month_dir / "photo.jpg"
+    existing.write_bytes(b"orphan-photo")
+
+    code, dry_payload = _run_cli(
+        monkeypatch,
+        "--journal",
+        str(journal),
+        "--add-attachment",
+        str(existing),
+        "--dry-run",
+    )
+
+    rel_path = "../../../attachments/2026/03/photo.jpg"
+    assert code == 0, dry_payload
+    assert dry_payload["success"] is True
+    assert dry_payload["attachments_added"] == [rel_path]
+    assert dry_payload["changes"]["attachments"]["new"][0]["filename"] == "photo.jpg"
+    assert journal.read_bytes() == original
+    assert _attachment_files(isolated_data_dir) == [existing]
+    assert existing.read_bytes() == b"orphan-photo"
+    assert list_revisions(journal) == []
+
+    code, payload = _run_cli(
+        monkeypatch,
+        "--journal",
+        str(journal),
+        "--add-attachment",
+        str(existing),
+    )
+
+    assert code == 0, payload
+    assert payload["success"] is True
+    assert payload["attachments_added"] == dry_payload["attachments_added"] == [rel_path]
+    assert _attachment_files(isolated_data_dir) == [existing]
+    assert existing.read_bytes() == b"orphan-photo"
+    assert not (month_dir / "photo_001.jpg").exists()
+    assert list_revisions(journal)
+
+    metadata, _body = parse_frontmatter(journal.read_text(encoding="utf-8"))
+    stored = metadata["attachments"]
+    assert len(stored) == 1
+    assert stored[0]["filename"] == "photo.jpg"
+    assert stored[0]["rel_path"] == rel_path
+    assert stored[0]["original_name"] == "photo.jpg"
+    assert "reused_in_place" not in stored[0]
+    assert not any(key.startswith("_") for key in stored[0])
+
+
+def test_add_attachment_external_collision_predicts_suffix_in_dry_run_and_real_write(
+    isolated_data_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    journal = _write_structured_journal(isolated_data_dir)
+    original = journal.read_bytes()
+    month_dir = _month_dir(isolated_data_dir)
+    month_dir.mkdir(parents=True, exist_ok=True)
+    existing = month_dir / "report.pdf"
+    existing.write_bytes(b"old-report")
+    source = _make_source(tmp_path, "report.pdf", b"new-report")
+
+    code, dry_payload = _run_cli(
+        monkeypatch,
+        "--journal",
+        str(journal),
+        "--add-attachment",
+        str(source),
+        "--dry-run",
+    )
+
+    expected = ["../../../attachments/2026/03/report_001.pdf"]
+    assert code == 0, dry_payload
+    assert dry_payload["attachments_added"] == expected
+    assert dry_payload["changes"]["attachments"]["new"][0]["filename"] == "report_001.pdf"
+    assert journal.read_bytes() == original
+    assert _attachment_files(isolated_data_dir) == [existing]
+    assert existing.read_bytes() == b"old-report"
+    assert list_revisions(journal) == []
+
+    code, payload = _run_cli(
+        monkeypatch,
+        "--journal",
+        str(journal),
+        "--add-attachment",
+        str(source),
+    )
+
+    assert code == 0, payload
+    assert payload["attachments_added"] == dry_payload["attachments_added"] == expected
+    assert existing.read_bytes() == b"old-report"
+    assert (month_dir / "report_001.pdf").read_bytes() == b"new-report"
+    metadata, _body = parse_frontmatter(journal.read_text(encoding="utf-8"))
+    assert [entry["filename"] for entry in metadata["attachments"]] == ["report_001.pdf"]
+
+
+def test_two_external_files_with_same_basename_predict_consistent_suffixes(
+    isolated_data_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    journal = _write_structured_journal(isolated_data_dir)
+    original = journal.read_bytes()
+    first = tmp_path / "first" / "photo.jpg"
+    first.parent.mkdir(parents=True, exist_ok=True)
+    first.write_bytes(b"first-photo")
+    second = tmp_path / "second" / "photo.jpg"
+    second.parent.mkdir(parents=True, exist_ok=True)
+    second.write_bytes(b"second-photo")
+
+    code, dry_payload = _run_cli(
+        monkeypatch,
+        "--journal",
+        str(journal),
+        "--add-attachment",
+        str(first),
+        "--add-attachment",
+        str(second),
+        "--dry-run",
+    )
+
+    expected = [
+        "../../../attachments/2026/03/photo.jpg",
+        "../../../attachments/2026/03/photo_001.jpg",
+    ]
+    assert code == 0, dry_payload
+    assert dry_payload["attachments_added"] == expected
+    assert [entry["filename"] for entry in dry_payload["changes"]["attachments"]["new"]] == [
+        "photo.jpg",
+        "photo_001.jpg",
+    ]
+    assert journal.read_bytes() == original
+    assert _attachment_files(isolated_data_dir) == []
+    assert not _month_dir(isolated_data_dir).exists()
+
+    code, payload = _run_cli(
+        monkeypatch,
+        "--journal",
+        str(journal),
+        "--add-attachment",
+        str(first),
+        "--add-attachment",
+        str(second),
+    )
+
+    assert code == 0, payload
+    assert payload["attachments_added"] == dry_payload["attachments_added"] == expected
+    archived_dir = _month_dir(isolated_data_dir)
+    assert (archived_dir / "photo.jpg").read_bytes() == b"first-photo"
+    assert (archived_dir / "photo_001.jpg").read_bytes() == b"second-photo"
+    metadata, _body = parse_frontmatter(journal.read_text(encoding="utf-8"))
+    assert [entry["filename"] for entry in metadata["attachments"]] == [
+        "photo.jpg",
+        "photo_001.jpg",
+    ]
+
+
+def test_journal_replace_failure_after_in_place_reuse_keeps_original_file(
+    isolated_data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    journal = _write_structured_journal(isolated_data_dir)
+    original = journal.read_bytes()
+    month_dir = _month_dir(isolated_data_dir)
+    month_dir.mkdir(parents=True, exist_ok=True)
+    existing = month_dir / "photo.jpg"
+    existing.write_bytes(b"orphan-photo")
+
+    def fail_replace(*args, **kwargs):
+        raise OSError("simulated journal replace failure")
+
+    monkeypatch.setattr("tools.edit_journal.replace_journal_bytes", fail_replace)
+
+    result = edit_journal(journal, {"add_attachments": [str(existing)]})
+
+    assert result["success"] is False
+    assert result["error"]["code"] == "E0200"
+    assert journal.read_bytes() == original
+    assert existing.exists()
+    assert existing.read_bytes() == b"orphan-photo"
+    assert _attachment_files(isolated_data_dir) == [existing]
+    assert not (month_dir / "photo_001.jpg").exists()
+    assert _staging_dirs(isolated_data_dir) == []
+
+
+def test_remove_attachment_removes_legacy_and_dict_entries_leaving_files_intact(
+    isolated_data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    month_dir = _month_dir(isolated_data_dir)
+    month_dir.mkdir(parents=True, exist_ok=True)
+    legacy_file = month_dir / "legacy.png"
+    legacy_file.write_bytes(b"legacy-bytes")
+    photo_file = month_dir / "photo.jpg"
+    photo_file.write_bytes(b"photo-bytes")
+    report_file = month_dir / "report.pdf"
+    report_file.write_bytes(b"report-bytes")
+
+    existing = [
+        "attachments/2026/03/legacy.png",
+        {
+            "filename": "photo.jpg",
+            "rel_path": "../../../attachments/2026/03/photo.jpg",
+            "description": "图",
+        },
+        {"filename": "report.pdf", "path": "attachments/2026/03/report.pdf"},
+        {"filename": "keep.txt", "rel_path": "../../../attachments/2026/03/keep.txt"},
+    ]
+    frontmatter = (
+        'title: "移除附件"\n'
+        f"date: {DATE}\n"
+        f"attachments: {json.dumps(existing, ensure_ascii=False)}\n"
+        'topic: ["work"]'
+    )
+    journal = _write_structured_journal(isolated_data_dir, frontmatter)
+    original = journal.read_bytes()
+
+    code, payload = _run_cli(
+        monkeypatch,
+        "--journal",
+        str(journal),
+        "--remove-attachment",
+        "attachments/2026/03/legacy.png",
+        "--remove-attachment",
+        "attachments/2026/03/photo.jpg",
+        "--remove-attachment",
+        "report.pdf",
+    )
+
+    assert code == 0, payload
+    assert payload["success"] is True
+    assert payload["attachments_removed"] == [
+        "attachments/2026/03/legacy.png",
+        "../../../attachments/2026/03/photo.jpg",
+        "attachments/2026/03/report.pdf",
+    ]
+    assert payload["changes"]["attachments"] == {
+        "old": existing,
+        "new": [existing[3]],
+    }
+    metadata, _body = parse_frontmatter(journal.read_text(encoding="utf-8"))
+    assert metadata["attachments"] == [existing[3]]
+    assert "remove_attachments" not in metadata
+
+    assert legacy_file.read_bytes() == b"legacy-bytes"
+    assert photo_file.read_bytes() == b"photo-bytes"
+    assert report_file.read_bytes() == b"report-bytes"
+    revisions = list_revisions(journal)
+    assert len(revisions) == 1
+    assert revisions[0].read_bytes() == original
+
+
+def test_remove_attachment_dry_run_and_real_removal_of_all_entries(
+    isolated_data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    month_dir = _month_dir(isolated_data_dir)
+    month_dir.mkdir(parents=True, exist_ok=True)
+    archived = month_dir / "foo.png"
+    archived.write_bytes(b"legacy-file")
+    existing = [
+        {
+            "filename": "foo.png",
+            "rel_path": "../../../attachments/2026/03/foo.png",
+        }
+    ]
+    frontmatter = (
+        'title: "清空附件"\n'
+        f"date: {DATE}\n"
+        f"attachments: {json.dumps(existing, ensure_ascii=False)}\n"
+        'topic: ["work"]'
+    )
+    journal = _write_structured_journal(isolated_data_dir, frontmatter)
+    original = journal.read_bytes()
+
+    code, dry_payload = _run_cli(
+        monkeypatch,
+        "--journal",
+        str(journal),
+        "--remove-attachment",
+        "../../../attachments/2026/03/foo.png",
+        "--dry-run",
+    )
+
+    assert code == 0, dry_payload
+    assert dry_payload["success"] is True
+    assert dry_payload["attachments_removed"] == ["../../../attachments/2026/03/foo.png"]
+    assert dry_payload["changes"]["attachments"] == {"old": existing, "new": []}
+    assert "attachments: []" in dry_payload["preview"]["frontmatter"]
+    assert journal.read_bytes() == original
+    assert archived.read_bytes() == b"legacy-file"
+    assert list_revisions(journal) == []
+
+    code, payload = _run_cli(
+        monkeypatch,
+        "--journal",
+        str(journal),
+        "--remove-attachment",
+        "attachments/2026/03/foo.png",
+    )
+
+    assert code == 0, payload
+    assert payload["attachments_removed"] == ["../../../attachments/2026/03/foo.png"]
+    metadata, _body = parse_frontmatter(journal.read_text(encoding="utf-8"))
+    assert metadata["attachments"] == []
+    assert archived.exists()
+    assert archived.read_bytes() == b"legacy-file"
+    assert list_revisions(journal)
+
+
+def test_remove_attachment_on_raw_fragment_refused_with_E0505(
+    isolated_data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fragment = isolated_data_dir / "Journals" / "2026" / "03" / "life-index_2026-03-05_001.md"
+    fragment.parent.mkdir(parents=True, exist_ok=True)
+    fragment.write_text(
+        "---\n"
+        "kind: fragment\n"
+        'id: "' + "a" * 32 + '"\n'
+        f"date: {DATE}\n"
+        'attachments: ["attachments/2026/03/foo.png"]\n'
+        "---\n\n原话一字不改\n",
+        encoding="utf-8",
+    )
+    original = fragment.read_bytes()
+
+    code, payload = _run_cli(
+        monkeypatch,
+        "--journal",
+        str(fragment),
+        "--remove-attachment",
+        "attachments/2026/03/foo.png",
+    )
+
+    assert code == 1
+    assert payload["success"] is False
+    assert payload["error"]["code"] == "E0505"
+    assert payload["error"]["details"]["field"] == "remove_attachments"
+    assert fragment.read_bytes() == original
+    assert list_revisions(fragment) == []
+    assert _attachment_files(isolated_data_dir) == []
+
+
+@pytest.mark.parametrize(
+    "bad_value",
+    [
+        [],
+        None,
+        "attachments/2026/03/foo.png",
+        [""],
+        ["   "],
+        ["attachments/2026/03/foo.png\nattachments/2026/03/bar.png"],
+        [123],
+    ],
+)
+def test_remove_attachment_invalid_input_refused_with_E0001(
+    isolated_data_dir: Path, bad_value
+) -> None:
+    existing = [{"filename": "foo.png", "rel_path": "../../../attachments/2026/03/foo.png"}]
+    frontmatter = (
+        'title: "非法移除参数"\n'
+        f"date: {DATE}\n"
+        f"attachments: {json.dumps(existing, ensure_ascii=False)}\n"
+        'topic: ["work"]'
+    )
+    journal = _write_structured_journal(isolated_data_dir, frontmatter)
+    original = journal.read_bytes()
+
+    result = edit_journal(journal, {"remove_attachments": bad_value})
+
+    assert result["success"] is False, bad_value
+    assert result["error"]["code"] == "E0001"
+    assert result["error"]["details"]["field"] == "remove_attachments"
+    assert journal.read_bytes() == original
+    assert list_revisions(journal) == []
+
+
+def test_remove_attachment_missing_target_refused_with_E0001(
+    isolated_data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    month_dir = _month_dir(isolated_data_dir)
+    month_dir.mkdir(parents=True, exist_ok=True)
+    existing_file = month_dir / "foo.png"
+    existing_file.write_bytes(b"foo")
+    existing = [{"filename": "foo.png", "rel_path": "../../../attachments/2026/03/foo.png"}]
+    frontmatter = (
+        'title: "缺失目标"\n'
+        f"date: {DATE}\n"
+        f"attachments: {json.dumps(existing, ensure_ascii=False)}\n"
+        'topic: ["work"]'
+    )
+    journal = _write_structured_journal(isolated_data_dir, frontmatter)
+    original = journal.read_bytes()
+
+    code, payload = _run_cli(
+        monkeypatch,
+        "--journal",
+        str(journal),
+        "--remove-attachment",
+        "attachments/2026/03/missing.png",
+    )
+
+    assert code == 1
+    assert payload["success"] is False
+    assert payload["error"]["code"] == "E0001"
+    assert payload["error"]["details"]["field"] == "remove_attachments"
+    assert payload["error"]["details"]["missing_targets"] == ["attachments/2026/03/missing.png"]
+    assert journal.read_bytes() == original
+    assert existing_file.read_bytes() == b"foo"
+    assert list_revisions(journal) == []
+
+
+def test_remove_attachment_ambiguous_target_refused_with_E0001(
+    isolated_data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    march_file = isolated_data_dir / "attachments" / "2026" / "03" / "foo.jpg"
+    april_file = isolated_data_dir / "attachments" / "2026" / "04" / "foo.jpg"
+    for path, content in ((march_file, b"march"), (april_file, b"april")):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    existing = [
+        {"filename": "foo.jpg", "rel_path": "../../../attachments/2026/03/foo.jpg"},
+        {"filename": "foo.jpg", "rel_path": "../../../attachments/2026/04/foo.jpg"},
+    ]
+    frontmatter = (
+        'title: "歧义目标"\n'
+        f"date: {DATE}\n"
+        f"attachments: {json.dumps(existing, ensure_ascii=False)}\n"
+        'topic: ["work"]'
+    )
+    journal = _write_structured_journal(isolated_data_dir, frontmatter)
+    original = journal.read_bytes()
+
+    code, payload = _run_cli(
+        monkeypatch,
+        "--journal",
+        str(journal),
+        "--remove-attachment",
+        "attachments/2026/03/foo.jpg",
+        "--remove-attachment",
+        "foo.jpg",
+    )
+
+    assert code == 1
+    assert payload["success"] is False
+    assert payload["error"]["code"] == "E0001"
+    assert payload["error"]["details"]["field"] == "remove_attachments"
+    assert payload["error"]["details"]["ambiguous_target"] == "foo.jpg"
+    assert journal.read_bytes() == original
+    assert march_file.read_bytes() == b"march"
+    assert april_file.read_bytes() == b"april"
+    assert list_revisions(journal) == []

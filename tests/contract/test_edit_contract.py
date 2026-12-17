@@ -135,3 +135,90 @@ def test_edit_of_a_malformed_scalar_field_keeps_the_other_metadata(
         for item in (response.get("merged_results") or [])
     }
     assert str(journal_path).replace("\\", "/") in hits
+
+
+def test_edit_response_omits_attachment_result_keys_unless_requested(tmp_path: Path) -> None:
+    journal_path = tmp_path / "life-index_2026-03-14_001.md"
+    journal_path.write_text(
+        '---\ntitle: "Original"\ndate: 2026-03-14\n---\n\n\nBody\n',
+        encoding="utf-8",
+    )
+
+    with (
+        patch("tools.edit_journal.mark_pending"),
+        patch("tools.edit_journal.refresh_index_b", return_value=_index_b_refresh_fixture()),
+    ):
+        result = edit_journal(
+            journal_path=journal_path,
+            frontmatter_updates={"title": "Updated"},
+        )
+
+    assert result["success"] is True
+    assert "attachments_added" not in result
+    assert "attachments_removed" not in result
+    assert "attachments_processed" not in result
+
+
+def test_edit_remove_attachment_reports_removed_and_keeps_disk_file(
+    isolated_data_dir: Path,
+) -> None:
+    journal_path = isolated_data_dir / "Journals" / "2026" / "03" / "life-index_2026-03-06_001.md"
+    journal_path.parent.mkdir(parents=True, exist_ok=True)
+    journal_path.write_text(
+        "---\n"
+        'title: "Legacy attachment"\n'
+        "date: 2026-03-06\n"
+        'attachments: ["attachments/2026/03/legacy.png"]\n'
+        "---\n\nBody\n",
+        encoding="utf-8",
+    )
+    archived = isolated_data_dir / "attachments" / "2026" / "03" / "legacy.png"
+    archived.parent.mkdir(parents=True, exist_ok=True)
+    archived.write_bytes(b"legacy-bytes")
+    original = journal_path.read_bytes()
+
+    with patch("tools.edit_journal.refresh_index_b", return_value=_index_b_refresh_fixture()):
+        result = edit_journal(
+            journal_path=journal_path,
+            frontmatter_updates={"remove_attachments": ["attachments/2026/03/legacy.png"]},
+        )
+
+    assert result["success"] is True, result.get("error")
+    assert result["attachments_removed"] == ["attachments/2026/03/legacy.png"]
+    assert result["changes"]["attachments"] == {
+        "old": ["attachments/2026/03/legacy.png"],
+        "new": [],
+    }
+    assert archived.read_bytes() == b"legacy-bytes"
+    assert result["revision_path"] is not None
+    assert Path(result["revision_path"]).read_bytes() == original
+    from tools.lib.frontmatter import parse_frontmatter
+
+    metadata, _body = parse_frontmatter(journal_path.read_text(encoding="utf-8"))
+    assert metadata["attachments"] == []
+
+
+def test_edit_remove_attachment_on_new_form_fragment_is_E0505(
+    isolated_data_dir: Path,
+) -> None:
+    fragment = isolated_data_dir / "Journals" / "2026" / "03" / "life-index_2026-03-06_001.md"
+    fragment.parent.mkdir(parents=True, exist_ok=True)
+    fragment.write_text(
+        "---\n"
+        "kind: fragment\n"
+        'id: "' + "b" * 32 + '"\n'
+        "date: 2026-03-06\n"
+        "---\n\nraw words\n",
+        encoding="utf-8",
+    )
+    original = fragment.read_bytes()
+
+    result = edit_journal(
+        journal_path=fragment,
+        frontmatter_updates={"remove_attachments": ["attachments/2026/03/legacy.png"]},
+    )
+
+    assert result["success"] is False
+    assert result["error"]["code"] == "E0505"
+    assert result["error"]["details"]["field"] == "remove_attachments"
+    assert fragment.read_bytes() == original

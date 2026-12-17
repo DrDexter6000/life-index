@@ -32,6 +32,9 @@ class AttachmentStaging:
     staged_dir: Path | None
     final_dir: Path
     published_paths: list[tuple[Path, tuple[int, int]]] = field(default_factory=list)
+    # Filenames whose source already lived in the final target directory and
+    # are reused in place. They are never staged, published or rolled back.
+    reused_in_place: set[str] = field(default_factory=set)
 
 
 class AttachmentCleanupError(OSError):
@@ -276,6 +279,55 @@ def _resolve_attachment_path(source_path: str, converted_path: str) -> Optional[
     return None
 
 
+def _resolve_target_attachment_name(
+    source_path: str | Path,
+    *,
+    final_att_dir: Path,
+    collision_dir: Path,
+    reserved_names: set[str],
+    destination_dir: Optional[Path] = None,
+) -> tuple[str, bool]:
+    """Resolve one attachment's target filename and whether it is reused in place.
+
+    This is the one naming rule shared by dry-run previews and real staging:
+    existing files in ``collision_dir`` (and in the destination/final
+    directories when they differ) plus names already reserved earlier in the
+    same batch all take part, so a preview and the real write always predict
+    the same filename.
+
+    A source already inside the final target directory is reused in place:
+    its own filename is returned unchanged (never a ``_001`` suffix) and no
+    copy is made. This is strictly scoped to the target directory; there is no
+    cross-directory or cross-journal deduplication.
+    """
+    source_name = Path(source_path).name
+    try:
+        source_parent = Path(source_path).resolve().parent
+        resolved_final_dir = final_att_dir.resolve()
+    except OSError:
+        source_parent = Path(source_path).absolute().parent
+        resolved_final_dir = final_att_dir.absolute()
+    if source_parent == resolved_final_dir:
+        return source_name, True
+
+    base_name = Path(source_name).stem
+    ext = Path(source_name).suffix
+    directories: list[Path] = [collision_dir]
+    if destination_dir is not None and destination_dir not in directories:
+        directories.append(destination_dir)
+    if final_att_dir != collision_dir and final_att_dir not in directories:
+        directories.append(final_att_dir)
+
+    target_name = source_name
+    counter = 1
+    while target_name in reserved_names or any(
+        (directory / target_name).exists() for directory in directories
+    ):
+        target_name = f"{base_name}_{counter:03d}{ext}"
+        counter += 1
+    return target_name, False
+
+
 def process_attachments(
     attachments: Sequence[Dict[str, str] | str],
     date_str: str,
@@ -285,6 +337,7 @@ def process_attachments(
     _destination_dir: Path | None = None,
     _collision_dir: Path | None = None,
     _download_dir: Path | None = None,
+    _reused_in_place: Optional[List[str]] = None,
 ) -> List[Dict[str, Any]]:
     """
     处理附件复制
@@ -330,6 +383,7 @@ def process_attachments(
     if not all_attachments:
         return []
 
+    reserved_names: set[str] = set()
     for idx, att in enumerate(all_attachments):
         source_path = att.get("source_path", "")
         source_url = att.get("source_url", "")
@@ -401,22 +455,22 @@ def process_attachments(
         if os.path.isdir(source_path):
             continue
 
-        # 生成目标文件名（处理重名）
+        # 生成目标文件名（处理重名，dry-run 与真实写入共用同一规则）
         source_name = Path(source_path).name
-        base_name = Path(source_name).stem
-        ext = Path(source_name).suffix
-
-        if dry_run:
-            target_name = source_name
-        else:
-            # 检查是否已存在同名文件
-            target_name = source_name
-            counter = 1
-            while (collision_dir / target_name).exists() or (att_dir / target_name).exists():
-                target_name = f"{base_name}_{counter:03d}{ext}"
-                counter += 1
-
-            # 复制文件
+        target_name, reused_in_place = _resolve_target_attachment_name(
+            source_path,
+            final_att_dir=final_att_dir,
+            collision_dir=collision_dir,
+            reserved_names=reserved_names,
+            destination_dir=att_dir,
+        )
+        reserved_names.add(target_name)
+        if reused_in_place:
+            # 源文件已在目标归档目录内：原地复用，不复制、不产生 _001 副本。
+            if _reused_in_place is not None:
+                _reused_in_place.append(target_name)
+        elif not dry_run:
+            # 仅复制/暂存新文件
             att_dir.mkdir(parents=True, exist_ok=True)
             shutil.copy(source_path, att_dir / target_name)
 
@@ -469,6 +523,7 @@ def stage_attachments(
     stage_root = Path(tempfile.mkdtemp(prefix=".write-stage-", dir=str(attachments_root)))
     staged_dir = stage_root / "files"
     try:
+        reused_in_place: List[str] = []
         processed = process_attachments(
             attachments,
             date_str,
@@ -477,6 +532,7 @@ def stage_attachments(
             _destination_dir=staged_dir,
             _collision_dir=final_dir,
             _download_dir=stage_root / "downloads",
+            _reused_in_place=reused_in_place,
         )
     except Exception as exc:
         cleanup_errors = _remove_staging_root(stage_root)
@@ -487,19 +543,34 @@ def stage_attachments(
                 leftover_paths,
             ) from exc
         raise
-    return AttachmentStaging(processed, stage_root, staged_dir, final_dir)
+    return AttachmentStaging(
+        processed,
+        stage_root,
+        staged_dir,
+        final_dir,
+        reused_in_place=set(reused_in_place),
+    )
 
 
 def publish_staged_attachments(staging: AttachmentStaging) -> None:
-    """Atomically publish staged attachments without replacing existing paths."""
+    """Atomically publish staged attachments without replacing existing paths.
+
+    Only transaction-owned staged files are published. Attachments reused in
+    place already live at their final path and are skipped: they are neither
+    copied nor recorded in ``published_paths`` (so a later compensation can
+    never remove them).
+    """
     if staging.staged_dir is None:
         return
     staging.final_dir.mkdir(parents=True, exist_ok=True)
     for entry in staging.processed:
         if entry.get("error"):
             continue
-        staged_path = staging.staged_dir / str(entry["filename"])
-        final_path = staging.final_dir / str(entry["filename"])
+        filename = str(entry["filename"])
+        if filename in staging.reused_in_place:
+            continue
+        staged_path = staging.staged_dir / filename
+        final_path = staging.final_dir / filename
         staged_identity = _file_identity(staged_path)
         os.link(staged_path, final_path)
         staging.published_paths.append((final_path, staged_identity))
@@ -514,9 +585,15 @@ def discard_attachment_staging(staging: AttachmentStaging | None) -> list[str]:
 
 
 def compensate_published_attachments(staging: AttachmentStaging) -> list[str]:
-    """Remove only final attachment files published by this transaction."""
+    """Remove only final attachment files published by this transaction.
+
+    In-place reused attachments are never in ``published_paths`` and are never
+    unlinked here, even if the journal commit later fails.
+    """
     errors: list[str] = []
     for published_path, published_identity in reversed(staging.published_paths):
+        if published_path.name in staging.reused_in_place:
+            continue
         try:
             if not published_path.exists():
                 continue
@@ -528,3 +605,12 @@ def compensate_published_attachments(staging: AttachmentStaging) -> list[str]:
             errors.append(f"{published_path}: {exc}")
     errors.extend(discard_attachment_staging(staging))
     return errors
+
+
+def rollback_published_attachments(staging: AttachmentStaging) -> list[str]:
+    """Roll back a failed transaction's published files (same as compensation).
+
+    Exposed under the explicit rollback name; only newly published files are
+    removed, never an in-place reused attachment.
+    """
+    return compensate_published_attachments(staging)

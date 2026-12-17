@@ -354,6 +354,225 @@ def _normalize_existing_attachments(value: Any) -> List[Any]:
     return [value]
 
 
+def _remove_attachment_input_refusal(
+    journal_path: Path, message: str, details: Dict[str, Any], suggestion: str
+) -> Dict[str, Any]:
+    """The E0001 envelope for an invalid ``remove_attachments`` request."""
+    return create_error_response(
+        ErrorCode.INVALID_INPUT,
+        message,
+        {"path": str(journal_path), "field": "remove_attachments", **details},
+        suggestion,
+    )
+
+
+def _normalize_attachment_reference_path(raw_path: str) -> str:
+    """Canonical comparison form for one attachment reference path.
+
+    Backslashes and redundant ``.``/``..`` segments are normalized, and every
+    form that reaches the archive (``../../../attachments/...``,
+    ``attachments/...``, or an absolute path through it) compares as the same
+    ``attachments/...`` key so legacy strings and stored dict paths match.
+    """
+    text = raw_path.strip().replace("\\", "/")
+    if not text:
+        return ""
+    parts: List[str] = []
+    for part in text.split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if parts and parts[-1] != "..":
+                parts.pop()
+            else:
+                parts.append(part)
+            continue
+        parts.append(part)
+    for index, part in enumerate(parts):
+        if part == "attachments":
+            return "/".join(parts[index:])
+    return "/".join(parts)
+
+
+def _attachment_entry_keys(entry: Any) -> Tuple[set[str], set[str]]:
+    """The (normalized path keys, exact filename keys) of one stored entry."""
+    path_keys: set[str] = set()
+    filenames: set[str] = set()
+    if isinstance(entry, str):
+        normalized = _normalize_attachment_reference_path(entry)
+        if normalized:
+            path_keys.add(normalized)
+        name = entry.strip().replace("\\", "/").rsplit("/", 1)[-1]
+        if name:
+            filenames.add(name)
+    elif isinstance(entry, dict):
+        raw_paths: List[str] = []
+        for key in ("rel_path", "path"):
+            value = entry.get(key)
+            if isinstance(value, str) and value.strip():
+                raw_paths.append(value)
+        for raw in raw_paths:
+            normalized = _normalize_attachment_reference_path(raw)
+            if normalized:
+                path_keys.add(normalized)
+        filename = entry.get("filename")
+        if isinstance(filename, str) and filename.strip():
+            filenames.add(filename.strip())
+        elif raw_paths:
+            name = raw_paths[0].strip().replace("\\", "/").rsplit("/", 1)[-1]
+            if name:
+                filenames.add(name)
+    return path_keys, filenames
+
+
+def _attachment_entry_identity(entry: Any, path_keys: set[str], filenames: set[str]) -> str:
+    """Stable identity used to tell "same attachment twice" from ambiguity."""
+    if isinstance(entry, dict):
+        for key in ("rel_path", "path"):
+            value = entry.get(key)
+            if isinstance(value, str) and value.strip():
+                return _normalize_attachment_reference_path(value)
+    if path_keys:
+        return sorted(path_keys)[0]
+    if filenames:
+        return "filename:" + sorted(filenames)[0]
+    return repr(entry)
+
+
+def _attachment_entry_display_path(entry: Any) -> str:
+    """The stored path string reported for a removed attachment entry."""
+    if isinstance(entry, dict):
+        for key in ("rel_path", "path", "filename"):
+            value = entry.get(key)
+            if isinstance(value, str) and value.strip():
+                return value
+        return str(entry)
+    return str(entry)
+
+
+def _attachment_target_matches(target: str, path_keys: set[str], filenames: set[str]) -> bool:
+    stripped = target.strip()
+    normalized = _normalize_attachment_reference_path(stripped)
+    if normalized:
+        if normalized in path_keys:
+            return True
+        if not normalized.startswith("attachments/") and f"attachments/{normalized}" in path_keys:
+            return True
+    return stripped in filenames
+
+
+def _plan_remove_attachments(
+    journal_path: Path,
+    remove_attachments: Any,
+    current_attachments: Any,
+) -> Tuple[Optional[Dict[str, Any]], List[int], List[str]]:
+    """Validate and match ``remove_attachments`` inside the lock.
+
+    The request must be a non-empty list of non-empty single-line strings. Each
+    target is matched against the current locked ``attachments`` entries
+    (legacy strings by normalized path/basename, dict entries by normalized
+    ``rel_path``/``path`` or exact ``filename``). A target matching zero entries
+    or matching more than one distinct stored path refuses the entire request
+    with ``E0001`` before any side effect.
+    """
+    if not isinstance(remove_attachments, list) or not remove_attachments:
+        return (
+            _remove_attachment_input_refusal(
+                journal_path,
+                "remove_attachments must be a non-empty list of attachment paths",
+                {},
+                "Pass at least one existing attachment path with --remove-attachment;"
+                " the journal was not changed",
+            ),
+            [],
+            [],
+        )
+
+    targets: List[str] = []
+    for raw_item in remove_attachments:
+        if (
+            not isinstance(raw_item, str)
+            or not raw_item.strip()
+            or "\n" in raw_item
+            or "\r" in raw_item
+        ):
+            return (
+                _remove_attachment_input_refusal(
+                    journal_path,
+                    "each remove_attachments entry must be a non-empty single-line string",
+                    {"value": raw_item if isinstance(raw_item, str) else repr(raw_item)},
+                    "Pass one attachment path or filename per --remove-attachment;"
+                    " the journal was not changed",
+                ),
+                [],
+                [],
+            )
+        targets.append(raw_item.strip())
+
+    existing_entries = _normalize_existing_attachments(current_attachments)
+    entry_keys = [_attachment_entry_keys(entry) for entry in existing_entries]
+    matched_indices: set[int] = set()
+    missing_targets: List[str] = []
+    ambiguous: List[Tuple[str, List[str]]] = []
+    for target in targets:
+        matches = [
+            index
+            for index, (path_keys, filenames) in enumerate(entry_keys)
+            if _attachment_target_matches(target, path_keys, filenames)
+        ]
+        if not matches:
+            missing_targets.append(target)
+            continue
+        identities: List[str] = []
+        for index in matches:
+            identity = _attachment_entry_identity(
+                existing_entries[index], entry_keys[index][0], entry_keys[index][1]
+            )
+            if identity not in identities:
+                identities.append(identity)
+        if len(identities) > 1:
+            ambiguous.append((target, identities))
+            continue
+        matched_indices.update(matches)
+
+    if missing_targets:
+        logger.warning(f"移除附件目标未找到：{missing_targets}")
+        return (
+            _remove_attachment_input_refusal(
+                journal_path,
+                "Attachment reference(s) not found: " + ", ".join(missing_targets),
+                {"missing_targets": missing_targets},
+                "Pass an exact attachment path or filename from the journal's"
+                " attachments list; the journal was not changed",
+            ),
+            [],
+            [],
+        )
+    if ambiguous:
+        target, identities = ambiguous[0]
+        logger.warning(f"移除附件目标有歧义：{target} -> {identities}")
+        return (
+            _remove_attachment_input_refusal(
+                journal_path,
+                f"Attachment reference is ambiguous: {target} matches multiple"
+                " stored attachments with different paths: " + ", ".join(identities),
+                {"ambiguous_target": target, "matches": identities},
+                "Pass the full attachment path from the journal's attachments"
+                " list to disambiguate; the journal was not changed",
+            ),
+            [],
+            [],
+        )
+
+    ordered_indices = sorted(matched_indices)
+    removed_paths: List[str] = []
+    for index in ordered_indices:
+        display = _attachment_entry_display_path(existing_entries[index])
+        if display not in removed_paths:
+            removed_paths.append(display)
+    return None, ordered_indices, removed_paths
+
+
 def _attachment_target_date(
     frontmatter_updates: Dict[str, Any], frontmatter: Dict[str, Any]
 ) -> str:
@@ -898,6 +1117,8 @@ def _apply_edit_updates(  # noqa: C901
     replace_content: Optional[str],
     dry_run: bool,
     added_attachments: Optional[List[Dict[str, Any]]] = None,
+    removed_attachment_indices: Optional[List[int]] = None,
+    removed_attachment_paths: Optional[List[str]] = None,
 ) -> tuple[Dict[str, Any], Dict[str, Any], str, Dict[str, Any]]:
     result: Dict[str, Any] = {
         "changes": {},
@@ -906,6 +1127,10 @@ def _apply_edit_updates(  # noqa: C901
 
     old_frontmatter = dict(current_frontmatter)
     old_body = current_body
+
+    # Internal attachment request keys are never written to the frontmatter.
+    frontmatter_updates.pop("add_attachments", None)
+    frontmatter_updates.pop("remove_attachments", None)
 
     # ===== 处理附件更新 =====
     # 如果 frontmatter_updates 包含附件，需要检查是否有需要处理的新附件
@@ -992,12 +1217,31 @@ def _apply_edit_updates(  # noqa: C901
             # 空附件列表，表示删除所有附件
             frontmatter_updates["attachments"] = []
 
+    # ===== 移除附件引用（--remove-attachment）=====
+    # ``remove_attachments`` is an internal request key and is never written to
+    # the frontmatter. Targets were already validated/matched against the
+    # locked frontmatter inside the lock; removal is reference-only (disk files
+    # are never touched) and preserves the order of remaining entries.
+    if removed_attachment_indices is not None:
+        base_attachments = (
+            frontmatter_updates["attachments"]
+            if "attachments" in frontmatter_updates
+            else old_frontmatter.get("attachments")
+        )
+        removed_set = set(removed_attachment_indices)
+        remaining_attachments = [
+            entry
+            for index, entry in enumerate(_normalize_existing_attachments(base_attachments))
+            if index not in removed_set
+        ]
+        frontmatter_updates["attachments"] = remaining_attachments
+        result["attachments_removed"] = list(removed_attachment_paths or [])
+        logger.info(f"移除附件引用完成: {len(removed_set)} 个附件引用")
+
     # ===== 追加附件（--add-attachment）=====
-    # ``add_attachments`` is an internal request key and is never written to the
-    # frontmatter. New entries were already validated, processed and staged
-    # inside the lock; existing locked attachments are preserved verbatim (in
-    # order) and the new entries are appended after them.
-    frontmatter_updates.pop("add_attachments", None)
+    # New entries were already validated, processed and staged inside the lock;
+    # existing locked attachments are preserved verbatim (in order) and the new
+    # entries are appended after them.
     if added_attachments is not None:
         base_attachments = (
             frontmatter_updates["attachments"]
@@ -1247,6 +1491,26 @@ def edit_journal(  # noqa: C901 - flat commit + post-commit ladder
                 if refusal is not None:
                     return refusal
 
+                # ``remove_attachments`` validation/matching happens inside the
+                # lock before any file mutation or attachment staging: an
+                # invalid, missing or ambiguous target refuses the whole
+                # request with zero side effects.
+                remove_attachments_requested = "remove_attachments" in fragment_updates
+                removed_attachment_indices: Optional[List[int]] = None
+                removed_attachment_paths: List[str] = []
+                if remove_attachments_requested:
+                    (
+                        remove_attachments_refusal,
+                        removed_attachment_indices,
+                        removed_attachment_paths,
+                    ) = _plan_remove_attachments(
+                        journal_path,
+                        fragment_updates.get("remove_attachments"),
+                        locked_frontmatter.get("attachments"),
+                    )
+                    if remove_attachments_refusal is not None:
+                        return remove_attachments_refusal
+
                 # ``add_attachments`` validation happens inside the lock before
                 # any file mutation or attachment staging: invalid or missing
                 # sources refuse the whole request with zero side effects.
@@ -1336,6 +1600,8 @@ def edit_journal(  # noqa: C901 - flat commit + post-commit ladder
                             replace_content=replace_content,
                             dry_run=dry_run,
                             added_attachments=add_attachments_processed,
+                            removed_attachment_indices=removed_attachment_indices,
+                            removed_attachment_paths=removed_attachment_paths,
                         )
                     )
                     result.update(computed_result)

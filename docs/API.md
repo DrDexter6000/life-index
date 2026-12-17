@@ -6153,7 +6153,8 @@ python -m tools.edit_journal --journal "<path>" [options]
 | set-abstract | string | ❌ | - | 设置摘要 |
 | set-links | string | ❌ | - | 设置外部链接（逗号分隔） |
 | set-related-entries | string | ❌ | - | 设置关联日志相对路径（逗号分隔） |
-| add-attachment | string（可重复） | ❌ | - | 追加本地附件：复制/归档到 `attachments/YYYY/MM/` 并追加到结构化日志的 `attachments` frontmatter（可重复；仅结构化日志支持，原始碎片以 `E0505` 拒绝） |
+| add-attachment | string（可重复） | ❌ | - | 追加本地附件：复制/归档到 `attachments/YYYY/MM/` 并追加到结构化日志的 `attachments` frontmatter；源文件已在目标目录内则原地复用；同名冲突在 `--dry-run` 与真实写入中预测一致（可重复；仅结构化日志支持，原始碎片以 `E0505` 拒绝） |
+| remove-attachment | string（可重复） | ❌ | - | 从结构化日志的 `attachments` frontmatter 移除附件引用（只改引用、绝不删除磁盘文件；支持旧式字符串路径与字典条目的 `rel_path` / `path` / 唯一 `filename`；仅结构化日志支持，原始碎片以 `E0505` 拒绝；目标缺失或有歧义以 `E0001` 拒绝） |
 | append-content | string | ❌ | - | 追加内容到正文 |
 | replace-content | string | ❌ | - | 替换整个正文 |
 | dry-run | flag | ❌ | false | 模拟运行 |
@@ -6217,7 +6218,7 @@ python -m tools.edit_journal --journal "<path>" [options]
 - `frontmatter_updates` 对新形态 fragment 采用**封闭白名单**：只有三个事实字段
   **`location`、`date`、`links`** 可编辑（恰为 CLI 对新形态碎片暴露的
   `--set-location` / `--set-date` / `--set-links`；`location` 修改不要求同步
-  `weather`）。**任何其他键——包括 `attachments`、`add_attachments`、`id`、`kind`、`notes_boundary`、
+  `weather`）。**任何其他键——包括 `attachments`、`add_attachments`、`remove_attachments`、`id`、`kind`、`notes_boundary`、
   `content`、`expressed_at`、`ingested_at`、`source`、`reply_to`、`schema_version`，
   `title`、`topic`、`mood`、`tags`、`abstract`、`project`、`people`、`weather`，
   以及 `place`、`occurred` 或任何未知键——都以 `E0505` 拒绝**（`details.field`
@@ -6250,7 +6251,14 @@ python -m tools.edit_journal --journal "<path>" [options]
 否则今天，截断为 `YYYY-MM-DD`），并把处理后的附件条目（`filename` / `rel_path` /
 `description` / `original_name` / `content_type` / `size` 等）追加到结构化日志
 frontmatter 的 `attachments`。日志已有的 `attachments` 条目（字符串或字典形式）按原顺序
-逐项原样保留，新条目追加在其后；同名文件不覆盖已有归档文件，自动加 `_001` 这类后缀。
+逐项原样保留，新条目追加在其后；同名文件不覆盖已有归档文件，自动加 `_001` 这类后缀
+（`--dry-run` 与真实写入共用同一命名规则，同一批内重复 basename 也会按 `a.jpg` +
+`a_001.jpg` 预测一致）。
+
+**原地复用（仅限目标目录）**：若源文件本身已位于目标归档目录
+`attachments/YYYY/MM/`（解析后的父目录等于最终目标目录），则原地复用该文件：
+`filename` 保持原文件名，不复制、不暂存、不加 `_001` 后缀；提交失败时的附件补偿只回滚
+本次新发布的文件，绝不会删除原地复用的既有文件。不做跨目录/跨日志的 SHA-256 去重。
 
 失败一律 fail-closed（零文件复制、零 `attachments/` 发布、零 `.write-stage-*` 残留、零
 `.revisions/`、日志字节不变）：
@@ -6279,6 +6287,34 @@ frontmatter 的 `attachments`。日志已有的 `attachments` 条目（字符串
   `attachments_added`（本次新增附件的 `rel_path` 列表）与
   `changes.attachments`（`{"old": 旧值, "new": 合并后的完整列表}`）；既有 Python API
   的 `frontmatter_updates["attachments"]` 路径保持兼容
+
+### 移除附件引用（`--remove-attachment`，仅结构化日志）
+
+`--remove-attachment <引用>` 可重复传入，仅从结构化日志 frontmatter 的 `attachments`
+移除匹配条目，**只改引用，绝不删除或修改磁盘上的附件文件**；其余条目按原顺序逐项保留，
+若全部移除则保留为空列表（`attachments: []`）。匹配支持：
+
+- 旧式字符串条目（如 `attachments/2026/03/foo.png`）与字典条目的 `rel_path` / `path`
+  （路径分隔符、`..` 前缀归一化后比较，`../../../attachments/...` 与
+  `attachments/...` 等价）
+- 字典条目的精确 `filename`（仅当唯一命中一条路径时；同一 filename 对应多个不同路径即
+  视为有歧义）
+
+失败一律 fail-closed（日志字节不变、零 `.revisions/`、零附件磁盘变更）：
+
+- `remove_attachments` 必须是至少一项的非空单行字符串列表；空列表、空/纯空白字符串、
+  多行字符串以 `E0001`（`INVALID_INPUT`，`details.field` 为 `remove_attachments`）拒绝
+- 任一目标匹配 0 条现有条目，或匹配到多个不同存储路径（有歧义）时，整次请求以
+  `E0001`（`details.field` 为 `remove_attachments`）拒绝并保持文件原样
+- 原始碎片（`kind: fragment` + 非空 `id`，新形态 fragment）拒绝 `--remove-attachment`，
+  `error.code` 为 `E0505`（`FRAGMENT_WORDS_IMMUTABLE`，`details.field` 为
+  `remove_attachments`）
+
+行为与事务：遵守 `--dry-run`（只预览，不写文件/不建 revision/不触碰磁盘附件）、
+`frontmatter_rewrite_blocker`（无法无损重写时以 `E0202` 拒绝）与 `.revisions/` 备份；
+成功时仅在请求含 `remove_attachments` 时额外返回 `attachments_removed`（被移除条目的
+存储路径列表），并通过 `changes.attachments`（`{"old": 旧值, "new": 剩余列表}`）体现变化；
+普通编辑 JSON 输出形状不变。
 
 ### 不可重写 frontmatter 的拒绝
 
@@ -6375,10 +6411,10 @@ queue，由下次搜索 preflight 或 `life-index index` 修复；`skipped` 不�
 | E0502 | 字段不识别 | ask_user |
 | E0503 | 无变更 | ask_user |
 | E0504 | 修改地点时缺少天气（legacy journal；新形态 fragment 不适用） | ask_user |
-| E0505 | 碎片原话不可编辑：新形态 fragment 采用封闭白名单，只有 `location` / `date` / `links` / `attachments` 可改；`--replace-content` / `--append-content` 与**任何其他键**（身份字段 `id` / `kind` / `notes_boundary` / `content` / `expressed_at` / `ingested_at` / `source` / `reply_to` / `schema_version`，解释性字段 `title` / `topic` / `mood` / `tags` / `abstract` / `project` / `people`，`weather` 回填，以及 `place` / `occurred` 等任何未知键）都以 `E0505` 拒绝；更正以 `fragment note` 补记，解释与当日天气属 `digest` | ask_user |
+| E0505 | 碎片原话不可编辑：新形态 fragment 采用封闭白名单，只有 `location` / `date` / `links` 可改；`--replace-content` / `--append-content` 与**任何其他键**（身份字段 `id` / `kind` / `notes_boundary` / `content` / `expressed_at` / `ingested_at` / `source` / `reply_to` / `schema_version`，解释性字段 `title` / `topic` / `mood` / `tags` / `abstract` / `project` / `people`，`weather` 回填，以及 `place` / `occurred` 等任何未知键）都以 `E0505` 拒绝；更正以 `fragment note` 补记，解释与当日天气属 `digest` | ask_user |
 | E0202 | frontmatter 无法在不丢失内容的前提下重写（`details.reason` 为 `unreadable` / `content_key_in_frontmatter` / `not_round_trippable` / `no_frontmatter_block`） | fail |
 | E0200 | **文件被替换之前**的写入失败（文件不可替换：符号链接、当前用户无权写入，或替换过程中的 IO 错误），`details.path` 为日志路径；替换之后的派生步骤失败不再返回此码，而是降级成功（见 *重写的字节保证*） | fail |
-| E0001 | 目标不是 fragment（`details.kind` 为 `digest` / `derived_index` / `unknown`，含 `.revisions/` 内的文件；字节不变、无 revision）；`frontmatter_updates` 尝试更新 `content` 键（普通 journal）；`notes_boundary` / `id` / `kind` 键在任何非新形态 fragment 的文件上同款拒绝 | ask_user |
+| E0001 | 目标不是 fragment（`details.kind` 为 `digest` / `derived_index` / `unknown`，含 `.revisions/` 内的文件；字节不变、无 revision）；`frontmatter_updates` 尝试更新 `content` 键（普通 journal）；`notes_boundary` / `id` / `kind` 键在任何非新形态 fragment 的文件上同款拒绝；`remove_attachments` 参数非法、目标缺失或有歧义（`details.field` 为 `remove_attachments`） | ask_user |
 
 ---
 
