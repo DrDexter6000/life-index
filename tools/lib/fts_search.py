@@ -9,6 +9,7 @@ FTS5 全文搜索功能
 import json
 import logging
 import sqlite3
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,14 @@ logger = logging.getLogger(__name__)
 
 MAX_FTS_MATCH_QUERY_CHARS = 1024
 MAX_FTS_MATCH_QUERY_TOKENS = 32
+
+_FTS_BOOLEAN_OPERATORS = {"AND", "OR", "NOT"}
+
+# Last FTS error for the current process/thread.  ``search_fts`` keeps its
+# historical list return type, so callers that need to distinguish "no hits"
+# from "the query failed" can inspect this out-of-band status instead of
+# silently treating a syntax/SQL error as an empty result set.
+_last_fts_error: str | None = None
 
 from .search_constants import (
     FTS_LIMIT,
@@ -26,6 +35,303 @@ from .search_constants import (
     BM25_RELEVANCE_BASE,
     BM25_RELEVANCE_MULTIPLIER,
 )
+
+
+def get_last_fts_error() -> str | None:
+    """Return the error from the most recent ``search_fts`` call, if any."""
+    return _last_fts_error
+
+
+def clear_last_fts_error() -> None:
+    """Reset the last-error status before a new FTS call."""
+    global _last_fts_error
+    _last_fts_error = None
+
+
+@dataclass
+class _FtsToken:
+    kind: str  # LPAREN, RPAREN, OP, PHRASE, TERM
+    text: str
+
+
+@dataclass
+class _FtsGroup:
+    items: list[Any] = field(default_factory=list)
+
+
+def _lex_fts_query(query: str) -> list[_FtsToken]:
+    """Tokenize an FTS5 expression without splitting quoted phrases/parens."""
+    text = str(query)
+    tokens: list[_FtsToken] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch.isspace():
+            i += 1
+            continue
+        if ch == "(":
+            tokens.append(_FtsToken("LPAREN", "("))
+            i += 1
+            continue
+        if ch == ")":
+            tokens.append(_FtsToken("RPAREN", ")"))
+            i += 1
+            continue
+        if ch == '"':
+            j = i + 1
+            while j < n:
+                if text[j] == '"':
+                    if j + 1 < n and text[j + 1] == '"':
+                        j += 2
+                        continue
+                    j += 1
+                    break
+                j += 1
+            tokens.append(_FtsToken("PHRASE", text[i:j]))
+            i = j
+            continue
+        j = i
+        while j < n and not text[j].isspace() and text[j] not in '()"':
+            j += 1
+        word = text[i:j]
+        kind = "OP" if word in _FTS_BOOLEAN_OPERATORS else "TERM"
+        tokens.append(_FtsToken(kind, word))
+        i = j
+    return tokens
+
+
+def _parse_fts_tree(tokens: list[_FtsToken]) -> list[Any]:
+    """Build a nested token tree; parentheses stay balanced in the output."""
+    root: list[Any] = []
+    stack: list[list[Any]] = [root]
+    for token in tokens:
+        if token.kind == "LPAREN":
+            group = _FtsGroup()
+            stack[-1].append(group)
+            stack.append(group.items)
+        elif token.kind == "RPAREN":
+            if len(stack) > 1:
+                stack.pop()
+        else:
+            stack[-1].append(token)
+    return root
+
+
+def _flatten_fts_tree(items: list[Any]) -> list[_FtsToken]:
+    tokens: list[_FtsToken] = []
+    for item in items:
+        if isinstance(item, _FtsGroup):
+            tokens.append(_FtsToken("LPAREN", "("))
+            tokens.extend(_flatten_fts_tree(item.items))
+            tokens.append(_FtsToken("RPAREN", ")"))
+        else:
+            tokens.append(item)
+    return tokens
+
+
+def _serialize_fts_tokens(tokens: list[_FtsToken]) -> str:
+    parts: list[str] = []
+    prev_kind: str | None = None
+    for token in tokens:
+        if token.kind == "RPAREN":
+            parts.append(token.text)
+        elif token.kind == "LPAREN":
+            if prev_kind is not None and prev_kind != "LPAREN":
+                parts.append(" ")
+            parts.append(token.text)
+        else:
+            if prev_kind is not None and prev_kind != "LPAREN":
+                parts.append(" ")
+            parts.append(token.text)
+        prev_kind = token.kind
+    return "".join(parts).strip()
+
+
+def _is_op_item(item: Any, *operators: str) -> bool:
+    return (
+        isinstance(item, _FtsToken)
+        and item.kind == "OP"
+        and (not operators or item.text in operators)
+    )
+
+
+def _is_operand_item(item: Any) -> bool:
+    if isinstance(item, _FtsGroup):
+        return True
+    return isinstance(item, _FtsToken) and item.kind in ("TERM", "PHRASE")
+
+
+def _has_dangling_operator(tokens: list[_FtsToken]) -> bool:
+    if not tokens:
+        return False
+    return tokens[0].kind == "OP" or tokens[-1].kind == "OP"
+
+
+def _prune_operators(items: list[Any]) -> list[Any]:
+    """Remove empty groups and dangling/doubled boolean operators."""
+    cleaned: list[Any] = []
+    for item in items:
+        if isinstance(item, _FtsGroup):
+            item.items = _prune_operators(item.items)
+            if not item.items:
+                continue
+            cleaned.append(item)
+            continue
+        if item.kind == "OP":
+            if not cleaned or _is_op_item(cleaned[-1]):
+                continue
+            cleaned.append(item)
+        else:
+            cleaned.append(item)
+    while cleaned and _is_op_item(cleaned[-1]):
+        cleaned.pop()
+    while cleaned and _is_op_item(cleaned[0]):
+        cleaned.pop(0)
+    return cleaned
+
+
+def _is_or_alias_group(group: _FtsGroup) -> bool:
+    """Whether group is a flat alias OR-group: operand (OR operand)+."""
+    items = group.items
+    if not items:
+        return False
+    if any(_is_op_item(item, "AND", "NOT") for item in items):
+        return False
+    if not any(_is_op_item(item, "OR") for item in items):
+        return False
+    expect_operand = True
+    operand_count = 0
+    for item in items:
+        if expect_operand:
+            if not _is_operand_item(item):
+                return False
+            operand_count += 1
+            expect_operand = False
+        else:
+            if not _is_op_item(item, "OR"):
+                return False
+            expect_operand = True
+    return not expect_operand and operand_count >= 2
+
+
+def _collect_or_groups(items: list[Any]) -> list[_FtsGroup]:
+    groups: list[_FtsGroup] = []
+    for item in items:
+        if isinstance(item, _FtsGroup):
+            groups.extend(_collect_or_groups(item.items))
+            if _is_or_alias_group(item):
+                groups.append(item)
+    return groups
+
+
+def _trim_trailing_group_operand(group: _FtsGroup) -> bool:
+    items = group.items
+    if len(items) < 3:
+        return False
+    if not _is_operand_item(items[-1]) or not _is_op_item(items[-2], "OR"):
+        return False
+    del items[-2:]
+    return True
+
+
+def _trim_last_operand(items: list[Any]) -> bool:
+    """Drop the last complete operand (and its connector) from a tree level."""
+    while items and _is_op_item(items[-1]):
+        items.pop()
+        return True
+    if not items:
+        return False
+    last = items[-1]
+    if isinstance(last, _FtsGroup):
+        if last.items and _trim_last_operand(last.items):
+            if not last.items:
+                items.pop()
+                while items and _is_op_item(items[-1]):
+                    items.pop()
+            return True
+        return False
+    if _is_operand_item(last):
+        items.pop()
+        while items and _is_op_item(items[-1]):
+            items.pop()
+        return True
+    items.pop()
+    return True
+
+
+def _tree_to_text(items: list[Any]) -> str:
+    return _serialize_fts_tokens(_flatten_fts_tree(items))
+
+
+def bound_fts_query(
+    query: str,
+    *,
+    max_tokens: int | None = None,
+    max_chars: int | None = None,
+) -> str:
+    """Bound an FTS5 MATCH expression without breaking its structure.
+
+    Trimming happens at the alias/OR-group operand level first (keeping the
+    first term of each group, which is the entity primary name), then at the
+    trailing-clause level.  Quoted phrases, parenthesized groups and boolean
+    operators are never sliced.
+    """
+    if max_tokens is None:
+        max_tokens = MAX_FTS_MATCH_QUERY_TOKENS
+    if max_chars is None:
+        max_chars = MAX_FTS_MATCH_QUERY_CHARS
+
+    text = str(query)
+
+    def within(candidate: str) -> bool:
+        return len(candidate) <= max_chars and len(candidate.split()) <= max_tokens
+
+    if within(text):
+        tokens = _lex_fts_query(text)
+        if not _has_dangling_operator(tokens):
+            return text
+        tree = _parse_fts_tree(tokens)
+        tree = _prune_operators(tree)
+        return _tree_to_text(tree) if tree else ""
+
+    tokens = _lex_fts_query(text)
+    if not tokens:
+        return ""
+    tree = _parse_fts_tree(tokens)
+    tree = _prune_operators(tree)
+    if not tree:
+        return ""
+
+    alias_groups = _collect_or_groups(tree)
+    while not within(_tree_to_text(tree)):
+        progressed = False
+        for group in reversed(alias_groups):
+            if _is_or_alias_group(group) and _trim_trailing_group_operand(group):
+                progressed = True
+                if within(_tree_to_text(tree)):
+                    break
+        if not progressed:
+            break
+
+    while tree and not within(_tree_to_text(tree)):
+        if not _trim_last_operand(tree):
+            break
+        tree = _prune_operators(tree)
+
+    if not tree:
+        return ""
+    result = _tree_to_text(tree)
+    if not within(result):
+        # A single indivisible token/phrase exceeded the budget.  Never slice
+        # inside it; dropping it yields an empty (safe) query.
+        return ""
+    return result
+
+
+def _bounded_match_query(query: str) -> str:
+    """Bound pathological FTS MATCH input before it reaches SQLite."""
+    return bound_fts_query(query)
 
 
 def _effective_min_relevance(query: str, min_relevance: int) -> int:
@@ -45,16 +351,6 @@ def _effective_min_relevance(query: str, min_relevance: int) -> int:
     return min_relevance
 
 
-def _bounded_match_query(query: str) -> str:
-    """Bound pathological FTS MATCH input before it reaches SQLite."""
-    tokens = str(query).split()
-    if len(tokens) > MAX_FTS_MATCH_QUERY_TOKENS:
-        return " ".join(tokens[:MAX_FTS_MATCH_QUERY_TOKENS])
-    if len(query) > MAX_FTS_MATCH_QUERY_CHARS:
-        return query[:MAX_FTS_MATCH_QUERY_CHARS]
-    return query
-
-
 def _parse_json_field(value: Any) -> list[str]:
     """解析 JSON 字段（可能是 JSON 字符串或已经是列表）"""
     if isinstance(value, list):
@@ -68,6 +364,11 @@ def _parse_json_field(value: Any) -> list[str]:
     if isinstance(value, str):
         return [item.strip() for item in value.split(",") if item.strip()]
     return []
+
+
+def _is_legacy_schema_error(error: sqlite3.OperationalError) -> bool:
+    """Whether an OperationalError indicates missing old-schema columns."""
+    return "no such column" in str(error).lower()
 
 
 def search_fts(
@@ -92,15 +393,21 @@ def search_fts(
     Returns:
         搜索结果列表（按 BM25 相关性排序，分数越高越相关）
     """
+    global _last_fts_error
+    _last_fts_error = None
     results: list[dict[str, Any]] = []
     effective_min_relevance = _effective_min_relevance(query, min_relevance)
     match_query = _bounded_match_query(query)
 
-    try:
-        if not fts_db_path.exists():
-            # 索引不存在，返回空结果（调用方应回退到文件系统扫描）
-            return results
+    if not fts_db_path.exists():
+        # 索引不存在，返回空结果（调用方应回退到文件系统扫描）
+        return results
+    if not match_query.strip():
+        logger.warning("FTS query is empty after bounding; skipping MATCH")
+        return results
 
+    conn: sqlite3.Connection | None = None
+    try:
         conn = sqlite3.connect(str(fts_db_path))
         cursor = conn.cursor()
 
@@ -142,8 +449,9 @@ def search_fts(
                 sql += f" LIMIT {limit}"
 
             cursor.execute(sql, params)
+            rows = cursor.fetchall()
 
-            for row in cursor.fetchall():
+            for row in rows:
                 # BM25 分数转换为匹配度百分比（分数越低越相关）
                 # 典型 BM25 分数范围：-10 到 10，负数表示高度相关
                 bm25_score = row[11] if row[11] is not None else 0
@@ -179,8 +487,17 @@ def search_fts(
                 )
 
         except sqlite3.OperationalError as e:
+            if not _is_legacy_schema_error(e):
+                _last_fts_error = str(e)
+                logger.error(
+                    "FTS query failed with SQLite error (not retrying legacy schema): %s",
+                    e,
+                )
+                return results
+
             # 旧索引缺少 mood/people 列，使用简化查询
             logger.warning("FTS primary query failed (old schema?), falling back: %s", e)
+            results = []
             sql = """
                 SELECT path, title, date, location, weather, topic, project, tags,
                        snippet(journals, 3, '<mark>', '</mark>', '...', ?) as snippet,
@@ -201,9 +518,15 @@ def search_fts(
             if limit and limit > 0:
                 sql += f" LIMIT {limit}"
 
-            cursor.execute(sql, params)
+            try:
+                cursor.execute(sql, params)
+                rows = cursor.fetchall()
+            except sqlite3.Error as fallback_error:
+                _last_fts_error = str(fallback_error)
+                logger.error("FTS legacy fallback query failed: %s", fallback_error)
+                return results
 
-            for row in cursor.fetchall():
+            for row in rows:
                 bm25_score = row[9] if row[9] is not None else 0
                 relevance = max(
                     0,
@@ -233,10 +556,20 @@ def search_fts(
                         "source": "fts",
                     }
                 )
-
-        conn.close()
+        except sqlite3.Error as e:
+            _last_fts_error = str(e)
+            logger.error("FTS primary query failed: %s", e)
+            return results
 
     except (sqlite3.Error, OSError) as e:
+        _last_fts_error = str(e)
         logger.error("FTS search error: %s", e)
+        results = []
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
 
     return results

@@ -27,6 +27,7 @@ from ..lib.entity_runtime import (
 from ..lib.entity_relations import normalize_relation, relation_aliases
 from ..lib.entity_schema import EntityGraphValidationError
 from ..lib.errors import LifeIndexError
+from ..lib.fts_search import bound_fts_query
 from ..lib.search_constants import (
     SEMANTIC_TOP_K_DEFAULT,
     SEMANTIC_MIN_SIMILARITY,
@@ -41,7 +42,7 @@ from ..lib.search_constants import (
 from .l1_index import scan_all_indices, search_l1_index
 from .l2_metadata import search_l2_metadata
 from .ranking import merge_and_rank_results
-from .keyword_pipeline import run_keyword_pipeline
+from .keyword_pipeline import _quote_fts_literal, run_keyword_pipeline
 
 # 导入 logger
 try:
@@ -202,15 +203,34 @@ def _merge_multi_word_entity_tokens(
 
 
 def _join_entity_expanded_tokens_for_fts(expanded_tokens: list[str]) -> str:
-    """Join entity-expanded fragments with explicit FTS5 AND where needed."""
+    """Join entity-expanded fragments with explicit FTS5 AND where needed.
+
+    Caller-supplied explicit AND/OR/NOT tokens are preserved as operators;
+    adjacent operands/clauses are joined with explicit ``AND`` instead of
+    relying on whitespace adjacency (which produced malformed ``)token``
+    boundaries around parenthesized OR groups).
+    """
+    operators = {"AND", "OR", "NOT"}
     joined: list[str] = []
-    for i, token in enumerate(expanded_tokens):
-        if i > 0 and (expanded_tokens[i - 1].endswith(")") or token.startswith("(")):
-            joined.append(" AND ")
-        elif i > 0:
-            joined.append(" ")
-        joined.append(token)
+    prev_was_operator = False
+    for token in expanded_tokens:
+        token_str = str(token).strip()
+        if not token_str:
+            continue
+        is_operator = token_str in operators
+        if not joined:
+            joined.append(token_str)
+        elif is_operator or prev_was_operator:
+            joined.append(" " + token_str)
+        else:
+            joined.append(" AND " + token_str)
+        prev_was_operator = is_operator
     return "".join(joined).strip()
+
+
+def _format_entity_or_group(terms: list[str]) -> str:
+    quoted_terms = [_quote_fts_literal(str(term).strip()) for term in terms if str(term).strip()]
+    return "(" + " OR ".join(quoted_terms) + ")"
 
 
 def _entity_expansion_terms(entity: dict[str, Any], *, min_alias_length: int = 1) -> list[str]:
@@ -282,6 +302,48 @@ def _relation_token_entities(token: str, view: EntityRuntimeView) -> list[dict[s
     return matches
 
 
+def _expand_token_substrings(
+    token: str,
+    serving_graph: list[dict[str, Any]],
+) -> str:
+    """Position-aware, non-overlapping entity substring expansion for one token."""
+    spans: list[tuple[int, int, dict[str, Any]]] = []
+    for entity in serving_graph:
+        for name in [entity["primary_name"], *entity.get("aliases", [])]:
+            if len(str(name).strip()) < 2:
+                continue
+            for idx, end in iter_entity_term_spans(token, str(name)):
+                spans.append((idx, end, entity))
+
+    spans.sort(key=lambda s: (s[0], -(s[1] - s[0])))
+
+    accepted: list[tuple[int, int, dict[str, Any]]] = []
+    last_end = 0
+    for start, end, ent in spans:
+        if start < last_end:
+            continue
+        if accepted and accepted[-1][0] == start:
+            continue
+        accepted.append((start, end, ent))
+        last_end = end
+
+    if not accepted:
+        return token
+
+    parts: list[str] = []
+    cursor = 0
+    for start, end, ent in accepted:
+        prefix = token[cursor:start]
+        if prefix:
+            parts.append(prefix)
+        parts.append(_format_entity_or_group(_entity_expansion_terms(ent, min_alias_length=2)))
+        cursor = end
+    suffix = token[cursor:]
+    if suffix:
+        parts.append(suffix)
+    return " AND ".join(parts)
+
+
 def expand_query_with_entity_graph(query: str) -> str:
     """Expand a search query using entity graph aliases and relationship phrases.
 
@@ -305,7 +367,7 @@ def expand_query_with_entity_graph(query: str) -> str:
     serving_graph = view.entities
 
     def _expand_entity_names(entity: dict[str, Any]) -> str:
-        return "(" + " OR ".join(_entity_expansion_terms(entity, min_alias_length=2)) + ")"
+        return _format_entity_or_group(_entity_expansion_terms(entity, min_alias_length=2))
 
     def _iter_subject_candidates(token: str, suffix: str) -> list[str]:
         subjects: list[str] = []
@@ -324,7 +386,7 @@ def expand_query_with_entity_graph(query: str) -> str:
     # 1. Whole-query exact match (unchanged behavior)
     whole_match = resolve_via_runtime(query, view)
     if whole_match:
-        return _expand_entity_names(whole_match)
+        return bound_fts_query(_expand_entity_names(whole_match))
 
     # 2. Token-level expansion
     raw_tokens = [token for token in query.split() if token.strip()]
@@ -363,7 +425,7 @@ def expand_query_with_entity_graph(query: str) -> str:
                             deduped_names.append(label)
 
             if deduped_names:
-                return "(" + " OR ".join(deduped_names) + ")"
+                return _format_entity_or_group(deduped_names)
         return None
 
     for token in tokens:
@@ -385,66 +447,25 @@ def expand_query_with_entity_graph(query: str) -> str:
                     for term in _entity_expansion_terms(entity, min_alias_length=2):
                         if term not in relation_terms:
                             relation_terms.append(term)
-                expanded_tokens.append("(" + " OR ".join(relation_terms) + ")")
+                expanded_tokens.append(_format_entity_or_group(relation_terms))
                 continue
 
-            # Substring replacement: position-aware, non-overlapping.
-            # Collect all (start, end, entity) matches in the original token,
-            # prefer longest match at the same start, skip overlaps, then
-            # build the result from accepted spans so generated OR groups are
-            # never scanned for additional matches.
-            spans: list[tuple[int, int, dict[str, Any]]] = []
-            for entity in serving_graph:
-                for name in [entity["primary_name"], *entity.get("aliases", [])]:
-                    if len(str(name).strip()) < 2:
-                        continue
-                    for idx, end in iter_entity_term_spans(token, str(name)):
-                        spans.append((idx, end, entity))
+            expanded_tokens.append(_expand_token_substrings(token, serving_graph))
 
-            # Sort by start ascending, then by length descending (longest first)
-            spans.sort(key=lambda s: (s[0], -(s[1] - s[0])))
-
-            # Greedy non-overlapping selection: keep longest at each position,
-            # skip anything that overlaps a previously accepted span.
-            accepted: list[tuple[int, int, dict[str, Any]]] = []
-            last_end = 0
-            for start, end, ent in spans:
-                if start < last_end:
-                    continue
-                # Check if a longer span already accepted at this start
-                if accepted and accepted[-1][0] == start:
-                    continue
-                accepted.append((start, end, ent))
-                last_end = end
-
-            if not accepted:
-                expanded_tokens.append(token)
-                continue
-
-            # Build FTS-safe segments. When an OR group is embedded inside a
-            # larger token, explicit AND boundaries avoid malformed FTS syntax
-            # such as "在(重庆 OR Chongqing)发生过的事".
-            parts: list[str] = []
-            cursor = 0
-            for start, end, ent in accepted:
-                prefix = token[cursor:start]
-                if prefix:
-                    parts.append(prefix)
-                parts.append(_expand_entity_names(ent))
-                cursor = end
-            suffix = token[cursor:]
-            if suffix:
-                parts.append(suffix)
-
-            result = " AND ".join(parts)
-            expanded_tokens.append(result)
+    # No entity/phrase/relation matched any token: preserve the original query
+    # verbatim so the pipeline does not misclassify it as entity-expanded.
+    if expanded_tokens == tokens:
+        return query
 
     # FTS5 requires explicit AND at parenthesized group boundaries.
     # Paths 2/3 produce standalone (OR group) fragments; path 1 already
     # has explicit AND internally via " AND ".join(parts). When adjacent
     # tokens produce )token or token( boundaries, FTS5 throws syntax error.
     expanded = _join_entity_expanded_tokens_for_fts(expanded_tokens)
-    return expanded or query
+    result = expanded or query
+    if result != query:
+        result = bound_fts_query(result)
+    return result
 
 
 def resolve_query_entities(query: str) -> list[dict[str, Any]]:
@@ -746,6 +767,7 @@ def _build_search_diagnostics(result: dict[str, Any]) -> dict[str, Any]:
     if "l3_time_ms" in performance:
         latency_ms["l3"] = performance["l3_time_ms"]
     input_count = result.get("total_available", result.get("total_found", 0))
+    fts_error = bool(performance.get("fts_error"))
 
     return {
         "input_count": input_count,
@@ -753,7 +775,8 @@ def _build_search_diagnostics(result: dict[str, Any]) -> dict[str, Any]:
         "cache_hits": 0,
         "cache_misses": 0,
         "latency_ms": latency_ms,
-        "fallback_path": None,
+        "fallback_path": "content_scan" if fts_error else None,
+        "fts_error": fts_error,
     }
 
 
@@ -1178,6 +1201,10 @@ def hierarchical_search(
         _hints = _build_hints(_plan, _ambiguity)
         result["hints"] = [h.to_dict() for h in _hints]
 
+    # Preserve the pre-expansion user query for the L3 literal file-scan
+    # fallback (the expanded FTS boolean string must not be matched as one
+    # literal substring).
+    _pre_expansion_query = query
     expanded_query = expand_query_with_entity_graph(query) if query else query
     _entity_expanded = expanded_query != query
     if _entity_expanded:
@@ -1460,6 +1487,7 @@ def hierarchical_search(
             fts_min_relevance=fts_min_relevance,
             candidate_paths=candidate_paths,
             entity_expanded=_entity_expanded,
+            fallback_query=_pre_expansion_query,
             use_metadata_cache=use_metadata_cache,
             index_signature_current=_index_fallback_verdict,
         )
@@ -1488,6 +1516,10 @@ def hierarchical_search(
             result["l2_truncated"] = True
             result["l2_total_available"] = l2_total_available
         result["performance"].update(kw_perf)
+        if kw_perf.get("fts_error"):
+            result["warnings"].append(
+                "fts_query_error: FTS query failed; results may rely on content fallback"
+            )
 
         result["merged_results"] = merge_and_rank_results(
             l1_results,

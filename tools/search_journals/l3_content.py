@@ -6,7 +6,7 @@ Life Index - Search Journals Tool - L3 Content
 
 import os
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, NamedTuple, Optional
 
 # 导入配置 (relative imports from tools/lib)
 from ..lib.paths import get_user_data_dir, get_journals_dir
@@ -37,6 +37,180 @@ USER_DATA_DIR = get_user_data_dir()
 JOURNALS_DIR = get_journals_dir()
 
 
+_L3_BOOLEAN_OPERATORS = {"AND", "OR", "NOT"}
+
+
+class _L3QueryToken(NamedTuple):
+    kind: str  # LPAREN, RPAREN, OP, PHRASE, TERM
+    text: str
+
+
+def _lex_l3_query(query: str) -> list[_L3QueryToken]:
+    text = str(query)
+    tokens: list[_L3QueryToken] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch.isspace():
+            i += 1
+            continue
+        if ch == "(":
+            tokens.append(_L3QueryToken("LPAREN", "("))
+            i += 1
+            continue
+        if ch == ")":
+            tokens.append(_L3QueryToken("RPAREN", ")"))
+            i += 1
+            continue
+        if ch == '"':
+            j = i + 1
+            while j < n:
+                if text[j] == '"':
+                    if j + 1 < n and text[j + 1] == '"':
+                        j += 2
+                        continue
+                    j += 1
+                    break
+                j += 1
+            tokens.append(_L3QueryToken("PHRASE", text[i:j]))
+            i = j
+            continue
+        j = i
+        while j < n and not text[j].isspace() and text[j] not in '()"':
+            j += 1
+        word = text[i:j]
+        kind = "OP" if word in _L3_BOOLEAN_OPERATORS else "TERM"
+        tokens.append(_L3QueryToken(kind, word))
+        i = j
+    return tokens
+
+
+class _L3BooleanParser:
+    def __init__(self, tokens: list[_L3QueryToken]) -> None:
+        self.tokens = tokens
+        self.pos = 0
+
+    def _peek(self) -> _L3QueryToken | None:
+        if self.pos < len(self.tokens):
+            return self.tokens[self.pos]
+        return None
+
+    def _match_op(self, op: str) -> bool:
+        token = self._peek()
+        if token is not None and token.kind == "OP" and token.text == op:
+            self.pos += 1
+            return True
+        return False
+
+    def parse(self) -> tuple:
+        node = self._parse_or()
+        if self.pos != len(self.tokens):
+            raise ValueError("unconsumed tokens")
+        return node
+
+    def _parse_or(self) -> tuple:
+        node = self._parse_and()
+        while self._match_op("OR"):
+            node = ("or", node, self._parse_and())
+        return node
+
+    def _parse_and(self) -> tuple:
+        node = self._parse_not()
+        while True:
+            token = self._peek()
+            if token is None:
+                break
+            if token.kind == "OP" and token.text == "AND":
+                self.pos += 1
+                node = ("and", node, self._parse_not())
+                continue
+            if token.kind == "OP" and token.text == "OR":
+                break
+            if token.kind in ("TERM", "PHRASE", "LPAREN") or (
+                token.kind == "OP" and token.text == "NOT"
+            ):
+                node = ("and", node, self._parse_not())
+                continue
+            break
+        return node
+
+    def _parse_not(self) -> tuple:
+        if self._match_op("NOT"):
+            return ("not", self._parse_not())
+        return self._parse_primary()
+
+    def _parse_primary(self) -> tuple:
+        token = self._peek()
+        if token is None:
+            raise ValueError("expected term")
+        if token.kind == "LPAREN":
+            self.pos += 1
+            node = self._parse_or()
+            closing = self._peek()
+            if closing is None or closing.kind != "RPAREN":
+                raise ValueError("unbalanced parenthesis")
+            self.pos += 1
+            return node
+        if token.kind in ("TERM", "PHRASE"):
+            self.pos += 1
+            if token.kind == "PHRASE":
+                literal = token.text[1:-1].replace('""', '"') if len(token.text) >= 2 else ""
+            else:
+                literal = token.text
+            return ("term", literal)
+        raise ValueError("unexpected operator")
+
+
+def _evaluate_l3_boolean(node: tuple, text_lower: str) -> bool:
+    kind = node[0]
+    if kind == "term":
+        literal = str(node[1]).lower()
+        return bool(literal) and literal in text_lower
+    if kind == "or":
+        return _evaluate_l3_boolean(node[1], text_lower) or _evaluate_l3_boolean(
+            node[2], text_lower
+        )
+    if kind == "and":
+        return _evaluate_l3_boolean(node[1], text_lower) and _evaluate_l3_boolean(
+            node[2], text_lower
+        )
+    if kind == "not":
+        return not _evaluate_l3_boolean(node[1], text_lower)
+    return False
+
+
+def _build_l3_matcher(query: str) -> Callable[[str], bool]:
+    """Return a case-insensitive matcher for literal or FTS-boolean queries.
+
+    Plain queries keep the historical single-substring match.  Queries
+    containing explicit boolean/parenthesized structure (e.g. entity-expanded
+    ``(A OR B) AND kw`` queries) are parsed and evaluated structurally so the
+    fallback scan does not search for the operator string as one substring.
+    """
+    query_lower = query.lower()
+    tokens = _lex_l3_query(query)
+    has_boolean_structure = any(token.kind in ("OP", "LPAREN", "RPAREN") for token in tokens)
+    parsed: tuple | None = None
+    if has_boolean_structure:
+        try:
+            parsed = _L3BooleanParser(tokens).parse()
+        except ValueError:
+            parsed = None
+
+    if parsed is None:
+
+        def _literal_match(text: str) -> bool:
+            return query_lower in text.lower()
+
+        return _literal_match
+
+    def _boolean_match(text: str) -> bool:
+        return _evaluate_l3_boolean(parsed, text.lower())
+
+    return _boolean_match
+
+
 def _compute_fallback_relevance(title_match: bool, body_match_count: int) -> int:
     """Estimate fallback search relevance conservatively for file-scan results.
 
@@ -54,16 +228,32 @@ def _compute_fallback_relevance(title_match: bool, body_match_count: int) -> int
     return max(L3_MIN_FALLBACK_RELEVANCE, min(score, L3_MAX_FALLBACK_SCORE))
 
 
-def search_l3_content(query: str, paths: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+def search_l3_content(
+    query: str,
+    paths: Optional[List[str]] = None,
+    *,
+    alternate_query: str | None = None,
+) -> List[Dict[str, Any]]:
     """
     L3: 内容层搜索 - 全文检索
 
     Args:
         query: 搜索关键词
         paths: 限定搜索范围（如果为None则搜索全部）
+        alternate_query: 可选备用查询（例如实体展开后的布尔结构），与 query 任一匹配即命中
     """
     results = []
-    query_lower = query.lower()
+    query_matches = _build_l3_matcher(query)
+    alternate_matches = (
+        _build_l3_matcher(alternate_query)
+        if alternate_query and alternate_query.strip() and alternate_query != query
+        else None
+    )
+
+    def matches_text(text: str) -> bool:
+        if query_matches(text):
+            return True
+        return alternate_matches(text) if alternate_matches is not None else False
 
     journals_dir = Path(os.path.normpath(get_journals_dir()))
     if paths:
@@ -126,14 +316,14 @@ def search_l3_content(query: str, paths: Optional[List[str]] = None) -> List[Dic
             # 在标题中搜索
             title_match = False
             title = indexable["title"]
-            if query_lower in title.lower():
+            if matches_text(title):
                 title_match = True
 
             # 在正文中搜索
             body_matches = []
             lines = body.split("\n")
             for i, line in enumerate(lines, 1):
-                if query_lower in line.lower():
+                if matches_text(line):
                     # 提取上下文
                     start = max(0, i - 2)
                     end = min(len(lines), i + 1)

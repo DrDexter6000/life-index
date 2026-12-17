@@ -6,14 +6,24 @@ Life Index - Keyword Search Pipeline
 从 core.py 提取的 pipeline_keyword() 函数。
 """
 
+import inspect
 import logging
 import math
 import re
+import sqlite3
 import time
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from ..lib import chinese_tokenizer
+from ..lib.fts_search import (
+    MAX_FTS_MATCH_QUERY_CHARS,
+    MAX_FTS_MATCH_QUERY_TOKENS,
+    bound_fts_query,
+    clear_last_fts_error,
+    get_last_fts_error,
+)
 from ..lib.paths import get_user_data_dir, get_journals_dir
 from ..lib.path_contract import merge_journal_path_fields
 from ..lib.search_constants import (
@@ -66,6 +76,18 @@ _FTS_LITERAL_QUOTE_TOKENS = {
     "topic",
     "weather",
 }
+_FTS_BOOLEAN_OPERATORS = {"AND", "OR", "NOT"}
+
+
+@dataclass
+class _FtsToken:
+    kind: str  # LPAREN, RPAREN, OP, PHRASE, TERM
+    text: str
+
+
+@dataclass
+class _FtsGroupNode:
+    items: list[Any] = field(default_factory=list)
 
 
 def _has_explicit_fts_operator(query: str) -> bool:
@@ -77,56 +99,339 @@ def _has_explicit_fts_operator(query: str) -> bool:
     return bool(re.search(r"\b(AND|OR|NOT)\b", query))
 
 
+def _needs_fts_quoting(text: str) -> bool:
+    """Whether a literal term needs FTS5 double-quote protection."""
+    if not text:
+        return False
+    if text.upper() in _FTS_BOOLEAN_OPERATORS or text.upper() == "NEAR":
+        return True
+    if text.lower() in _FTS_LITERAL_QUOTE_TOKENS:
+        return True
+    # Any whitespace, ASCII/CJK punctuation, underscore, etc. is not a safe
+    # FTS5 bareword.  Quoting it turns it into a literal token/phrase.
+    return any(not ch.isalnum() for ch in text)
+
+
+def _quote_fts_literal(term: str) -> str:
+    """Safely render one literal term for FTS5.
+
+    Multi-word terms and terms containing FTS5 punctuation are wrapped in
+    double quotes with embedded quotes doubled (``"`` -> ``""``).
+    """
+    text = str(term)
+    if not text:
+        return text
+    if not _needs_fts_quoting(text):
+        return text
+    escaped = text.replace('"', '""')
+    return f'"{escaped}"'
+
+
+def _is_quoted_phrase(token: str) -> bool:
+    """Whether token is already one complete FTS5 quoted phrase."""
+    if len(token) < 2 or token[0] != '"' or token[-1] != '"':
+        return False
+    i = 1
+    while i < len(token) - 1:
+        if token[i] == '"':
+            if i + 1 < len(token) - 1 and token[i + 1] == '"':
+                i += 2
+                continue
+            return False
+        i += 1
+    return True
+
+
+def _unquote_fts_phrase(token: str) -> str:
+    if _is_quoted_phrase(token):
+        return token[1:-1].replace('""', '"')
+    return token
+
+
 def _quote_fts_token(token: str) -> str:
-    """Quote a bare token if it contains characters that FTS5 treats as operators.
+    """Quote a literal token if it contains characters FTS5 treats as syntax.
 
     FTS5 interprets punctuation and some bare words as query syntax. A query
     like ``2026-01-28`` becomes ``2026 NOT 01 NOT 28``, producing
     ``no such column: 01``; ``2.0`` similarly errors near ``.``. Wrapping the
     token in double quotes forces FTS5 to treat it as a literal phrase.
+    Existing quoted phrases are preserved as already-escaped literals.
     """
-    if not token or token.startswith('"'):
+    if not token:
         return token
-    if "-" in token or "." in token or token.lower() in _FTS_LITERAL_QUOTE_TOKENS:
-        return f'"{token}"'
-    return token
+    stripped = token.strip()
+    if not stripped:
+        return token
+    if _is_quoted_phrase(stripped):
+        return stripped
+    return _quote_fts_literal(stripped)
+
+
+def _lex_fts_query(query: str) -> list[_FtsToken]:
+    """Tokenize an FTS5 expression while respecting quoted phrases."""
+    text = str(query)
+    tokens: list[_FtsToken] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch.isspace():
+            i += 1
+            continue
+        if ch == "(":
+            tokens.append(_FtsToken("LPAREN", "("))
+            i += 1
+            continue
+        if ch == ")":
+            tokens.append(_FtsToken("RPAREN", ")"))
+            i += 1
+            continue
+        if ch == '"':
+            j = i + 1
+            while j < n:
+                if text[j] == '"':
+                    if j + 1 < n and text[j + 1] == '"':
+                        j += 2
+                        continue
+                    j += 1
+                    break
+                j += 1
+            tokens.append(_FtsToken("PHRASE", text[i:j]))
+            i = j
+            continue
+        j = i
+        while j < n and not text[j].isspace() and text[j] not in '()"':
+            j += 1
+        word = text[i:j]
+        kind = "OP" if word in _FTS_BOOLEAN_OPERATORS else "TERM"
+        tokens.append(_FtsToken(kind, word))
+        i = j
+    return tokens
+
+
+def _parse_fts_token_tree(tokens: list[_FtsToken]) -> list[Any]:
+    root: list[Any] = []
+    stack: list[list[Any]] = [root]
+    for token in tokens:
+        if token.kind == "LPAREN":
+            group = _FtsGroupNode()
+            stack[-1].append(group)
+            stack.append(group.items)
+        elif token.kind == "RPAREN":
+            if len(stack) > 1:
+                stack.pop()
+        else:
+            stack[-1].append(token)
+    return root
+
+
+def _flatten_fts_tree(items: list[Any]) -> list[_FtsToken]:
+    tokens: list[_FtsToken] = []
+    for item in items:
+        if isinstance(item, _FtsGroupNode):
+            tokens.append(_FtsToken("LPAREN", "("))
+            tokens.extend(_flatten_fts_tree(item.items))
+            tokens.append(_FtsToken("RPAREN", ")"))
+        else:
+            tokens.append(item)
+    return tokens
+
+
+def _serialize_fts_tokens(tokens: list[_FtsToken]) -> str:
+    parts: list[str] = []
+    prev_kind: str | None = None
+    for token in tokens:
+        if token.kind == "RPAREN":
+            parts.append(token.text)
+        elif token.kind == "LPAREN":
+            if prev_kind is not None and prev_kind != "LPAREN":
+                parts.append(" ")
+            parts.append(token.text)
+        else:
+            if prev_kind is not None and prev_kind != "LPAREN":
+                parts.append(" ")
+            parts.append(token.text)
+        prev_kind = token.kind
+    return "".join(parts).strip()
+
+
+def _is_op_item(item: Any) -> bool:
+    return isinstance(item, _FtsToken) and item.kind == "OP"
+
+
+def _collapse_or_operand(segment: list[Any]) -> list[Any]:
+    """Collapse whitespace-separated words in an OR operand into one phrase."""
+    if not segment:
+        return []
+    if not all(isinstance(item, _FtsToken) and item.kind in ("TERM", "PHRASE") for item in segment):
+        return segment
+    if len(segment) == 1:
+        return segment
+    raw_parts = [
+        _unquote_fts_phrase(item.text) if item.kind == "PHRASE" else item.text for item in segment
+    ]
+    combined = " ".join(raw_parts)
+    quoted = _quote_fts_literal(combined)
+    kind = "PHRASE" if _is_quoted_phrase(quoted) else "TERM"
+    return [_FtsToken(kind, quoted)]
+
+
+def _process_group_items(group: _FtsGroupNode) -> None:
+    """Quote literals and preserve multi-word alias phrases inside a group."""
+    processed: list[Any] = []
+    for item in group.items:
+        if isinstance(item, _FtsGroupNode):
+            _process_group_items(item)
+            processed.append(item)
+        elif item.kind in ("OP", "PHRASE"):
+            processed.append(item)
+        else:
+            quoted = _quote_fts_token(item.text)
+            kind = "PHRASE" if _is_quoted_phrase(quoted) else "TERM"
+            processed.append(_FtsToken(kind, quoted))
+
+    has_or = any(
+        isinstance(item, _FtsToken) and item.kind == "OP" and item.text == "OR"
+        for item in processed
+    )
+    has_and_or_not = any(
+        isinstance(item, _FtsToken) and item.kind == "OP" and item.text in ("AND", "NOT")
+        for item in processed
+    )
+    if not has_or or has_and_or_not:
+        group.items = processed
+        return
+
+    segments: list[list[Any]] = [[]]
+    for item in processed:
+        if isinstance(item, _FtsToken) and item.kind == "OP" and item.text == "OR":
+            segments.append([])
+        else:
+            segments[-1].append(item)
+    reassembled: list[Any] = []
+    for index, segment in enumerate(segments):
+        if index > 0:
+            reassembled.append(_FtsToken("OP", "OR"))
+        reassembled.extend(_collapse_or_operand(segment))
+    group.items = reassembled
+
+
+def _clean_tree_items(items: list[Any]) -> list[Any]:
+    """Drop emptied fragments and dangling/doubled operators in a tree level."""
+    cleaned: list[Any] = []
+    for item in items:
+        if isinstance(item, _FtsGroupNode):
+            item.items = _clean_tree_items(item.items)
+            if not item.items:
+                continue
+            cleaned.append(item)
+            continue
+        if _is_op_item(item):
+            if not cleaned or _is_op_item(cleaned[-1]):
+                continue
+            cleaned.append(item)
+        else:
+            cleaned.append(item)
+    while cleaned and _is_op_item(cleaned[-1]):
+        cleaned.pop()
+    while cleaned and _is_op_item(cleaned[0]):
+        cleaned.pop(0)
+    return cleaned
+
+
+def _insert_explicit_and(tokens: list[_FtsToken]) -> list[_FtsToken]:
+    """Insert explicit AND between adjacent whitespace-separated operands."""
+    result: list[_FtsToken] = []
+    for token in tokens:
+        if result:
+            prev = result[-1]
+            prev_is_operand_end = prev.kind not in ("LPAREN", "OP")
+            current_is_operand_start = token.kind not in ("RPAREN", "OP")
+            if prev_is_operand_end and current_is_operand_start:
+                result.append(_FtsToken("OP", "AND"))
+        result.append(token)
+    return result
+
+
+def _enforce_fts_budget(query: str) -> str:
+    """Apply the shared FTS token/char budget at clause/alias-group level."""
+    if not query:
+        return query
+    return bound_fts_query(
+        query,
+        max_tokens=MAX_FTS_MATCH_QUERY_TOKENS,
+        max_chars=MAX_FTS_MATCH_QUERY_CHARS,
+    )
+
+
+def _sanitize_fts_expression(query: str) -> str:
+    """Quote unsafe literal terms while preserving explicit boolean structure."""
+    tokens = _lex_fts_query(query)
+    processed: list[_FtsToken] = []
+    for token in tokens:
+        if token.kind in ("LPAREN", "RPAREN", "OP", "PHRASE"):
+            processed.append(token)
+        else:
+            quoted = _quote_fts_token(token.text)
+            kind = "PHRASE" if _is_quoted_phrase(quoted) else "TERM"
+            processed.append(_FtsToken(kind, quoted))
+    return _serialize_fts_tokens(processed)
 
 
 def _quote_fts_boolean_group_literals(group: str) -> str:
-    """Quote unsafe literal tokens inside a simple parenthesized FTS group."""
+    """Quote unsafe literal tokens inside a parenthesized FTS group."""
     if not (group.startswith("(") and group.endswith(")")):
         return group
-    inner = group[1:-1].strip()
-    if not inner:
-        return group
-    operators = {"AND", "OR", "NOT"}
-    tokens = [
-        token if token in operators else _quote_fts_token(token) for token in inner.split() if token
-    ]
-    return f"({' '.join(tokens)})"
+    tokens = _lex_fts_query(group)
+    tree = _parse_fts_token_tree(tokens)
+    for item in tree:
+        if isinstance(item, _FtsGroupNode):
+            _process_group_items(item)
+    cleaned = _clean_tree_items(tree)
+    return _serialize_fts_tokens(_flatten_fts_tree(cleaned))
 
 
 def _split_entity_expanded_query(query: str) -> list[str]:
-    """Split an entity-expanded query into operator and non-operator fragments.
+    """Split an entity-expanded query into structural fragments.
 
-    Preserves FTS operators (AND, OR, NOT) and parenthesized groups as-is.
-    Returns non-operator Chinese text fragments for segmentation.
+    Preserves FTS operators (AND, OR, NOT), quoted phrases and parenthesized
+    groups as single fragments.
 
     Example:
         "在 AND (重庆 OR Chongqing OR 山城) AND 发生过的事"
         → ["在", "AND", "(重庆 OR Chongqing OR 山城)", "AND", "发生过的事"]
     """
-    # Pattern matches: parenthesized groups, operators, or remaining tokens
-    token_re = re.compile(r"\([^)]+\)|\b(AND|OR|NOT)\b|[一-鿿]+|[^\s()]+")
-    return [m.group(0) for m in token_re.finditer(query)]
+    tokens = _lex_fts_query(query)
+    fragments: list[str] = []
+    i = 0
+    while i < len(tokens):
+        token = tokens[i]
+        if token.kind == "LPAREN":
+            depth = 1
+            group_tokens = [token]
+            i += 1
+            while i < len(tokens) and depth > 0:
+                current = tokens[i]
+                group_tokens.append(current)
+                if current.kind == "LPAREN":
+                    depth += 1
+                elif current.kind == "RPAREN":
+                    depth -= 1
+                i += 1
+            fragments.append(_serialize_fts_tokens(group_tokens))
+            continue
+        fragments.append(token.text)
+        i += 1
+    return [fragment for fragment in fragments if fragment]
 
 
 def _segment_entity_expanded_query(query: str) -> tuple[str, bool]:
     """Segment an entity-expanded query: segment non-operator Chinese fragments.
 
-    Splits the query into structural fragments (operators, parenthesized OR
-    groups) and non-operator Chinese text, segments only the Chinese fragments
-    with jieba, then reassembles with original operator structure preserved.
+    Splits the query structurally (operators, parenthesized OR groups, quoted
+    phrases) and non-operator Chinese text, segments only the Chinese text
+    with jieba, then reassembles with explicit AND boundaries and original
+    operator structure preserved.
 
     Returns:
         (reassembled_query, was_segmented) — was_segmented is always False
@@ -134,44 +439,39 @@ def _segment_entity_expanded_query(query: str) -> tuple[str, bool]:
         through _build_fts_queries() via the operator-passthrough path,
         not the OR-join path that would destroy boolean structure.
     """
-    fragments = _split_entity_expanded_query(query)
+    tokens = _lex_fts_query(query)
+    tree = _parse_fts_token_tree(tokens)
     segment_for_fts = getattr(chinese_tokenizer, "segment_for_fts")
 
-    operators = {"AND", "OR", "NOT"}
-    processed: list[str] = []
-    for frag in fragments:
-        # Skip FTS operators and parenthesized OR groups — preserve as-is
-        if frag in operators:
-            processed.append(frag)
+    processed: list[Any] = []
+    for item in tree:
+        if isinstance(item, _FtsGroupNode):
+            _process_group_items(item)
+            processed.append(item)
             continue
-        if frag.startswith("("):
-            processed.append(_quote_fts_boolean_group_literals(frag))
+        if item.kind in ("OP", "PHRASE"):
+            processed.append(item)
             continue
 
-        # Check if this fragment has CJK content needing segmentation
+        frag = item.text
         has_cjk = any(0x4E00 <= ord(c) <= 0x9FFF or 0x3400 <= ord(c) <= 0x4DBF for c in frag)
         if has_cjk:
             segmented = segment_for_fts(frag, mode="query").strip()
             if segmented:
-                processed.append(segmented)
+                for sub_token in segmented.split():
+                    quoted = _quote_fts_token(sub_token)
+                    kind = "PHRASE" if _is_quoted_phrase(quoted) else "TERM"
+                    processed.append(_FtsToken(kind, quoted))
         else:
-            # Quote non-CJK tokens that contain hyphens (e.g., 2026-01-15)
-            processed.append(_quote_fts_token(frag))
+            quoted = _quote_fts_token(frag)
+            kind = "PHRASE" if _is_quoted_phrase(quoted) else "TERM"
+            processed.append(_FtsToken(kind, quoted))
 
-    cleaned: list[str] = []
-    for frag in processed:
-        if not frag.strip():
-            continue
-        if frag in operators:
-            # Stopword removal may delete a neighboring text fragment; do not
-            # leave FTS operator syntax at expression boundaries or doubled up.
-            if not cleaned or cleaned[-1] in operators:
-                continue
-        cleaned.append(frag)
-    while cleaned and cleaned[-1] in operators:
-        cleaned.pop()
-
-    return " ".join(cleaned), False
+    cleaned = _clean_tree_items(processed)
+    flat_tokens = _flatten_fts_tree(cleaned)
+    flat_tokens = _insert_explicit_and(flat_tokens)
+    result = _serialize_fts_tokens(flat_tokens)
+    return _enforce_fts_budget(result), False
 
 
 def _segment_query_for_fts(query: str, *, entity_expanded: bool = False) -> tuple[str, bool]:
@@ -195,14 +495,16 @@ def _segment_query_for_fts(query: str, *, entity_expanded: bool = False) -> tupl
     if not query or not query.strip():
         return query, False
 
-    # R2-A3: Entity-expanded queries need targeted segmentation, not bypass
-    if entity_expanded and _has_explicit_fts_operator(query):
+    # R2-A3: Entity-expanded queries need targeted segmentation, not bypass.
+    # A single-term expansion is ``(Primary)`` with no AND/OR operator but is
+    # still a structured FTS group, so parentheses also route here.
+    if entity_expanded and (_has_explicit_fts_operator(query) or "(" in query or ")" in query):
         return _segment_entity_expanded_query(query)
 
-    # If query already has FTS operators or is all ASCII, pass through
-    # (entity expansion may have added operators like "晴岚 OR 小风筝")
+    # If query already has FTS operators or quotes, sanitize literals while
+    # preserving the explicit boolean structure (never OR-rewrite it).
     if _has_explicit_fts_operator(query):
-        return query, False
+        return _enforce_fts_budget(_sanitize_fts_expression(query)), False
 
     # Check if there's any CJK content to segment
     has_cjk = any(0x4E00 <= ord(c) <= 0x9FFF or 0x3400 <= ord(c) <= 0x4DBF for c in query)
@@ -247,25 +549,30 @@ def _build_fts_queries(query: str, *, was_segmented: bool = False) -> tuple[str,
     T3.3: English stopwords are filtered from non-segmented queries to prevent
     noise tokens like 'my', 'the', 'is' from polluting FTS matches.
     """
+    # Explicit boolean structure must never be rewritten into word-by-word OR.
+    if _has_explicit_fts_operator(query):
+        return _enforce_fts_budget(_sanitize_fts_expression(query)), None
+
     # Handle segmented Chinese queries — use OR for better recall
     if was_segmented:
         keywords = [kw.strip() for kw in query.split() if kw.strip()]
         if len(keywords) <= 1:
             if keywords:
-                return _quote_fts_token(keywords[0]), None
+                return _enforce_fts_budget(_quote_fts_token(keywords[0])), None
             return query, None
         keywords = [_quote_fts_token(kw) for kw in keywords]
-        return " OR ".join(keywords), None
+        return _enforce_fts_budget(" OR ".join(keywords)), None
 
-    if '"' in query or _has_explicit_fts_operator(query) or " " not in query:
-        if " " not in query and not _has_explicit_fts_operator(query) and '"' not in query:
-            return _quote_fts_token(query), None
-        return query, None
+    if '"' in query or "(" in query or ")" in query:
+        return _enforce_fts_budget(_sanitize_fts_expression(query)), None
+
+    if " " not in query:
+        return _enforce_fts_budget(_quote_fts_token(query)), None
 
     keywords = [keyword.strip() for keyword in query.split() if keyword.strip()]
     if len(keywords) <= 1:
         if keywords:
-            return _quote_fts_token(keywords[0]), None
+            return _enforce_fts_budget(_quote_fts_token(keywords[0])), None
         return query, None
 
     # T3.3: Filter English stopwords from keyword list
@@ -276,11 +583,14 @@ def _build_fts_queries(query: str, *, was_segmented: bool = False) -> tuple[str,
         keywords = [kw for kw in keywords if kw.lower() not in en_sw]
     if len(keywords) <= 1:
         if keywords:
-            return _quote_fts_token(keywords[0]), None
+            return _enforce_fts_budget(_quote_fts_token(keywords[0])), None
         return query, None
 
     keywords = [_quote_fts_token(kw) for kw in keywords]
-    return " AND ".join(keywords), " OR ".join(keywords)
+    return (
+        _enforce_fts_budget(" AND ".join(keywords)),
+        _enforce_fts_budget(" OR ".join(keywords)),
+    )
 
 
 def _merge_fts_results(
@@ -388,6 +698,7 @@ def run_keyword_pipeline(
     fts_min_relevance: int = FTS_MIN_RELEVANCE,
     candidate_paths: set[str] | None = None,
     entity_expanded: bool = False,
+    fallback_query: str | None = None,
     use_metadata_cache: bool = True,
     index_signature_current: bool | None = None,
 ) -> KeywordPipelineResult:
@@ -407,6 +718,8 @@ def run_keyword_pipeline(
         weather: 按天气过滤
         use_index: 是否使用 FTS 索引加速
         fts_min_relevance: FTS 最低相关性阈值
+        entity_expanded: query 是否来自实体图展开
+        fallback_query: 展开前的原始用户查询（用于 L3 文件扫描回退）
         index_signature_current: 搜索 preflight 的签名检查结论；``None`` 时
             本函数自行做一次只读签名检查
 
@@ -416,6 +729,17 @@ def run_keyword_pipeline(
     perf: dict[str, float] = {}
     normalize_query = getattr(chinese_tokenizer, "normalize_query")
     normalized_query = normalize_query(query) if query is not None else None
+    normalized_fallback_query = (
+        normalize_query(fallback_query) if fallback_query is not None else None
+    )
+    l3_fallback_scan_query = normalized_fallback_query or normalized_query
+    l3_alternate_scan_query = (
+        normalized_query
+        if normalized_fallback_query
+        and normalized_query
+        and normalized_query != normalized_fallback_query
+        else None
+    )
     has_effective_query = bool(normalized_query)
     has_other_filters = any(
         value
@@ -453,6 +777,27 @@ def run_keyword_pipeline(
             if path_value and _normalize_path(str(path_value)) in candidate_paths:
                 filtered.append(item)
         return filtered
+
+    def _scan_l3_content() -> list[dict[str, Any]]:
+        scan_paths = sorted(candidate_paths) if candidate_paths is not None else None
+        if l3_alternate_scan_query:
+            supports_alternate = False
+            try:
+                parameters = inspect.signature(search_l3_content).parameters.values()
+                supports_alternate = any(
+                    parameter.name == "alternate_query"
+                    or parameter.kind == inspect.Parameter.VAR_KEYWORD
+                    for parameter in parameters
+                )
+            except (TypeError, ValueError):
+                supports_alternate = False
+            if supports_alternate:
+                return search_l3_content(
+                    l3_fallback_scan_query or "",
+                    scan_paths,
+                    alternate_query=l3_alternate_scan_query,
+                )
+        return search_l3_content(l3_fallback_scan_query or "", scan_paths)
 
     # Level-3 results are merged results: every entry is admitted through the
     # L0 candidate set and the query/metadata filters. The legacy by-topic
@@ -514,6 +859,7 @@ def run_keyword_pipeline(
             try:
                 from ..lib.search_index import search_fts
 
+                clear_last_fts_error()
                 # Phase 1 (CHARTER §1.11): retrieve the FULL admitted candidate
                 # set (limit=0 → no SQL cap) with min_relevance=0 so the FTS
                 # layer does not drop low-relevance token-matches via a dynamic
@@ -527,8 +873,16 @@ def run_keyword_pipeline(
                     limit=0,
                     min_relevance=0,
                 )
+                fts_error = get_last_fts_error()
+                if fts_error:
+                    perf["fts_error"] = 1.0
+                    logger.error(
+                        "FTS query failed (SQLite/schema error); falling back to content scan: %s",
+                        fts_error,
+                    )
 
-                if fallback_fts_query and len(fts_results) < 3:
+                if not fts_error and fallback_fts_query and len(fts_results) < 3:
+                    clear_last_fts_error()
                     fallback_results = search_fts(
                         fallback_fts_query,
                         date_from,
@@ -536,7 +890,16 @@ def run_keyword_pipeline(
                         limit=0,
                         min_relevance=0,
                     )
-                    fts_results = _merge_fts_results(fts_results, fallback_results)
+                    fallback_error = get_last_fts_error()
+                    if fallback_error:
+                        perf["fts_error"] = 1.0
+                        logger.error(
+                            "FTS fallback query failed (SQLite/schema error); "
+                            "falling back to content scan: %s",
+                            fallback_error,
+                        )
+                    else:
+                        fts_results = _merge_fts_results(fts_results, fallback_results)
 
                 if fts_results:
                     l3_results = [
@@ -628,10 +991,7 @@ def run_keyword_pipeline(
                             _index_state_source = "preflight"
 
                         if should_fallback:
-                            fallback_l3_results = search_l3_content(
-                                normalized_query,
-                                sorted(candidate_paths) if candidate_paths is not None else None,
-                            )
+                            fallback_l3_results = _scan_l3_content()
                             seen_paths = {
                                 str(item.get("journal_route_path") or item.get("path") or "")
                                 for item in l3_results
@@ -652,8 +1012,9 @@ def run_keyword_pipeline(
                                 len(l3_results),
                             )
                     logger.debug(f"FTS found {len(l3_results)} results")
-            except (ImportError, OSError) as e:
-                logger.debug(f"FTS error: {e}")
+            except (ImportError, OSError, sqlite3.Error) as e:
+                perf["fts_error"] = 1.0
+                logger.error("FTS search exception; falling back to content scan: %s", e)
 
         l3_results = _filter_candidate_items(l3_results)
 
@@ -666,10 +1027,7 @@ def run_keyword_pipeline(
             # IMPORTANT: when FTS is unavailable, fallback must search full corpus.
             # Restricting to L2-filtered candidates causes body-only keyword matches
             # (e.g. names appearing only in content) to be lost before L3 sees them.
-            l3_results = search_l3_content(
-                normalized_query,
-                sorted(candidate_paths) if candidate_paths is not None else None,
-            )
+            l3_results = _scan_l3_content()
             logger.debug(f"File scan found {len(l3_results)} results")
 
         # Phase 1 corrective: account for min-hits exclusions AFTER every recovery

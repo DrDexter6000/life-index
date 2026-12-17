@@ -575,7 +575,7 @@ class TestCaseInsensitiveExpansion:
 
         expanded = expand_query_with_entity_graph("my LI project")
 
-        assert "(Life Index OR LI)" in expanded
+        assert '("Life Index" OR LI)' in expanded
 
     def test_case_insensitive_substring_expansion(self, isolated_data_dir: Path) -> None:
         from tools.search_journals.core import expand_query_with_entity_graph
@@ -821,3 +821,210 @@ class TestResolveQueryEntitiesEmbeddedCjk:
         hints = resolve_query_entities("Alibaba")
 
         assert len(hints) == 0
+
+
+# ---------------------------------------------------------------------------
+# Safe FTS5 serialization, escaping and entity-expansion budgeting
+# ---------------------------------------------------------------------------
+
+
+def _special_alias_graph() -> list[dict]:
+    return [
+        {
+            "id": "special-project",
+            "type": "project",
+            "primary_name": "Special Project",
+            "aliases": [
+                "multi word alias",
+                "colon:alias",
+                "star*alias",
+                'quote"alias',
+                "dash-alias",
+                "dot.alias",
+                "paren(alias)",
+            ],
+            "attributes": {},
+            "relationships": [],
+        }
+    ]
+
+
+def _many_alias_graph() -> list[dict]:
+    return [
+        {
+            "id": "entity-one",
+            "type": "project",
+            "primary_name": "EntityOne",
+            "aliases": [
+                "One Alias One",
+                "One Alias Two",
+                "one-alias-three",
+                "OneAliasFour",
+                "OneAliasFive",
+            ],
+            "attributes": {},
+            "relationships": [],
+        },
+        {
+            "id": "entity-two",
+            "type": "project",
+            "primary_name": "EntityTwo",
+            "aliases": [
+                "Two Alias One",
+                "Two Alias Two",
+                "two-alias-three",
+                "TwoAliasFour",
+                "TwoAliasFive",
+            ],
+            "attributes": {},
+            "relationships": [],
+        },
+        {
+            "id": "entity-three",
+            "type": "project",
+            "primary_name": "EntityThree",
+            "aliases": [
+                "Three Alias One",
+                "Three Alias Two",
+                "three-alias-three",
+                "ThreeAliasFour",
+                "ThreeAliasFive",
+            ],
+            "attributes": {},
+            "relationships": [],
+        },
+    ]
+
+
+class TestSafeFtsSerialization:
+    """Expanded entity terms must be valid FTS5 literals, never bare syntax."""
+
+    def test_multi_word_aliases_stay_quoted_phrases(self, isolated_data_dir: Path) -> None:
+        from tools.search_journals.core import expand_query_with_entity_graph
+
+        _save_graph(_special_alias_graph(), isolated_data_dir)
+        expanded = expand_query_with_entity_graph("Special Project")
+
+        assert '("Special Project"' in expanded
+        assert '"multi word alias"' in expanded
+        assert '"paren(alias)"' in expanded
+        assert _parentheses_balanced(expanded)
+        # Multi-word terms must never be split into bare tokens.
+        assert "(Special AND Project" not in expanded
+        assert "multi AND word" not in expanded
+
+    def test_special_character_aliases_are_safely_escaped(self, isolated_data_dir: Path) -> None:
+        from tools.search_journals.core import expand_query_with_entity_graph
+
+        _save_graph(_special_alias_graph(), isolated_data_dir)
+        expanded = expand_query_with_entity_graph("Special Project")
+
+        assert '"colon:alias"' in expanded
+        assert '"star*alias"' in expanded
+        assert '"quote""alias"' in expanded
+        assert '"dash-alias"' in expanded
+        assert '"dot.alias"' in expanded
+        assert '"paren(alias)"' in expanded
+        assert _parentheses_balanced(expanded)
+        assert expanded.count('"') % 2 == 0
+
+    def test_adjacent_clauses_and_keywords_use_explicit_and(self, isolated_data_dir: Path) -> None:
+        from tools.search_journals.core import expand_query_with_entity_graph
+
+        graph = [
+            {
+                "id": "alice",
+                "type": "actor",
+                "primary_name": "Alice",
+                "aliases": ["Alicia"],
+                "attributes": {},
+                "relationships": [],
+            },
+            {
+                "id": "beijing",
+                "type": "place",
+                "primary_name": "Beijing",
+                "aliases": ["Peking"],
+                "attributes": {},
+                "relationships": [],
+            },
+        ]
+        _save_graph(graph, isolated_data_dir)
+        expanded = expand_query_with_entity_graph("Alice 生日 Beijing 2.0")
+
+        assert "(Alice OR Alicia) AND 生日 AND (Beijing OR Peking) AND 2.0" == expanded
+        assert _parentheses_balanced(expanded)
+        assert ") 生日" not in expanded
+        assert ") 2.0" not in expanded
+
+    def test_caller_explicit_operators_are_preserved(self, isolated_data_dir: Path) -> None:
+        from tools.search_journals.core import expand_query_with_entity_graph
+
+        _save_graph(_spouse_family_graph(), isolated_data_dir)
+        expanded_or = expand_query_with_entity_graph("老婆 OR 生日")
+        expanded_and = expand_query_with_entity_graph("老婆 AND 生日")
+
+        assert " OR 生日" in expanded_or
+        assert " AND OR " not in expanded_or
+        assert "OR AND" not in expanded_or
+        assert _parentheses_balanced(expanded_or)
+        assert ") AND 生日" in expanded_and
+        assert _parentheses_balanced(expanded_and)
+
+
+class TestEntityExpansionBudgeting:
+    """Expanded FTS queries must fit token/char budgets without broken syntax."""
+
+    def test_multi_entity_expansion_respects_token_budget(self, isolated_data_dir: Path) -> None:
+        from tools.lib.fts_search import MAX_FTS_MATCH_QUERY_CHARS, MAX_FTS_MATCH_QUERY_TOKENS
+        from tools.search_journals.core import expand_query_with_entity_graph
+
+        _save_graph(_many_alias_graph(), isolated_data_dir)
+        query = "EntityOne EntityTwo EntityThree keywordone keywordtwo"
+        expanded = expand_query_with_entity_graph(query)
+
+        assert len(expanded.split()) <= MAX_FTS_MATCH_QUERY_TOKENS
+        assert len(expanded) <= MAX_FTS_MATCH_QUERY_CHARS
+        assert _parentheses_balanced(expanded)
+        for required in (
+            "EntityOne",
+            "EntityTwo",
+            "EntityThree",
+            "keywordone",
+            "keywordtwo",
+        ):
+            assert required in expanded
+        assert " AND AND " not in expanded
+        assert not expanded.startswith(("AND ", "OR ", "NOT "))
+        assert not expanded.endswith((" AND", " OR", " NOT"))
+
+    def test_long_alias_expansion_respects_char_budget(self, isolated_data_dir: Path) -> None:
+        from tools.lib.fts_search import MAX_FTS_MATCH_QUERY_CHARS, MAX_FTS_MATCH_QUERY_TOKENS
+        from tools.search_journals.core import expand_query_with_entity_graph
+
+        graph = [
+            {
+                "id": "long-budget",
+                "type": "project",
+                "primary_name": "LongBudget",
+                "aliases": [
+                    "A" * 320 + "one",
+                    "B" * 320 + "two",
+                    "C" * 320 + "three",
+                    "D" * 320 + "four",
+                ],
+                "attributes": {},
+                "relationships": [],
+            }
+        ]
+        _save_graph(graph, isolated_data_dir)
+        expanded = expand_query_with_entity_graph("LongBudget needle")
+
+        assert len(expanded) <= MAX_FTS_MATCH_QUERY_CHARS
+        assert len(expanded.split()) <= MAX_FTS_MATCH_QUERY_TOKENS
+        assert _parentheses_balanced(expanded)
+        assert "LongBudget" in expanded
+        assert "needle" in expanded
+        assert "A" * 320 in expanded
+        assert "D" * 320 not in expanded
+        assert expanded.count('"') % 2 == 0

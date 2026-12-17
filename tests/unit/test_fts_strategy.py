@@ -456,8 +456,10 @@ class TestFTSEntityBoundary:
         fts_query, fallback = _build_fts_queries(segmented, was_segmented=was_segmented)
 
         assert fallback is None
-        assert '"Index"' in fts_query
+        assert fts_query == '("Life Index" OR "life-index" OR "LobsterAI Journal")'
+        assert '"Life Index"' in fts_query
         assert '"life-index"' in fts_query
+        assert '"LobsterAI Journal"' in fts_query
         assert "no such column" not in fts_query
 
     # -- Test 4: hyphenated date tokens remain safe --
@@ -495,6 +497,189 @@ class TestFTSEntityBoundary:
         )
         assert result2 == f"{self._TD} OR {self._JS}"
         assert was_segmented2 is False
+
+
+class TestFtsLiteralEscapingAndBudget:
+    """FTS5 literal escaping, explicit AND joining, and structural bounding."""
+
+    def test_quote_fts_token_handles_specials_and_reserved_names(self) -> None:
+        from tools.search_journals.keyword_pipeline import _quote_fts_token
+
+        assert _quote_fts_token("multi word alias") == '"multi word alias"'
+        assert _quote_fts_token("colon:alias") == '"colon:alias"'
+        assert _quote_fts_token("star*alias") == '"star*alias"'
+        assert _quote_fts_token('quote"alias') == '"quote""alias"'
+        assert _quote_fts_token("dash-alias") == '"dash-alias"'
+        assert _quote_fts_token("dot.alias") == '"dot.alias"'
+        assert _quote_fts_token("paren(alias)") == '"paren(alias)"'
+        assert _quote_fts_token("Index") == '"Index"'
+        assert _quote_fts_token('"already quoted phrase"') == '"already quoted phrase"'
+        assert _quote_fts_token("plain") == "plain"
+
+    def test_segmented_group_preserves_multiword_and_special_phrases(self) -> None:
+        from tools.search_journals.keyword_pipeline import (
+            _build_fts_queries,
+            _segment_query_for_fts,
+        )
+
+        raw = (
+            '("multi word alias" OR "colon:alias" OR "star*alias" '
+            'OR "quote""alias" OR "dash-alias" OR "dot.alias" OR "paren(alias)")'
+        )
+        segmented, was_segmented = _segment_query_for_fts(raw, entity_expanded=True)
+        fts_query, fallback = _build_fts_queries(segmented, was_segmented=was_segmented)
+
+        assert was_segmented is False
+        assert fallback is None
+        assert '"multi word alias"' in fts_query
+        assert '"colon:alias"' in fts_query
+        assert '"star*alias"' in fts_query
+        assert '"quote""alias"' in fts_query
+        assert '"dash-alias"' in fts_query
+        assert '"dot.alias"' in fts_query
+        assert '"paren(alias)"' in fts_query
+        assert fts_query.count("(") == fts_query.count(")")
+
+    def test_adjacent_non_entity_terms_after_group_get_and_and_escaping(self) -> None:
+        from tools.search_journals.keyword_pipeline import (
+            _build_fts_queries,
+            _segment_query_for_fts,
+        )
+
+        raw = '("Life Index" OR LI) 2026-01-15 colon:value'
+        segmented, was_segmented = _segment_query_for_fts(raw, entity_expanded=True)
+        fts_query, fallback = _build_fts_queries(segmented, was_segmented=was_segmented)
+
+        assert fallback is None
+        assert fts_query == '("Life Index" OR LI) AND "2026-01-15" AND "colon:value"'
+
+    def test_build_fts_queries_does_not_or_rewrite_and_not(self) -> None:
+        from tools.search_journals.keyword_pipeline import _build_fts_queries
+
+        for query in ("alpha AND beta", "alpha NOT beta"):
+            primary, fallback = _build_fts_queries(query)
+            assert primary == query
+            assert fallback is None
+
+        primary, fallback = _build_fts_queries("alpha AND beta", was_segmented=True)
+        assert primary == "alpha AND beta"
+        assert fallback is None
+
+    def test_bounded_match_query_never_breaks_groups_phrases_or_operators(self) -> None:
+        from tools.lib.fts_search import (
+            MAX_FTS_MATCH_QUERY_CHARS,
+            MAX_FTS_MATCH_QUERY_TOKENS,
+            _bounded_match_query,
+        )
+
+        grouped = " AND ".join(
+            f'("Multi Word {i}" OR Alias{i}a OR Alias{i}b OR Alias{i}c '
+            f"OR Alias{i}d OR Alias{i}e)"
+            for i in range(4)
+        )
+        assert len(grouped.split()) > MAX_FTS_MATCH_QUERY_TOKENS
+        bounded = _bounded_match_query(grouped)
+        assert len(bounded.split()) <= MAX_FTS_MATCH_QUERY_TOKENS
+        assert len(bounded) <= MAX_FTS_MATCH_QUERY_CHARS
+        assert bounded.count("(") == bounded.count(")")
+        assert bounded.count('"') % 2 == 0
+        assert not bounded.startswith(("AND ", "OR ", "NOT "))
+        assert not bounded.endswith((" AND", " OR", " NOT"))
+        for i in range(4):
+            assert f'"Multi Word {i}"' in bounded
+
+        long_phrases = " AND ".join(
+            f'("Long Phrase {i} ' + "x" * 300 + '" OR Alt)' for i in range(4)
+        )
+        assert len(long_phrases) > MAX_FTS_MATCH_QUERY_CHARS
+        bounded_chars = _bounded_match_query(long_phrases)
+        assert len(bounded_chars) <= MAX_FTS_MATCH_QUERY_CHARS
+        assert bounded_chars.count("(") == bounded_chars.count(")")
+        assert bounded_chars.count('"') % 2 == 0
+        assert not bounded_chars.endswith((" AND", " OR", " NOT"))
+
+        huge_phrase = '"' + "z" * 1500 + '"'
+        assert _bounded_match_query(huge_phrase) == ""
+
+        assert _bounded_match_query("alpha AND") == "alpha"
+        assert _bounded_match_query("OR alpha") == "alpha"
+
+    def test_pipeline_fts_error_is_surfaced_and_l3_fallback_runs(
+        self, isolated_data_dir: Path, caplog
+    ) -> None:
+        import logging
+        import sqlite3
+
+        from tools.search_journals.keyword_pipeline import run_keyword_pipeline
+
+        month_dir = isolated_data_dir / "Journals" / "2026" / "04"
+        month_dir.mkdir(parents=True, exist_ok=True)
+        (month_dir / "life-index_2026-04-09_001.md").write_text(
+            "---\ntitle: Fallback Entry\ndate: 2026-04-09\ntopic: [work]\n---\n\n"
+            "fallbackneedle lives here.\n",
+            encoding="utf-8",
+        )
+
+        with (
+            patch(
+                "tools.search_journals.keyword_pipeline.search_l2_metadata",
+                return_value={"results": [], "truncated": False, "total_available": 0},
+            ),
+            patch(
+                "tools.lib.search_index.search_fts",
+                side_effect=sqlite3.OperationalError('fts5: syntax error near ""'),
+            ),
+            caplog.at_level(logging.ERROR),
+        ):
+            _, _, l3_results, _, _, perf = run_keyword_pipeline(
+                query="fallbackneedle",
+                use_index=True,
+                fts_min_relevance=0,
+                index_signature_current=True,
+            )
+
+        assert perf["fts_error"] == 1.0
+        assert "syntax error" in caplog.text.lower()
+        assert "Fallback Entry" in {item["title"] for item in l3_results}
+
+    def test_core_diagnostics_report_fts_error(self, isolated_data_dir: Path) -> None:
+        from tools.lib.index_freshness import FreshnessReport
+        from tools.search_journals.core import hierarchical_search
+
+        fresh_report = FreshnessReport(
+            fts_fresh=True,
+            vector_fresh=True,
+            overall_fresh=True,
+            issues=[],
+        )
+        with (
+            patch(
+                "tools.search_journals.core.run_keyword_pipeline",
+                return_value=(
+                    [],
+                    [],
+                    [],
+                    False,
+                    0,
+                    {
+                        "l1_time_ms": 0.0,
+                        "l2_time_ms": 0.0,
+                        "l3_time_ms": 0.0,
+                        "fts_error": 1.0,
+                    },
+                ),
+            ),
+            patch(
+                "tools.lib.index_freshness.check_full_freshness",
+                return_value=fresh_report,
+            ),
+            patch("tools.lib.pending_writes.has_pending", return_value=False),
+        ):
+            result = hierarchical_search(query="fts error probe", level=3, explain=True)
+
+        assert any("fts_query_error" in warning for warning in result["warnings"])
+        assert result["diagnostics"]["fts_error"] is True
+        assert result["diagnostics"]["fallback_path"] == "content_scan"
 
 
 class TestMultiSynonymOrAndJiebaQuiet:
