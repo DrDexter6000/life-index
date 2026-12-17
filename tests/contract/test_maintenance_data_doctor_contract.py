@@ -383,6 +383,242 @@ class TestMaintenanceDetectorAdapters:
         }
 
 
+class TestMaintenanceAuditLiveFileScanning:
+    def test_revisions_and_non_live_markdown_do_not_trigger_live_domains(
+        self, tmp_path: Path
+    ) -> None:
+        month_dir = tmp_path / "Journals" / "2026" / "03"
+        month_dir.mkdir(parents=True)
+        (month_dir / "life-index_2026-03-01_001.md").write_text(
+            "---\n"
+            "title: Clean Entry\n"
+            "date: 2026-03-01\n"
+            "topic: testing\n"
+            "---\n"
+            "# Clean Entry\n\n"
+            "Nothing broken here.\n",
+            encoding="utf-8",
+        )
+        stale_content = (
+            "---\n"
+            "title: Historical Copy\n"
+            "date: 2026-03-01\n"
+            "source_path: C:\\Users\\dexter\\Desktop\\legacy.md\n"
+            "---\n\n"
+            "![missing](../../../attachments/deleted.jpg)\n"
+            "[broken](missing-target.md)\n"
+        )
+        non_live_paths = (
+            "Journals/2026/03/.revisions/life-index_2026-03-01_001_20260302_101500_000000.md",
+            ".revisions/alfred.rev1.md",
+            ".trash/old.md",
+            ".life-index/nested/old.md",
+            ".index/old.md",
+            ".cache/old.md",
+            "INDEX.md",
+            "Journals/2026/03/index_2026-03.md",
+            "by-topic/work.md",
+        )
+        for rel_path in non_live_paths:
+            path = tmp_path / rel_path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(stale_content, encoding="utf-8")
+
+        payload = _parse_json(
+            _run_maintenance(
+                [
+                    "audit",
+                    "--domain",
+                    "attachments,links,path_portability",
+                    "--json",
+                ],
+                tmp_path,
+            )
+        )
+
+        counts = payload["summary"]["domain_counts"]
+        assert counts["attachments"] == 0
+        assert counts["links"] == 0
+        assert counts["path_portability"] == 0
+        assert not any(
+            issue["type"] in {"missing_attachment", "missing_markdown_target"}
+            for issue in payload["issues"]
+        )
+
+    def test_live_standing_docs_and_entity_profiles_are_still_scanned(self, tmp_path: Path) -> None:
+        (tmp_path / "alfred.md").write_text(
+            "---\nschema_version: m16.steward.v1\n---\n\n" "Source: /Users/dexter/old-notes.md\n",
+            encoding="utf-8",
+        )
+        entities_dir = tmp_path / "Entities"
+        entities_dir.mkdir()
+        (entities_dir / "person-a.md").write_text(
+            "---\nentity_id: person-a\n---\n\nSee C:\\Users\\dexter\\notes.md\n",
+            encoding="utf-8",
+        )
+
+        payload = _parse_json(
+            _run_maintenance(["audit", "--domain", "path_portability", "--json"], tmp_path)
+        )
+
+        issue_paths = {issue["evidence"][0]["path"] for issue in payload["issues"]}
+        assert issue_paths == {"alfred.md", "Entities/person-a.md"}
+
+    def test_missing_attachment_evidence_keeps_source_location_and_line(
+        self, tmp_path: Path
+    ) -> None:
+        month_dir = tmp_path / "Journals" / "2026" / "03"
+        month_dir.mkdir(parents=True)
+        journal_rel = "Journals/2026/03/life-index_2026-03-01_001.md"
+        (tmp_path / journal_rel).write_text(
+            "---\n"
+            "date: 2026-03-01\n"
+            "topic: testing\n"
+            'attachments: [{"rel_path": "../../../attachments/2026/03/front-missing.jpg", '
+            '"filename": "front-missing.jpg"}]\n'
+            "---\n"
+            "# Entry\n"
+            "\n"
+            "![body](../../../attachments/2026/03/body-missing.jpg)\n"
+            "[doc](../../../attachments/2026/03/report-missing.pdf)\n",
+            encoding="utf-8",
+        )
+
+        payload = _parse_json(
+            _run_maintenance(["audit", "--domain", "attachments", "--json"], tmp_path)
+        )
+
+        missing = [issue for issue in payload["issues"] if issue["type"] == "missing_attachment"]
+        assert len(missing) == 3
+        assert len({issue["issue_id"] for issue in missing}) == 3
+
+        by_ref = {issue["issue_id"]: issue for issue in missing}
+        front = by_ref["attachments.missing_attachment:attachments/2026/03/front-missing.jpg"]
+        assert front["evidence"][0] == {
+            "path": "attachments/2026/03/front-missing.jpg",
+            "kind": "missing",
+        }
+        assert front["evidence"][1] == {
+            "path": journal_rel,
+            "kind": "source_reference",
+            "location": "frontmatter",
+            "line": None,
+            "raw_ref": "../../../attachments/2026/03/front-missing.jpg",
+        }
+
+        body = by_ref["attachments.missing_attachment:attachments/2026/03/body-missing.jpg"]
+        assert body["evidence"][0] == {
+            "path": "attachments/2026/03/body-missing.jpg",
+            "kind": "missing",
+        }
+        assert body["evidence"][1] == {
+            "path": journal_rel,
+            "kind": "source_reference",
+            "location": "body",
+            "line": 8,
+            "raw_ref": "../../../attachments/2026/03/body-missing.jpg",
+        }
+
+        doc_link = by_ref["attachments.missing_attachment:attachments/2026/03/report-missing.pdf"]
+        assert doc_link["evidence"][1] == {
+            "path": journal_rel,
+            "kind": "source_reference",
+            "location": "body",
+            "line": 9,
+            "raw_ref": "../../../attachments/2026/03/report-missing.pdf",
+        }
+
+    def test_missing_bare_legacy_attachment_emits_one_canonical_issue(self, tmp_path: Path) -> None:
+        month_dir = tmp_path / "Journals" / "2026" / "03"
+        month_dir.mkdir(parents=True)
+        (month_dir / "life-index_2026-03-01_001.md").write_text(
+            "---\n"
+            "date: 2026-03-01\n"
+            "topic: testing\n"
+            "---\n"
+            "# Entry\n\n"
+            "![pic](missing-photo.jpg)\n",
+            encoding="utf-8",
+        )
+
+        payload = _parse_json(
+            _run_maintenance(["audit", "--domain", "attachments", "--json"], tmp_path)
+        )
+
+        missing = [issue for issue in payload["issues"] if issue["type"] == "missing_attachment"]
+        assert len(missing) == 1
+        assert missing[0]["evidence"][0] == {
+            "path": "attachments/2026/03/missing-photo.jpg",
+            "kind": "missing",
+        }
+        assert missing[0]["evidence"][1]["location"] == "body"
+        assert missing[0]["evidence"][1]["line"] == 7
+
+    def test_missing_markdown_target_records_target_line_and_deduplicates(
+        self, tmp_path: Path
+    ) -> None:
+        month_dir = tmp_path / "Journals" / "2026" / "03"
+        month_dir.mkdir(parents=True)
+        journal_rel = "Journals/2026/03/life-index_2026-03-01_001.md"
+        (tmp_path / journal_rel).write_text(
+            "---\n"
+            "date: 2026-03-01\n"
+            "topic: testing\n"
+            "---\n"
+            "# Entry\n"
+            "\n"
+            "First [one](missing-a.md).\n"
+            "Second [again](missing-a.md).\n"
+            "Third [two](missing-b.md).\n",
+            encoding="utf-8",
+        )
+
+        payload = _parse_json(_run_maintenance(["audit", "--domain", "links", "--json"], tmp_path))
+
+        issues = [
+            issue for issue in payload["issues"] if issue["type"] == "missing_markdown_target"
+        ]
+        assert len(issues) == 2
+        assert len({issue["issue_id"] for issue in issues}) == 2
+
+        by_target = {issue["evidence"][0]["target"]: issue for issue in issues}
+        repeated = by_target["missing-a.md"]
+        assert repeated["evidence"][0]["path"] == journal_rel
+        assert repeated["evidence"][0]["kind"] == "broken_link"
+        assert repeated["evidence"][0]["line"] == 7
+        assert repeated["evidence"][0]["lines"] == [7, 8]
+
+        single = by_target["missing-b.md"]
+        assert single["evidence"][0]["path"] == journal_rel
+        assert single["evidence"][0]["line"] == 9
+        assert "lines" not in single["evidence"][0]
+
+    def test_bare_legacy_filename_resolves_to_dated_attachments_slot(self, tmp_path: Path) -> None:
+        month_dir = tmp_path / "Journals" / "2026" / "03"
+        month_dir.mkdir(parents=True)
+        (month_dir / "life-index_2026-03-01_001.md").write_text(
+            "---\n"
+            "date: 2026-03-01\n"
+            "topic: testing\n"
+            'attachments: [{"rel_path": "photo.jpg", "filename": "photo.jpg"}]\n'
+            "---\n"
+            "# Entry\n\n"
+            "![photo](photo.jpg)\n"
+            "[photo link](photo.jpg)\n",
+            encoding="utf-8",
+        )
+        attachment = tmp_path / "attachments" / "2026" / "03" / "photo.jpg"
+        attachment.parent.mkdir(parents=True)
+        attachment.write_bytes(b"jpeg")
+
+        payload = _parse_json(
+            _run_maintenance(["audit", "--domain", "attachments", "--json"], tmp_path)
+        )
+
+        assert payload["summary"]["domain_counts"]["attachments"] == 0
+        assert payload["issues"] == []
+
+
 class TestMaintenancePlanContract:
     def test_plan_returns_repairable_low_risk_generated_index_plan(self, tmp_path: Path) -> None:
         _write_detector_fixture(tmp_path)

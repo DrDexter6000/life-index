@@ -17,14 +17,31 @@ from typing import Any, Literal
 _URL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*:")
 
 
+def _journals_entry_period(entry_dir: Path, data_dir: Path) -> tuple[str, str] | None:
+    """Return ``(YYYY, MM)`` when ``entry_dir`` is ``Journals/YYYY/MM`` under data_dir."""
+    try:
+        relative = Path(entry_dir).resolve().relative_to(Path(data_dir).resolve())
+    except ValueError:
+        return None
+    parts = relative.parts
+    if len(parts) != 3 or parts[0] != "Journals":
+        return None
+    year, month = parts[1], parts[2]
+    if len(year) != 4 or not year.isdigit() or len(month) != 2 or not month.isdigit():
+        return None
+    return year, month
+
+
 def attachment_reference_paths(raw_path: str, *, entry_dir: Path, data_dir: Path) -> list[Path]:
     """Candidate on-disk paths for one attachment reference, in order.
 
     A body image link and a stored frontmatter ``rel_path`` are both written
     relative to the entry file (``write`` stores
     ``../../../attachments/YYYY/MM/name``), so the entry file's directory is
-    the first interpretation. The two older interpretations stay as
-    fallbacks: the data-root-relative ``attachments/...`` form, and the
+    the first interpretation. The older interpretations stay as fallbacks:
+    for an entry in ``Journals/YYYY/MM/`` a bare legacy filename also resolves
+    to the dated ``attachments/YYYY/MM/<name>`` archive slot, then the
+    data-root-relative ``attachments/...`` form, and the
     attachments-root-relative form. The reference counts as present when any
     candidate exists.
 
@@ -38,6 +55,11 @@ def attachment_reference_paths(raw_path: str, *, entry_dir: Path, data_dir: Path
     if normalized.startswith("attachments/"):
         candidates.append(Path(data_dir) / normalized)
     else:
+        if not normalized.startswith("../"):
+            period = _journals_entry_period(entry_dir, data_dir)
+            if period is not None:
+                year, month = period
+                candidates.append(Path(data_dir) / "attachments" / year / month / normalized)
         candidates.append(Path(data_dir) / "attachments" / normalized)
     return candidates
 

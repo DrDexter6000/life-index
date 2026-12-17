@@ -11,7 +11,7 @@ Tests cover:
 
 import pytest
 from pathlib import Path
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 import tempfile
 import os
 
@@ -229,9 +229,7 @@ class TestProcessAttachments:
             return_value=tmp_path / "attachments",
         ):
             result = process_attachments(
-                attachments=[
-                    {"source_path": str(source_file), "description": "Test file"}
-                ],
+                attachments=[{"source_path": str(source_file), "description": "Test file"}],
                 date_str="2026-03-10",
                 dry_run=True,
             )
@@ -248,9 +246,7 @@ class TestProcessAttachments:
             return_value=tmp_path / "attachments",
         ):
             result = process_attachments(
-                attachments=[
-                    {"source_path": "/nonexistent/file.mp4", "description": ""}
-                ],
+                attachments=[{"source_path": "/nonexistent/file.mp4", "description": ""}],
                 date_str="2026-03-10",
                 dry_run=True,
             )
@@ -448,7 +444,7 @@ class TestProcessAttachments:
             "tools.write_journal.attachments.get_attachments_dir",
             return_value=att_dir,
         ):
-            result = process_attachments(
+            process_attachments(
                 attachments=[{"source_path": str(source_file), "description": ""}],
                 date_str="2026-03-10",
                 dry_run=True,
@@ -514,7 +510,6 @@ class TestCrossPlatformPaths:
 
     def test_windows_path_on_windows(self):
         """Windows path should work on Windows"""
-        from tools.write_journal.attachments import convert_path_for_platform
         from tools.write_journal.utils import convert_path_for_platform as convert
 
         # This tests that the function exists and returns something
@@ -527,7 +522,7 @@ class TestCrossPlatformPaths:
 
         # Mixed slashes in path
         content = "C:\\Users/test\\file.mp4"
-        paths = extract_file_paths_from_content(content)
+        extract_file_paths_from_content(content)
 
         # Should still extract something
         # The exact behavior depends on implementation
@@ -553,9 +548,7 @@ class TestStripCjkSpaces:
         """Remove multiple mixed-script spaces"""
         from tools.write_journal.attachments import _strip_cjk_spaces
 
-        assert (
-            _strip_cjk_spaces("Opus 审计 Report 报告.txt") == "Opus审计Report报告.txt"
-        )
+        assert _strip_cjk_spaces("Opus 审计 Report 报告.txt") == "Opus审计Report报告.txt"
 
     def test_preserve_english_only_spaces(self):
         """Keep spaces between English words"""
@@ -657,11 +650,62 @@ class TestResolveAttachmentPath:
                 f.write("test")
 
             converted_bad = os.path.join(tmpdir, "Opus 审计报告.txt")
-            result = _resolve_attachment_path(
-                "/nonexistent/original.txt", converted_bad
-            )
+            result = _resolve_attachment_path("/nonexistent/original.txt", converted_bad)
 
             assert result == real_file
+
+
+class TestAttachmentReferencePaths:
+    """Tests for shared attachment_reference_paths candidate ordering"""
+
+    def _rels(self, tmp_path, entry_dir, raw_path):
+        from tools.lib.attachment import attachment_reference_paths
+
+        root = tmp_path.resolve()
+        return [
+            candidate.resolve().relative_to(root).as_posix()
+            for candidate in attachment_reference_paths(
+                raw_path, entry_dir=entry_dir, data_dir=tmp_path
+            )
+        ]
+
+    def test_bare_legacy_name_in_journal_month_includes_dated_candidate(self, tmp_path):
+        entry_dir = tmp_path / "Journals" / "2026" / "03"
+        entry_dir.mkdir(parents=True)
+
+        assert self._rels(tmp_path, entry_dir, "photo.jpg") == [
+            "Journals/2026/03/photo.jpg",
+            "attachments/2026/03/photo.jpg",
+            "attachments/photo.jpg",
+        ]
+
+    def test_explicit_relative_or_attachments_path_skips_legacy_dated_candidate(self, tmp_path):
+        from tools.lib.attachment import attachment_reference_paths
+
+        entry_dir = tmp_path / "Journals" / "2026" / "03"
+        entry_dir.mkdir(parents=True)
+
+        relative = attachment_reference_paths(
+            "../../../attachments/2026/03/photo.jpg", entry_dir=entry_dir, data_dir=tmp_path
+        )
+        assert relative[0] == entry_dir / "../../../attachments/2026/03/photo.jpg"
+
+        prefixed = attachment_reference_paths(
+            "attachments/2026/03/photo.jpg", entry_dir=entry_dir, data_dir=tmp_path
+        )
+        assert prefixed == [
+            entry_dir / "attachments/2026/03/photo.jpg",
+            tmp_path / "attachments/2026/03/photo.jpg",
+        ]
+
+    def test_non_journal_month_entry_dir_does_not_add_legacy_candidate(self, tmp_path):
+        entry_dir = tmp_path / "Notes" / "2026" / "03"
+        entry_dir.mkdir(parents=True)
+
+        assert self._rels(tmp_path, entry_dir, "photo.jpg") == [
+            "Notes/2026/03/photo.jpg",
+            "attachments/photo.jpg",
+        ]
 
 
 if __name__ == "__main__":

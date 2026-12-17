@@ -33,6 +33,8 @@ MAINTENANCE_ROOT = REPO_ROOT / "tools" / "maintenance"
 def _run_maintenance(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
     """Run maintenance CLI via subprocess."""
     env = os.environ.copy()
+    # Keep subprocess stdout UTF-8 even on Windows consoles with a legacy code page.
+    env.setdefault("PYTHONUTF8", "1")
     # Ensure we use test directories when specified
     if "LIFE_INDEX_DATA_DIR" in kwargs:
         env["LIFE_INDEX_DATA_DIR"] = kwargs.pop("LIFE_INDEX_DATA_DIR")

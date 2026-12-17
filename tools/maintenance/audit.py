@@ -19,7 +19,13 @@ import yaml
 from tools.lib.attachment import attachment_reference_paths, normalize_attachment_entries
 from tools.lib.c8_documents import C8_DOCUMENTS, is_document_revision
 from tools.lib.fragment_notes import boundary_of, find_notes_region
-from tools.lib.journal_files import classify_journal_path, has_journal_files, iter_journal_files
+from tools.lib.journal_files import (
+    JournalFileKind,
+    classify_journal_path,
+    has_journal_files,
+    iter_journal_files,
+    iter_journal_files_of_kind,
+)
 from tools.lib.schema import get_required_fields
 
 AUDIT_SCHEMA_VERSION = "m33.maintenance_audit.v0"
@@ -141,14 +147,40 @@ def _detect_layout(data_dir: Path) -> list[Issue]:
     return issues
 
 
-def _iter_files(data_dir: Path, pattern: str) -> list[Path]:
-    if not data_dir.exists():
-        return []
-    return sorted(p for p in data_dir.rglob(pattern) if p.is_file())
+def _iter_live_markdown(data_dir: Path) -> list[Path]:
+    """Enumerate live Markdown content files, never dot-directories or indexes.
+
+    Live content is fragments and digests under ``Journals/`` through the
+    shared journal-file enumerator (which skips dot-directories such as
+    ``.revisions/`` and never yields derived index files), registered root
+    standing documents (``alfred.md``, ``user_profile.md``), and live entity
+    profile pages under ``Entities/*.md`` when present.
+
+    Dot-directories (``.revisions/``, ``.trash/``, ``.life-index/``,
+    ``.index/``, ``.cache/``), the generated root index (``INDEX.md``),
+    generated ``index_*.md`` files and ``by-topic/`` pages are not live
+    content and are never scanned here.
+    """
+    paths: list[Path] = []
+    paths.extend(
+        iter_journal_files_of_kind(
+            data_dir / "Journals",
+            kinds=(JournalFileKind.FRAGMENT, JournalFileKind.DIGEST),
+        )
+    )
+    for spec in C8_DOCUMENTS.values():
+        standing_doc = data_dir / spec.filename
+        if standing_doc.is_file():
+            paths.append(standing_doc)
+    entities_dir = data_dir / "Entities"
+    if entities_dir.is_dir():
+        paths.extend(sorted(p for p in entities_dir.glob("*.md") if p.is_file()))
+    return paths
 
 
 def _iter_markdown(data_dir: Path) -> list[Path]:
-    return _iter_files(data_dir, "*.md")
+    """Backwards-compatible alias for the live Markdown content files."""
+    return _iter_live_markdown(data_dir)
 
 
 def _read_utf8(path: Path) -> str | None:
@@ -269,7 +301,7 @@ def _detect_frontmatter(data_dir: Path) -> list[Issue]:
 
 def _detect_text_encoding(data_dir: Path) -> list[Issue]:
     issues: list[Issue] = []
-    for path in _iter_markdown(data_dir):
+    for path in _iter_live_markdown(data_dir):
         rel = _rel_path(data_dir, path)
         raw = path.read_bytes()
         if raw.startswith(b"\xef\xbb\xbf"):
@@ -358,12 +390,14 @@ def _link_target_exists(path: Path, raw_target: str, data_dir: Path) -> bool | N
 
 def _detect_links(data_dir: Path) -> list[Issue]:
     issues: list[Issue] = []
-    for path in _iter_markdown(data_dir):
+    for path in _iter_live_markdown(data_dir):
         text = _read_utf8(path)
         if text is None:
             continue
         text = _text_without_notes(text)
         rel = _rel_path(data_dir, path)
+        broken_lines: dict[str, list[int]] = {}
+        target_order: list[str] = []
         for match in _MARKDOWN_LINK_RE.finditer(text):
             raw_target = _clean_link_target(match.group(1))
             if (
@@ -373,22 +407,64 @@ def _detect_links(data_dir: Path) -> list[Issue]:
             ):
                 continue
             if _link_target_exists(path, raw_target, data_dir) is False:
-                issues.append(
-                    _issue(
-                        domain="links",
-                        issue_type="missing_markdown_target",
-                        evidence_path=rel,
-                        evidence_kind="broken_link",
-                        message="Markdown link target is missing.",
-                        risk="medium",
-                        repair_class="plan",
-                        repairable=False,
-                    )
-                )
+                line = text.count("\n", 0, match.start()) + 1
+                if raw_target not in broken_lines:
+                    broken_lines[raw_target] = []
+                    target_order.append(raw_target)
+                if line not in broken_lines[raw_target]:
+                    broken_lines[raw_target].append(line)
+        for target in target_order:
+            lines = broken_lines[target]
+            issue = _issue(
+                domain="links",
+                issue_type="missing_markdown_target",
+                evidence_path=rel,
+                evidence_kind="broken_link",
+                message="Markdown link target is missing.",
+                risk="medium",
+                repair_class="plan",
+                repairable=False,
+            )
+            if len(target_order) > 1:
+                # One issue per broken (source file, target); keep the old
+                # file-scoped id when the file has a single broken target.
+                issue["issue_id"] = f"links.missing_markdown_target:{rel}:{target}"
+            issue["evidence"][0]["target"] = target
+            issue["evidence"][0]["line"] = lines[0]
+            if len(lines) > 1:
+                issue["evidence"][0]["lines"] = lines
+            issues.append(issue)
     return issues
 
 
-def _add_attachment_refs(refs: set[str], raw_path: str, *, entry_dir: Path, data_dir: Path) -> None:
+_DATED_ATTACHMENT_REF_RE = re.compile(r"^attachments/\d{4}/\d{2}/")
+
+
+def _canonical_missing_attachment(
+    candidates: list[tuple[Path, str]],
+) -> tuple[Path, str] | None:
+    """The single canonical attachments/ candidate used when none exists."""
+    under_attachments = [
+        (resolved, rel) for resolved, rel in candidates if rel.startswith("attachments/")
+    ]
+    if not under_attachments:
+        return None
+    for candidate in under_attachments:
+        if _DATED_ATTACHMENT_REF_RE.match(candidate[1]):
+            return candidate
+    return under_attachments[0]
+
+
+def _add_attachment_refs(
+    refs: dict[str, list[dict[str, Any]]],
+    raw_path: str,
+    *,
+    entry_dir: Path,
+    data_dir: Path,
+    source_path: str = "",
+    location: str = "body",
+    line: int | None = None,
+) -> None:
     """Register the data-relative file(s) one attachment reference resolves to.
 
     Resolution is the one shared rule
@@ -396,26 +472,52 @@ def _add_attachment_refs(refs: set[str], raw_path: str, *, entry_dir: Path, data
     present when any of its candidate paths exists, and only the existing
     candidates count as references then (so a reference beside the entry file
     and a data-root-relative one both mark the real file referenced). When no
-    candidate exists, every candidate inside the data directory is kept so the
-    missing-attachment check can still name the reference.
+    candidate exists, only the single most canonical candidate under
+    ``attachments/`` is registered (preferring the dated
+    ``attachments/YYYY/MM/...`` form) so one missing reference yields one
+    missing-attachment finding.
+
+    Every registered ref keeps its source provenance (which journal referenced
+    it, frontmatter or body, and the body line).
     """
     root = data_dir.resolve()
     candidates: list[tuple[Path, str]] = []
+    seen_rels: set[str] = set()
     for candidate in attachment_reference_paths(raw_path, entry_dir=entry_dir, data_dir=data_dir):
         resolved = candidate.resolve()
         try:
-            candidates.append((resolved, resolved.relative_to(root).as_posix()))
+            rel = resolved.relative_to(root).as_posix()
         except ValueError:
             continue
+        if rel in seen_rels:
+            continue
+        seen_rels.add(rel)
+        candidates.append((resolved, rel))
     if not candidates:
         return
     present = [(resolved, rel) for resolved, rel in candidates if resolved.exists()]
-    for _resolved, rel in present or candidates:
-        refs.add(rel)
+    if present:
+        selected = present
+    else:
+        canonical = _canonical_missing_attachment(candidates)
+        if canonical is None:
+            return
+        selected = [canonical]
+    provenance = {
+        "source_path": source_path,
+        "location": location,
+        "line": line,
+        "raw_ref": raw_path,
+    }
+    for _resolved, rel in selected:
+        refs.setdefault(rel, []).append(provenance)
 
 
 def _collect_frontmatter_attachment_refs(
-    path: Path, text: str, data_dir: Path, refs: set[str]
+    path: Path,
+    text: str,
+    data_dir: Path,
+    refs: dict[str, list[dict[str, Any]]],
 ) -> None:
     """Add every frontmatter ``attachments`` entry to the data-relative refs.
 
@@ -427,27 +529,99 @@ def _collect_frontmatter_attachment_refs(
 
     metadata, _body = parse_frontmatter(text)
     entries = normalize_attachment_entries(metadata.get("attachments"), mode="stored_metadata")
+    source_path = _rel_path(data_dir, path)
     for entry in entries:
         _add_attachment_refs(
-            refs, str(entry.get("path") or ""), entry_dir=path.parent, data_dir=data_dir
+            refs,
+            str(entry.get("path") or ""),
+            entry_dir=path.parent,
+            data_dir=data_dir,
+            source_path=source_path,
+            location="frontmatter",
+            line=None,
         )
 
 
-def _attachment_refs(data_dir: Path) -> set[str]:
-    refs: set[str] = set()
-    for path in _iter_markdown(data_dir):
+def _link_points_into_attachments(path: Path, raw_target: str, data_dir: Path) -> bool:
+    """Whether a non-image Markdown link resolves into the attachments tree.
+
+    The entry-relative and data-root-relative interpretations must stay under
+    ``attachments/``; the attachments-root fallback in
+    :func:`attachment_reference_paths` is for image and frontmatter
+    references, and would otherwise read every ordinary Markdown link as a
+    bare attachment name. A bare legacy filename whose archive candidate
+    actually exists counts as an attachment link too.
+    """
+    attachments_root = (data_dir / "attachments").resolve()
+    for base in (path.parent, data_dir):
+        try:
+            (base / raw_target).resolve().relative_to(attachments_root)
+        except ValueError:
+            continue
+        return True
+    root = data_dir.resolve()
+    for candidate in attachment_reference_paths(
+        raw_target, entry_dir=path.parent, data_dir=data_dir
+    ):
+        resolved = candidate.resolve()
+        try:
+            rel = resolved.relative_to(root)
+        except ValueError:
+            continue
+        if rel.parts and rel.parts[0] == "attachments" and resolved.exists():
+            return True
+    return False
+
+
+def _attachment_refs(data_dir: Path) -> dict[str, list[dict[str, Any]]]:
+    refs: dict[str, list[dict[str, Any]]] = {}
+    for path in _iter_live_markdown(data_dir):
         text = _read_utf8(path)
         if text is None:
             continue
         _collect_frontmatter_attachment_refs(path, text, data_dir, refs)
-        text = _text_without_notes(text)
-        for match in _MARKDOWN_LINK_RE.finditer(text):
+        source_path = _rel_path(data_dir, path)
+        body_text = _text_without_notes(text)
+        for match in _MARKDOWN_LINK_RE.finditer(body_text):
             full = match.group(0)
             target = _clean_link_target(match.group(1))
-            if not full.startswith("!") or _is_external_link(target):
+            if not target or _is_external_link(target):
                 continue
-            _add_attachment_refs(refs, target, entry_dir=path.parent, data_dir=data_dir)
+            if not full.startswith("!") and not _link_points_into_attachments(
+                path, target, data_dir
+            ):
+                continue
+            line = body_text.count("\n", 0, match.start()) + 1
+            _add_attachment_refs(
+                refs,
+                target,
+                entry_dir=path.parent,
+                data_dir=data_dir,
+                source_path=source_path,
+                location="body",
+                line=line,
+            )
     return refs
+
+
+def _attachment_source_evidence(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Deduplicated source-reference evidence for one missing attachment."""
+    evidence: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for entry in entries:
+        item = {
+            "path": entry.get("source_path", ""),
+            "kind": "source_reference",
+            "location": entry.get("location"),
+            "line": entry.get("line"),
+            "raw_ref": entry.get("raw_ref"),
+        }
+        key = (item["path"], item["location"], item["line"], item["raw_ref"])
+        if key in seen:
+            continue
+        seen.add(key)
+        evidence.append(item)
+    return evidence
 
 
 def _detect_attachments(data_dir: Path) -> list[Issue]:
@@ -455,18 +629,18 @@ def _detect_attachments(data_dir: Path) -> list[Issue]:
     refs = _attachment_refs(data_dir)
     for ref in sorted(refs):
         if ref.startswith("attachments/") and not (data_dir / ref).exists():
-            issues.append(
-                _issue(
-                    domain="attachments",
-                    issue_type="missing_attachment",
-                    evidence_path=ref,
-                    evidence_kind="missing",
-                    message="Referenced attachment is missing.",
-                    risk="medium",
-                    repair_class="review",
-                    repairable=False,
-                )
+            issue = _issue(
+                domain="attachments",
+                issue_type="missing_attachment",
+                evidence_path=ref,
+                evidence_kind="missing",
+                message="Referenced attachment is missing.",
+                risk="medium",
+                repair_class="review",
+                repairable=False,
             )
+            issue["evidence"].extend(_attachment_source_evidence(refs.get(ref, [])))
+            issues.append(issue)
     attachments_root = data_dir / "attachments"
     if attachments_root.exists():
         for path in sorted(p for p in attachments_root.rglob("*") if p.is_file()):
@@ -817,7 +991,7 @@ _ABSOLUTE_PATH_RE = re.compile(r"([A-Za-z]:\\[^\s]+|/home/[^\s]+|/Users/[^\s]+|/
 
 def _detect_path_portability(data_dir: Path) -> list[Issue]:
     issues: list[Issue] = []
-    for path in _iter_markdown(data_dir):
+    for path in _iter_live_markdown(data_dir):
         text = _read_utf8(path)
         if text is None:
             continue
@@ -842,7 +1016,7 @@ _TOKEN_RE = re.compile(r"(ghp_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{16,})")
 
 def _detect_privacy(data_dir: Path) -> list[Issue]:
     issues: list[Issue] = []
-    for path in _iter_markdown(data_dir):
+    for path in _iter_live_markdown(data_dir):
         text = _read_utf8(path)
         if text is None:
             continue
