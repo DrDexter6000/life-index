@@ -23,10 +23,14 @@ life-index import reviews [--after <import_id>] [--limit 20] --json
 life-index import status --import-id <parent_id> --json
 life-index import preview --import-id <parent_id> --attachment <att_id> [--proposal-id <pid>] --source-root <photo-dir> --output - --json
 life-index import run --import-id <parent_id> --source-root <photo-dir> --json
+life-index index --rebuild   # after committed run (`post_run_actions.index_rebuild_recommended`)
 life-index import rollback --import-id <child_batch_id> --json
 ```
 
-`plan` is a recursive read-only scan that groups editable proposals by date.
+`plan` is a recursive read-only scan that groups editable proposals by date;
+note that `import plan --json` returns the outer `import_job.v1` envelope —
+unwrap `.data` (`import_plan.v1`) when saving `<review-plan.json>` for
+`stage --plan` or `confirm --plan`.
 `validate` proves a canonical readable directory and root identity. `stage`
 creates a pending queue without copying bytes and rejects a duplicate actionable
 source root with `IMPORT_REVIEW_ALREADY_STAGED`. `confirm` atomically persists
@@ -106,11 +110,15 @@ current `--source-root` and revalidate the same root identity.
   from authoritative confirmed, batching, or imported review proposals. A
   rolled-back proposal restored to confirmed remains excluded; same name with
   different bytes is distinct.
+- Native JPEG (`.jpg`/`.jpeg`) and iPhone HEIC/HEIF (`.heic`/`.heif`, via
+  `pillow-heif`) photos are supported end-to-end, preserving original bytes,
+  native extensions, and EXIF capture-time/GPS authority.
 - `import review` reads persisted scan warnings after restart, including
-  unsupported HEIC/HEIF preview limitations. It exposes only the safe fields
-  `code`, `severity`, `runnable`, `format`, and `preview_available`; never
-  expose adapter messages, filenames, source paths, or arbitrary extension
-  fields.
+  `PHOTO_UNSUPPORTED_FORMAT` for unsupported camera RAW formats (e.g. `.dng`,
+  `.cr2`) or `.heic`/`.heif` when `pillow-heif` is unavailable. It exposes only
+  the safe fields `code`, `severity`, `runnable`, `format`, and
+  `preview_available`; never expose adapter messages, filenames, source paths,
+  or arbitrary extension fields.
 
 For exact parameters, envelopes, and error codes, run the exact installed
 command's `--help` (for example `life-index import <subcommand> --help`)

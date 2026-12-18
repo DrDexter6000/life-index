@@ -37,6 +37,11 @@
   1. **用户给出的原本地路径最优先**（可完整保留原文件名）；
   2. **其次核对当前宿主会话的上传/附件落盘目录**：若聊天框只把文件内容或视觉页喂进上下文、未在正文写出路径，先按当前宿主运行环境提供的会话目录 / 产物目录 / 媒体缓存目录只读查找本轮刚落盘的上传文件（按时间戳与类型匹配，不跨会话乱翻、不假定固定软件路径），找到可读本地路径即直接传给 `attachments` 归档并写清 `description`；
   3. **确无可读本地文件时再直要路径**：仅当确认当前宿主未在本地落盘可读文件时，先落盘文字并直接一句话向用户索要原文件本地路径（同样不反问“要不要存档”）；拿到路径后，结构化日志用 `life-index edit --journal "<rel_path>" --add-attachment "<local_path>"` 原地补挂，原始碎片按原话另记一条带 `reply_to` 的碎片归档附件。
+- **照片 EXIF 探针、历史补录分流与事后治理（全仓唯一 SOP）**：
+  1. **单/少量照片（≤3 张）先探 EXIF**：归档图片前先调只读 `life-index attachment inspect "<path>" --json` 读拍摄时间/时区偏移与 GPS；若 `exif.exif_stripped_suspected` 为真（聊天框压缩图常见）且用户未明示日期，轻提一句“聊天传图会剥掉拍摄时间和定位，需按原日期归档可给原图路径或顺口报下日期”，绝不猜日期或拿文件修改时间充数。
+  2. **归属口径不混淆**：① 当下随口聊起并配图 → `fragment add`（`expressed_at` 保持说话时刻，EXIF 有历史拍摄日则填 `occurred`）；② 明确补记历史某一天（带 1–3 张图）→ `write`（`date` 取 EXIF/指定日期，自动归入对应 `Journals/YYYY/MM/` 与 `attachments/YYYY/MM/` 并补地点/历史天气）；③ 仅当用户明确要求以碎片形式归入历史月份目录时，才把历史日期时间（带时区 offset）填入 `fragment add` 的 `expressed_at`（`ingested_at` 仍独立记录真实录入时刻）。
+  3. **成批历史照片（多天或 4+ 张原图）**：不逐条贴路径，请用户把原图（JPEG / iPhone HEIC / HEIF 均原生支持）放入同一本地目录，走 [Historical photo import review playbook](PHOTO_IMPORT_REVIEW_PLAYBOOK.md)（`import plan` 自动按 EXIF 分天聚合 → 逐天核对口述感想 → `confirm` → `run`）。
+  4. **坏文件隔离与事后改附件**：永不物理删盘；孤儿/损坏附件经用户明确确认后走 `life-index maintenance audit --json` → `maintenance repair --issue-id <id> --ack --apply`（原子移入 `.trash/maintenance/`，可用 `maintenance restore` 还原）；结构化日志事后补挂/摘除附件引用走 `life-index edit --add-attachment` / `--remove-attachment`（只摘引用不删盘）。
 
 ## 4. 写入完成 ≠ 机器填表；亲密主动引导、关怀与提问规范
 

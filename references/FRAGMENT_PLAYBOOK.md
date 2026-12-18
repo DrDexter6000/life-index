@@ -18,9 +18,12 @@ life-index fragment add --data-file fragment.json   # Windows 大 payload 用文
    首尾空白。碎片没有 title/topic/mood/tags/abstract——这些键会被拒绝并提
    示"碎片只存用户本人的原话与事实"。
 2. **只在确实知道时才传时间与来源**：`expressed_at` 是用户说这句话的真实时刻，
-   拿不准就整个省略，不要编（传时必须带时区 offset）。其余可选：`source`
-   （如 `{"channel":"whatsapp","message_id":"..."}`）、`location`、`place`、
-   `weather`、`occurred`、`reply_to`、`attachments`（本地文件）。
+   同时决定 `Journals/YYYY/MM/` 与 `attachments/YYYY/MM/` 的归档月份（`ingested_at`
+   独立保留真实录入时刻），拿不准就整个省略，不要编（传时必须带时区 offset）。其余
+   可选：`source`（如 `{"channel":"whatsapp","message_id":"..."}`）、`location`、
+   `place`、`weather`、`occurred`、`reply_to`、`attachments`（本地文件；附带照片
+   时的 `attachment inspect` EXIF 探针与历史补录分流口径一律按
+   [Alfred role playbook](ALFRED_ROLE.md) 第 3 节执行）。
    不知道就省略——**绝不编造地点**，工具也永不施加默认地点、永不查天气、
    永不联网。
 3. **没有确认步骤**：返回 `success: true` 即已落盘、立即可被 `search` 检索。
