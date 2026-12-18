@@ -988,12 +988,12 @@ note 区损坏的文件：`fragment note` 拒绝在其后追加（E0209），原
 
   规则 0 是**显式归档 `date` 与 `expressed_at` 分歧时的唯一例外**：`fragment add`
   新增可选顶层 `date` 后，历史补录可以让 `date`（归档日）不同于 `expressed_at`
-  （真实说话时刻）——两者日历日不同时，归属日跟随显式 `date`（它的归属日是归属
-  日的月份目录，`prepare` / `write` 的单月窗口因此能读到它），`expressed_at` 仍
-  参与排序瞬间的计算（除非 `date` 自带 offset）。两者日历日**相同**时（既有全部碎
-  片与同日显式 `date`），规则 0 不触发，规则 1 原样生效（`rule="expressed_at"`、
-  `has_offset`、真实 UTC `instant` 与日界平移全部保留）。`date` 解析不了时不触发
-  规则 0，照旧落到规则 1–5。
+  （真实说话时刻）——两者日历日不同时，归属日与日内排序瞬间均跟随显式 `date`
+  （`date` 为纯日期时排序瞬间为该日午夜 `"day_start"`，`date` 为 date-time 时取
+  其自身墙钟/offset；碎片物理存放于归档日的月份目录，`prepare` / `write` 的单月
+  窗口因此能直接读到它）。两者日历日**相同**时（既有全部碎片与同日显式 `date`），
+  规则 0 不触发，规则 1 原样生效（`rule="expressed_at"`、`has_offset`、真实 UTC
+  `instant` 与日界平移全部保留）。`date` 解析不了时不触发规则 0，照旧落到规则 1–5。
 
 - **日内排序** = `(排序瞬间, rel_path)` 升序。排序瞬间：来源带 offset 时是真实
   UTC 瞬间（`instant_source: "offset"`）；否则把墙钟当作 UTC（`"wall_clock"`——
@@ -1001,8 +1001,9 @@ note 区损坏的文件：`fragment note` 拒绝在其后追加（E0209），原
   `filename_date` 取该日 `00:00:00`（`"day_start"`），因此只有日期的旧条目排在当
   日的定时条目之前。这个顺序同时是 `snapshot.inputs`、写入的 `inputs` 数组与
   `fragments_not_quoted` 的顺序。
-- **当天扫描窗口**：碎片由 `fragment add` 按其**墙钟**月份归档、文件名也是墙钟日
-  期，而归属于 `(墙钟 − b).date()`。`digest prepare` / `digest write` 只扫**当天
+- **当天扫描窗口**：碎片由 `fragment add` 按其**归档日**（显式 `date` 优先，缺省
+  为 `expressed_at` 墙钟）的月份归档、文件名也取该归档日，而归属于 `(墙钟 − b).date()`
+  （纯日期不减日界）。`digest prepare` / `digest write` 只扫**当天
   的窗口**（`tools/digest/prepare.py` 的 `day_month_keys(day, day_boundary)`）：
   日界 `"00:00"` 时归属日就是墙钟日期，窗口是**单个月份目录** `{YYYY/MM}`；遗留
   digest 存储的非 `"00:00"` 日界会把凌晨碎片挪到前一天，窗口是 `{D, D+1}` 的月份

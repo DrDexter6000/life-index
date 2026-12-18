@@ -473,3 +473,30 @@ def test_inspect_single_missing_path_in_multi_call_is_an_item_not_a_top_error(
     assert batch_payload["success"] is True
     assert batch_payload["data"]["summary"]["errors"] == 1
     assert batch_payload["data"]["summary"]["inspected"] == 1
+    assert batch_payload["data"]["truncated"] is False
+
+
+def test_inspect_batch_errors_respect_limit_and_do_not_falsely_truncate(tmp_path: Path) -> None:
+    """Errors count against --limit and never set truncated=True when no candidate was skipped."""
+    data_dir = tmp_path / "Life-Index"
+    good = _make_probe_image(tmp_path / "ok.jpg", "JPEG")
+    missing_paths = [str(tmp_path / f"missing_{i}.jpg") for i in range(4)]
+
+    # Under generous --limit, errors must NOT falsely flip truncated to True.
+    code_ok, payload_ok = _inspect_json(data_dir, str(good), missing_paths[0], "--limit", "50")
+    assert code_ok == 0
+    data_ok = payload_ok["data"]
+    assert data_ok["summary"]["inspected"] == 1
+    assert data_ok["summary"]["errors"] == 1
+    assert data_ok["total_candidates"] == 2
+    assert data_ok["truncated"] is False
+
+    # Under tight --limit 2 with 4 missing items, at most 2 items are attempted and truncated=True.
+    code_lim, payload_lim = _inspect_json(data_dir, *missing_paths, "--limit", "2")
+    assert code_lim == 0
+    data_lim = payload_lim["data"]
+    assert len(data_lim["items"]) == 2
+    assert data_lim["summary"]["errors"] == 2
+    assert data_lim["summary"]["inspected"] == 0
+    assert data_lim["total_candidates"] == 4
+    assert data_lim["truncated"] is True

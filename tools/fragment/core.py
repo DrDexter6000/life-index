@@ -292,8 +292,8 @@ def _parse_offset_datetime(value: Any, field: str) -> datetime:
     return parsed
 
 
-# 显式归档日期接受的形状：纯日历日期，或墙钟 date-time（可选 offset——只剥掉，
-# 绝不换算时区，也绝不校验 offset 的时区语义）。
+# 显式归档日期接受的形状：纯日历日期，或墙钟 date-time（可选合法 ISO offset——
+# 校验合法性后剥掉，绝不换算到本机时区）。
 _ARCHIVE_DATE_SHAPES = re.compile(
     r"^(?P<date>[0-9]{4}-[0-9]{2}-[0-9]{2})"
     r"(?:[T ](?P<time>[0-9]{2}:[0-9]{2}(?::[0-9]{2})?)"
@@ -304,10 +304,11 @@ _ARCHIVE_DATE_SHAPES = re.compile(
 def _validate_archive_date(value: Any) -> str:
     """Validate the explicit archive ``date``; return the stored string.
 
-    A plain ``YYYY-MM-DD`` is stored verbatim. A date-time is stripped to its
-    naive wall clock ``YYYY-MM-DDTHH:MM:SS``: an offset is dropped, never
-    converted to the machine zone. An impossible calendar date (``2026-02-30``)
-    is refused by name.
+    A plain ``YYYY-MM-DD`` is stored verbatim. A date-time validates both its
+    wall clock and any supplied ISO offset, then drops the offset to store the
+    naive wall clock ``YYYY-MM-DDTHH:MM:SS`` without converting to the machine
+    zone. Impossible calendar dates (``2026-02-30``) or invalid offsets
+    (``+99:99``) are refused by name.
     """
     if not isinstance(value, str):
         raise _InvalidFragment(
@@ -333,11 +334,19 @@ def _validate_archive_date(value: Any) -> str:
     time_text = match.group("time")
     if time_text is None:
         return day.isoformat()
+    offset_text = match.group("offset")
     try:
-        wall_clock = datetime.fromisoformat(f"{day.isoformat()}T{time_text}")
+        if offset_text is not None:
+            norm_offset = "+00:00" if offset_text in ("Z", "z") else offset_text
+            parsed = datetime.fromisoformat(f"{day.isoformat()}T{time_text}{norm_offset}")
+            if parsed.tzinfo is None:
+                raise ValueError("missing tzinfo")
+            wall_clock = parsed.replace(tzinfo=None)
+        else:
+            wall_clock = datetime.fromisoformat(f"{day.isoformat()}T{time_text}")
     except ValueError as exc:
         raise _InvalidFragment(
-            f"date is not a real calendar date-time: {value!r}",
+            f"date is not a real calendar date-time or valid ISO offset: {value!r}",
             {"field": "date", "value": value},
         ) from exc
     return f"{day.isoformat()}T{wall_clock.strftime('%H:%M:%S')}"
@@ -847,29 +856,39 @@ def _attachment_exif_compact(probe: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
 
 def _collect_attachment_exif(
-    stored_attachments: List[Dict[str, Any]],
-    input_attachments: List[Dict[str, Any]],
+    staging: Optional[AttachmentStaging],
 ) -> List[Dict[str, Any]]:
-    """Best-effort per-photo EXIF facts on the stored attachment entries.
+    """Best-effort per-photo EXIF facts on the staged/reused attachment bytes.
 
-    Reads each attachment's own source file through the one read-only EXIF
-    probe (``tools.lib.photo_exif.inspect_image_file``); a non-image file, a
-    missing Pillow, or any probe failure leaves that attachment untouched and
-    never blocks or fails the fragment write. Returns the compact
-    ``{rel_path, exif}`` summary list for the success envelope.
+    Reads the actual staged bytes (or final archived file when reused in place)
+    through the one read-only EXIF probe (``tools.lib.photo_exif.inspect_image_file``),
+    ensuring path-normalized/space-tolerant attachments keep their EXIF and the
+    probed bytes match the committed bytes. A non-image file, a missing Pillow,
+    or any probe/compaction failure leaves that attachment untouched and never
+    blocks or fails the fragment write.
     """
+    if staging is None:
+        return []
     collected: List[Dict[str, Any]] = []
-    for entry, source in zip(stored_attachments, input_attachments):
+    for entry in staging.processed:
+        if entry.get("error"):
+            continue
         rel_path = entry.get("rel_path")
-        source_path = source.get("source_path")
-        if not isinstance(source_path, str) or not source_path:
+        filename = entry.get("filename")
+        if not isinstance(filename, str) or not filename:
+            continue
+        if filename in staging.reused_in_place:
+            target_path = staging.final_dir / filename
+        elif staging.staged_dir is not None:
+            target_path = staging.staged_dir / filename
+        else:
             continue
         try:
-            probe = inspect_image_file(Path(source_path), rel_label=str(rel_path or source_path))
+            probe = inspect_image_file(target_path, rel_label=str(rel_path or target_path))
+            compact = _attachment_exif_compact(probe)
         except Exception:  # noqa: BLE001 - an EXIF probe failure never fails the write
-            logger.debug("attachment EXIF probe failed: %s", source_path, exc_info=True)
+            logger.debug("attachment EXIF probe failed: %s", target_path, exc_info=True)
             continue
-        compact = _attachment_exif_compact(probe)
         if compact is None:
             continue
         entry["exif"] = compact
@@ -1288,11 +1307,9 @@ def add_fragment(data: Dict[str, Any]) -> Dict[str, Any]:
             staging = _stage_fragment_attachments(result, attachments, date_str, timer)
             try:
                 stored_attachments = list(staging.processed) if staging is not None else []
-                # Best-effort per-photo EXIF facts on the stored entries, before
-                # the frontmatter payload is built; never blocks the write.
-                result["attachment_exif"] = _collect_attachment_exif(
-                    stored_attachments, attachments
-                )
+                # Best-effort per-photo EXIF facts on the actual staged/reused
+                # bytes, before the frontmatter payload is built; never blocks.
+                result["attachment_exif"] = _collect_attachment_exif(staging)
                 # The one id rule for every newly created entry.
                 fragment_id = new_entry_id()
                 payload = _frontmatter_payload(

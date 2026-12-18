@@ -960,15 +960,20 @@ def _run_inspect(args: argparse.Namespace) -> None:
     errors = 0
     total_candidates = 0
     inspected = 0
+    attempted = 0
+    truncated = False
     images = 0
     with_exif = 0
     with_gps = 0
     exif_stripped = 0
+    attachments_root: Path | None = None
 
     def record_item(path: Path, scope: str, rel_path: str | None) -> None:
-        nonlocal inspected, images, with_exif, with_gps, exif_stripped, errors
-        if inspected >= args.limit:
+        nonlocal attempted, inspected, truncated, images, with_exif, with_gps, exif_stripped, errors
+        if attempted >= args.limit:
+            truncated = True
             return
+        attempted += 1
         display = _display_inspect_path(path, scope, rel_path)
         try:
             data = _inspect_payload(path, scope, rel_path)
@@ -1007,6 +1012,11 @@ def _run_inspect(args: argparse.Namespace) -> None:
         try:
             path, scope, rel_path, is_directory = _resolve_inspect_target(raw)
         except AttachmentContractError as exc:
+            total_candidates += 1
+            if attempted >= args.limit:
+                truncated = True
+                continue
+            attempted += 1
             items.append(_inspect_item_error(raw, exc))
             errors += 1
             continue
@@ -1015,8 +1025,16 @@ def _run_inspect(args: argparse.Namespace) -> None:
             record_item(path, scope, rel_path)
             continue
         try:
-            entries = sorted(path.iterdir(), key=lambda entry: entry.name.casefold())
+            entries = sorted(
+                path.iterdir(),
+                key=lambda entry: (entry.name.casefold(), entry.name),
+            )
         except OSError as exc:
+            total_candidates += 1
+            if attempted >= args.limit:
+                truncated = True
+                continue
+            attempted += 1
             items.append(
                 _inspect_item_error(
                     _display_inspect_path(path, scope, rel_path),
@@ -1025,6 +1043,8 @@ def _run_inspect(args: argparse.Namespace) -> None:
             )
             errors += 1
             continue
+        if scope == "archive" and attachments_root is None:
+            attachments_root = get_attachments_dir().resolve()
         for entry in entries:
             if entry.is_dir():
                 # Non-recursive: subdirectories are skipped and counted, never
@@ -1035,6 +1055,26 @@ def _run_inspect(args: argparse.Namespace) -> None:
                 continue
             total_candidates += 1
             entry_rel_path = None if rel_path is None else f"{rel_path}/{entry.name}"
+            if scope == "archive" and attachments_root is not None:
+                try:
+                    entry.resolve().relative_to(attachments_root)
+                except ValueError:
+                    if attempted >= args.limit:
+                        truncated = True
+                        continue
+                    attempted += 1
+                    items.append(
+                        _inspect_item_error(
+                            _display_inspect_path(entry, scope, entry_rel_path),
+                            AttachmentContractError(
+                                "ATTACHMENT_PATH_INVALID",
+                                "Attachment entry resolves outside the Life Index "
+                                "attachments directory.",
+                            ),
+                        )
+                    )
+                    errors += 1
+                    continue
             record_item(entry, scope, entry_rel_path)
 
     summary = {
@@ -1053,7 +1093,7 @@ def _run_inspect(args: argparse.Namespace) -> None:
                 "mode": "batch",
                 "items": items,
                 "summary": summary,
-                "truncated": total_candidates > inspected,
+                "truncated": truncated,
                 "total_candidates": total_candidates,
                 "limit": args.limit,
             },

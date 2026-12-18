@@ -129,6 +129,7 @@ def _cmd_add(args: argparse.Namespace) -> int:
         getattr(args, "compact", False)
         and result.get("success") is True
         and result.get("write_outcome") == "success"
+        and result.get("dedupe_check") != "incomplete"
     ):
         # Healthy commit or clean dedupe: the lean confirmation. The stored
         # text is echoed exactly as stored, so the host can immediately
@@ -193,10 +194,10 @@ _ADD_EPILOG = (
     "--compact trims a healthy success response to the lean confirmation\n"
     "object (success/id/rel_path/date/expressed_at/ingested_at/deduplicated/\n"
     "write_outcome/index_status, stored_text echoing the exact stored words,\n"
-    "attachments, and attachment_exif when non-empty); any error or degraded\n"
-    "write still prints the full envelope with side_effects and recovery\n"
-    "instructions. Batch capture can pass --compact on every call without\n"
-    "ever hiding a failure.\n"
+    "attachments, and attachment_exif when non-empty); any error, degraded\n"
+    "write, or incomplete dedupe_check still prints the full diagnostic\n"
+    "envelope with side_effects and recovery instructions. Batch capture can\n"
+    "pass --compact on every call without ever hiding a failure or warning.\n"
     "\n"
     "JSON payload fields (the accepted top-level keys; unknown keys are refused\n"
     "by name):\n"

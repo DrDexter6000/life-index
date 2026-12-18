@@ -496,3 +496,94 @@ def test_fragment_add_compact_degraded_write_keeps_full_diagnostics(
     assert payload["index_status"] == "degraded"
     assert "side_effects" in payload and "error" in payload and "events" in payload
     assert "stored_text" not in payload
+
+
+def test_fragment_add_rejects_invalid_iso_offset_on_archive_date(
+    isolated_data_dir: Path, monkeypatch, capsys
+):
+    """Impossible ISO offsets on archive date (e.g. +99:99) must be refused with E0001."""
+    code, payload = _run_cli(
+        monkeypatch,
+        capsys,
+        fragment_main,
+        "add",
+        "--data",
+        json.dumps({"text": "非法时区偏移测试", "date": "2026-05-15T10:00+99:99"}),
+    )
+    assert code == 1
+    assert payload["success"] is False
+    assert payload["error"]["code"] == "E0001"
+    assert payload["error"]["details"]["field"] == "date"
+
+
+def test_fragment_add_compact_incomplete_dedupe_keeps_full_diagnostics(
+    isolated_data_dir: Path, monkeypatch, capsys
+):
+    """An incomplete dedupe scan is never hidden by --compact."""
+    from tools.fragment import core as fragment_core
+
+    def _incomplete_matches(*args, **kwargs):
+        return [], 1
+
+    monkeypatch.setattr(fragment_core, "_candidate_matches", _incomplete_matches)
+    code, payload = _run_cli(
+        monkeypatch,
+        capsys,
+        fragment_main,
+        "add",
+        "--data",
+        json.dumps(
+            {
+                "text": "去重窗口有不可读文件",
+                "date": "2026-05-17",
+                "source": {"channel": "test", "message_id": "m-inc-1"},
+            }
+        ),
+        "--compact",
+    )
+    assert code == 0
+    assert payload["success"] is True
+    assert payload["dedupe_check"] == "incomplete"
+    assert payload["dedupe_unreadable_count"] == 1
+    assert "side_effects" in payload
+    assert "stored_text" not in payload
+
+
+def test_fragment_add_probes_exif_from_staged_bytes_on_space_tolerant_path(
+    isolated_data_dir: Path, tmp_path: Path, monkeypatch, capsys
+):
+    """Space-tolerant resolved attachments still retain per-photo EXIF from staged bytes."""
+    from PIL import Image
+
+    photo_dir = tmp_path / "photos"
+    photo_dir.mkdir()
+    real_photo = photo_dir / "川西合影2026.jpg"
+    img = Image.new("RGB", (32, 24), color=(80, 120, 160))
+    exif = Image.Exif()
+    exif[0x0110] = "TestCam"
+    exif_ifd = exif.get_ifd(0x8769)
+    exif_ifd[0x9003] = "2026:09:08 18:45:00"
+    exif_ifd[0x9011] = "+08:00"
+    img.save(real_photo, format="JPEG", exif=exif)
+
+    # Pass a path with an extra CJK/digit space so attachment staging resolves via space-tolerance.
+    spaced_input = str(photo_dir / "川西合影 2026.jpg")
+    code, payload = _run_cli(
+        monkeypatch,
+        capsys,
+        fragment_main,
+        "add",
+        "--data",
+        json.dumps(
+            {
+                "text": "川西空格容错路径EXIF测试",
+                "date": "2026-09-08",
+                "attachments": [{"source_path": spaced_input}],
+            }
+        ),
+    )
+    assert code == 0
+    assert payload["success"] is True, payload
+    assert len(payload["attachment_exif"]) == 1
+    assert payload["attachment_exif"][0]["exif"]["capture_time"] == "2026-09-08T18:45:00+08:00"
+    assert payload["attachment_exif"][0]["exif"]["camera"] == "TestCam"
