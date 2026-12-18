@@ -779,12 +779,12 @@ def test_skill_hot_path_card_is_self_contained_with_orthogonal_routing() -> None
     assert "PowerShell 管道（`--data -`）传中文" in card
     assert "`--data-file <file>`" in card
     assert "`success: true`" in card
-    # Photo EXIF/GPS discipline and no gratuitous raw-image reads.
+    # Photo EXIF/GPS discipline and lightweight image viewing (subagent/thumbnail).
     assert 'life-index attachment inspect "<path>" --json' in card
     assert "照片 GPS 归该附件事实" in card
-    assert "`read_file`" in card
-    # Routine capture must not run repo-wide verify or busywork checklists.
-    assert "不要**顺手跑全库 `verify --json`" in card
+    assert "子代理看图" in card
+    # Routine capture skips per-item repo-wide verify and busywork checklists.
+    assert "不必每条都跑全库 `verify --json`" in card
     assert "不要**为单步记录建多步进度清单空转" in card
     # Direct-edit pointer stays a one-line pointer in the hot path.
     assert "[授权代操 SOP](references/DIRECT_EDIT_SOP.md)" in card
@@ -942,7 +942,7 @@ def test_alfred_role_playbook_is_the_sole_behavioral_ssot() -> None:
     assert "不再按 ≤3/4+ 张硬切" in alfred
     assert "照片 GPS 与地点解耦" in alfred
     assert "不**自动升格为碎片说话地点" in alfred
-    assert "未要求时不主动读原图占上下文" in alfred
+    assert "子代理看图" in alfred
     assert "存入 `alfred.md` 的 `rules`" in alfred
     assert "[Direct edit SOP](DIRECT_EDIT_SOP.md)" in alfred
     assert "所有读写必须走 `life-index` CLI" in alfred
