@@ -46,11 +46,11 @@ triggers:
 ## 高频记录热路径卡（默认必读，免二次跳读）
 
 - **正交分流（形态 → 时间 → 批拆）**：
-  - **形态**：用户原话 / 随口说 / 倾诉 → `fragment add`（一字不改、无标题、无确认）；明确点名“写日志 / 写日记 / 写复盘”或一次性成品长文 → `write`；拿不准默认 `fragment add`，不必反问。
+  - **形态**：用户原话 / 随口说 / 倾诉 → `fragment add`（一字不改、无标题、无确认）；明确点名“写日志 / 写日记 / 写复盘”、明确补记历史某天的日志，或一次性成品长文 → `write`；拿不准默认 `fragment add`，不必反问。
   - **时间**：当下或历史只是日期参数（`expressed_at` / `date`），不改变形态。
   - **批拆**：多天成批、无逐张口述的原图/文件夹 → `import`（[Historical photo import review playbook](references/PHOTO_IMPORT_REVIEW_PLAYBOOK.md) 按 EXIF 自动分天，不再按 ≤3/4+ 张硬切）；单次事件多张照片有口述仍归一条碎片或日志。
 - **零废话快路径纪律**：
-  - 单条 `fragment add`：Windows 下**绝不使用无防护 PowerShell 管道（`--data -`）传中文**（PowerShell 5.1 默认 ASCII 会把中文静默存成 `???` 且报成功）；写 UTF-8 临时 JSON 文件并用 `--data-file <file>` 传入，返回 `success: true` 即落盘完成。
+  - 单条 `fragment add`：Windows 下**绝不使用无防护 PowerShell 管道（`--data -`）传中文**（PowerShell 5.1 默认 ASCII 会把中文静默存成 `???` 且报成功）；写无 BOM 的 UTF-8 临时 JSON 文件并用 `--data-file <file>` 传入（不用 PowerShell 5.1 的 `Set-Content` / `Out-File` / `>`），返回 `success: true` 即落盘完成。
   - 带本地照片/文件夹时：先用只读 `life-index attachment inspect "<path>" --json` 读 EXIF/GPS；照片 GPS 归该附件事实，不在碎片里瞎猜说话地点，留给 `write` / 晚间 `digest` 提案精细地点；若用户说图注留空或仅存档，**不要**无故 `read_file` 把几 MB 原图塞进上下文。
   - 记完日常碎片**不要**顺手跑全库 `verify --json`、**不要**为单步记录建多步进度清单空转。
   - 落盘后只做自然确认，不做填表式元数据盘问；精确字段与示例以 `life-index fragment add --help` / `life-index write --help` 为准。

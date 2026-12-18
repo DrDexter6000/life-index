@@ -218,11 +218,16 @@ class TestErrorCodeFamilyCoverage:
 
     def test_e07xx_row_present_in_classification_table(self):
         content = _read_api_md()
-        # The high-level classification table is near the top of docs/API.md
-        table_chunk = content[:4000]
+        # Locate the high-level classification table by heading rather than char offset
+        table_match = re.search(
+            r"### 错误码分类.*?(?=\n### |\n## |$)",
+            content,
+            re.DOTALL,
+        )
+        assert table_match, "API.md high-level error-code classification table heading not found"
         assert re.search(
             r"\|\s*Web\s*\|\s*E07xx\s*\|",
-            table_chunk,
+            table_match.group(0),
             re.IGNORECASE,
         ), "API.md high-level error-code classification table missing E07xx Web row"
 

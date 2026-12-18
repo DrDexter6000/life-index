@@ -7,25 +7,27 @@
 ### 1. 双门槛触发（缺一不可）
 
 - ① **CLI 明确不支持**：只有现有 CLI 明确未覆盖的低频长尾修复/批改才可考虑本 SOP（如补填历史碎片附件图注、清理旧格式附件引用、修复损坏 frontmatter、错月迁移）。日常记碎片、写日志、整理、常规 `edit` 严禁走本通道，也不得借此绕开 CLI 已有能力。
-- ② **用户当轮明确授权**：必须由用户在本轮对话中明确点名或确认授权（明确要改哪个文件、哪个字段）。CLI 报错（如 `E0202` / `E0505`）时必须先停下如实汇报并请示，严禁擅自绕路；常规写入遇错同样禁止借道。
+- ② **用户当轮明确授权**：必须由用户在本轮对话中明确点名或确认授权（明确要改哪个文件、哪个字段）。CLI 报错或设计性拒绝（如 `E0202` / `E0505`）本身**绝不**构成授权，必须先停下如实汇报并请示，只有经用户当轮明确授权且确属 CLI 未覆盖的长尾修复时才可进入本 SOP；常规写入遇错一律禁止借道。
 - 缺少任一门槛就停下，改用 CLI 或向用户请示。
 
 ### 2. 文件黑名单（即使授权也不直改）
 
 - `alfred.md`：只能走 `steward write`。
 - `user_profile.md`：只能走 `user-profile write`。
+- `.revisions/`：`alfred.md` / `user_profile.md` / 整理稿的历史修订存档，严禁直改。
 - `.index/` 与 `.life-index/index-b/`：纯派生索引，只能由 `life-index index` / `life-index generate-index` 重建。
 - 除上述黑名单外，只允许修改用户当轮明确授权的目标文件。
 
-### 3. 先快照再动手、严禁物理删除
+### 3. 先留基线与快照再动手、严禁物理删除
 
-- 改动前必须把每个目标文件原样复制到 `<DATA_DIR>/.trash/direct-edit/<YYYYMMDD-HHMMSS>/`，并保留其相对路径。
+- 改动前先跑一次只读 `life-index verify --json`，记下改前基线问题清单（`issues_count` 与 `checks[].issues`），供改后精确判定“新增异常”。
+- 改动前必须把每个目标文件原样复制到 `<DATA_DIR>/.trash/direct-edit/<YYYYMMDD-HHMMSS>/`，并保留其相对路径；涉及错月迁移或新建路径时一并登记目标新路径。
 - 即使现在没有删除操作，也先建好本次快照目录；快照必须与改动前字节一致。
 - 严禁任何物理删除（`rm` / `unlink` / `Remove-Item`）。即便用户要求“删掉”，也只能**原子移入本次快照目录**，绝不移出磁盘。
 
 ### 4. 最小改动与原文红线
 
-- 只改用户授权的目标字段或行，不改相邻内容、不改格式、不顺手“优化”。
+- 只改用户授权的目标字段或行，不改相邻内容、不改格式、不顺手“优化”；写回必须使用**无 BOM 的 UTF-8** 并保持原换行（Windows 严禁用 PowerShell 5.1 的 `Set-Content` / `Out-File` / `>`），改完对照快照确认仅授权行变动。
 - 除非用户明确点名修改碎片原话，严禁改写碎片原话正文。
 - 修改已被 `digest` 或 `alfred.md` 引用的碎片后，其 `sha256` 会诚实变为 `input_modified` / `changed`（正常机制，不手改引用方哈希，也不掩盖）。
 - 改完记录改动前/后的字段摘要，供最后汇报。
@@ -33,8 +35,8 @@
 ### 5. 改后强制双闸门体检 + 失败即回滚
 
 - 改完必须立即执行 `life-index index`（涉及日期、目录或标题变动时加跑 `life-index generate-index`）。
-- 随后强制执行 `life-index verify --json`。
-- 若 `verify` 报任何**新增**异常：立即从第 3 步快照**字节级还原**目标文件，并重跑 `life-index index` + `life-index verify --json` 复核。
+- 随后强制执行 `life-index verify --json`，并与第 3 步基线问题清单逐项比对。
+- 若 `verify` 报任何**新增**异常：立即从第 3 步快照**字节级还原**目标文件（若涉及迁移/新建路径，同时把新路径文件原子移入本次快照目录，绝不留双份、绝不物理删除），并重跑 `life-index index` + `life-index verify --json` 复核。
 - 如实汇报失败与回滚结果，绝不掩盖，也不连环硬修或改动未授权文件。
 - 全绿后向用户汇报：改动文件清单、前后摘要、快照位置。
 
@@ -42,9 +44,9 @@
 
 1. 确认双门槛（CLI 未覆盖 + 用户当轮明确授权）。
 2. 核对目标不在黑名单。
-3. 复制目标文件到 `<DATA_DIR>/.trash/direct-edit/<YYYYMMDD-HHMMSS>/` 快照目录。
-4. 只做用户授权的最小改动。
-5. 跑 `life-index index`（必要时加 `generate-index`）与 `life-index verify --json`；异常即字节级回滚并复核。
+3. 先跑只读 `life-index verify --json` 留基线，再复制目标文件到 `<DATA_DIR>/.trash/direct-edit/<YYYYMMDD-HHMMSS>/` 快照目录。
+4. 只做用户授权的最小改动（无 BOM UTF-8、保持原换行）。
+5. 跑 `life-index index`（必要时加 `generate-index`）与 `life-index verify --json` 比对基线；有新增异常即字节级回滚（新路径移入快照）并复核。
 
 ## 绝对禁止（无论用户怎么催都不做）
 
