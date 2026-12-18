@@ -1,8 +1,9 @@
 """media.photo_timeline source adapter.
 
-Scans a directory tree for JPEG photos (read-only, recursive), extracts EXIF
-metadata via Pillow, and returns normalized import records compatible with the
-import plan pipeline.
+Scans a directory tree for supported photos (JPEG and, when ``pillow-heif`` is
+available, HEIC/HEIF) read-only and recursively, extracts EXIF metadata via
+Pillow + the shared ``tools.lib.photo_exif`` SSOT, and returns normalized import
+records compatible with the import plan pipeline.
 
 Source facts are immutable: content SHA-256, size, source relative path, capture
 time value/source/timezone authority, GPS, camera make/model, orientation and
@@ -16,27 +17,32 @@ import hashlib
 from pathlib import Path
 from typing import Any
 
-from tools.ingest.adapters._exif_common import (
-    ADAPTER_ID,
-    ADAPTER_VERSION,
-    canonicalize_gps,
-    compute_metadata_hash,
-    normalize_orientation,
-    parse_capture_time,
-)
 from tools.ingest.adapters._scan import iter_source_files
 from tools.ingest.fingerprint import (
     compute_source_record_fingerprint,
+)
+from tools.lib import photo_exif
+from tools.lib.photo_exif import (
+    ADAPTER_ID,
+    ADAPTER_VERSION,
+    HEIF_EXTENSIONS,
+    JPEG_EXTENSIONS,
+    UNSUPPORTED_RAW_PHOTO_EXTENSIONS,
+    canonical_photo_extension,
+    canonicalize_gps,
+    compute_metadata_hash,
+    decode_exif_text,
+    extract_exif_facts,
+    guess_media_content_type,
+    is_heif_available,
+    normalize_orientation,
+    parse_capture_time,
 )
 
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
 
-# Supported photo formats (Tranche B additive)
-_JPEG_EXTENSIONS = frozenset({".jpg", ".jpeg"})
-# Explicitly-unsupported formats that must NOT be silently skipped.
-_HEIC_EXTENSIONS = frozenset({".heic", ".heif"})
 # Conflict codes that mark a photo's capture time as unresolved. Such records
 # carry an empty date/target and an explicit ``date_resolution`` so the review
 # queue keeps them pending until the user supplies a date.
@@ -60,6 +66,12 @@ def scan_photo_directory(
     Files whose content SHA already appears in *known_shas* (confirmed/imported
     attachment SHAs from the import ledger authority) are skipped as duplicates.
 
+    JPEG is always supported. HEIC/HEIF are processed as first-class photos when
+    the optional ``pillow-heif`` decoder can be registered; otherwise they emit
+    a ``PHOTO_UNSUPPORTED_FORMAT`` warning (preview unavailable) instead of being
+    silently skipped. Unsupported camera RAW formats (e.g. ``.dng``, ``.cr2``)
+    always emit ``PHOTO_UNSUPPORTED_FORMAT``.
+
     Returns a dict with::
 
         {
@@ -77,9 +89,26 @@ def scan_photo_directory(
 
     for file_path, rel_path in iter_source_files(input_dir):
         ext = file_path.suffix.lower()
-        if ext in _HEIC_EXTENSIONS:
-            # Unsupported format: warn explicitly, mark preview unavailable,
-            # never silently skip.
+        if ext in HEIF_EXTENSIONS:
+            if _heif_decoder_ready():
+                record_result = _process_photo(file_path, rel_path, seen_shas, known, warnings)
+                record = record_result["record"]
+                if record is not None:
+                    records.append(record)
+                warnings.extend(record_result.get("warnings", []))
+            else:
+                warnings.append(
+                    _warning(
+                        "PHOTO_UNSUPPORTED_FORMAT",
+                        f"Unsupported photo format (preview unavailable): {rel_path}",
+                        runnable=False,
+                        extra={"format": ext, "preview_available": False},
+                    )
+                )
+            continue
+        if ext in UNSUPPORTED_RAW_PHOTO_EXTENSIONS:
+            # Explicitly-unsupported camera RAW: warn explicitly, mark preview
+            # unavailable, never silently skip.
             warnings.append(
                 _warning(
                     "PHOTO_UNSUPPORTED_FORMAT",
@@ -89,7 +118,7 @@ def scan_photo_directory(
                 )
             )
             continue
-        if ext not in _JPEG_EXTENSIONS:
+        if ext not in JPEG_EXTENSIONS:
             warnings.append(
                 _warning(
                     "PHOTO_UNSUPPORTED_FILE_SKIPPED",
@@ -98,7 +127,7 @@ def scan_photo_directory(
             )
             continue
 
-        record_result = _process_jpeg(file_path, rel_path, seen_shas, known, warnings)
+        record_result = _process_photo(file_path, rel_path, seen_shas, known, warnings)
         record = record_result["record"]
         if record is not None:
             records.append(record)
@@ -113,155 +142,23 @@ def scan_photo_directory(
     }
 
 
-# ---------------------------------------------------------------------------
-# Internal helpers
-# ---------------------------------------------------------------------------
-
-
-def _extract_exif_facts(
-    file_path: Path, rel_path: str
-) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
-    """Read a JPEG's EXIF-derived immutable facts (read-only, shared).
-
-    Single source of truth for EXIF parsing: the scan path (``_process_jpeg``)
-    and the run-time source-immutability re-derivation both call this so the two
-    can never diverge. Returns ``(facts, conflicts, warnings)`` where:
-
-    - ``facts`` holds the camera / orientation / gps / capture-time fields plus
-      an ``exif_readable`` flag;
-    - ``conflicts`` is the capture-time conflict list (e.g. missing/ambiguous);
-    - ``warnings`` is the file-level EXIF warning list (e.g. unreadable EXIF).
-
-    Never raises on EXIF/PIL errors: a corrupt read yields ``exif_readable=False``
-    plus a warning, matching scan-time graceful degradation.
-    """
-    from PIL import Image
-
-    facts: dict[str, Any] = {
-        "exif_readable": False,
-        "camera_make": "",
-        "camera_model": "",
-        "orientation": None,
-        "gps": None,
-        "capture_time_iso": None,
-        "capture_source_tag": None,
-        "timezone_authority": None,
-    }
-    conflicts: list[dict[str, Any]] = []
-    warnings: list[dict[str, Any]] = []
-
-    try:
-        with Image.open(file_path) as img:
-            exif_data = img.getexif()
-
-            if exif_data:
-                facts["exif_readable"] = True
-                # Extract basic tags
-                facts["camera_make"] = _decode_exif_text(exif_data.get(271, ""))  # Make
-                facts["camera_model"] = _decode_exif_text(exif_data.get(272, ""))  # Model
-                orientation_raw = exif_data.get(274)  # Orientation
-                if orientation_raw is not None:
-                    try:
-                        facts["orientation"] = int(orientation_raw)
-                    except (TypeError, ValueError):
-                        pass
-
-                # Build a piexif-compatible dict for our helpers
-                piexif_data: dict[str, Any] = {
-                    "Make": facts["camera_make"],
-                    "Model": facts["camera_model"],
-                }
-                if facts["orientation"] is not None:
-                    piexif_data["Orientation"] = facts["orientation"]
-
-                # Read ExifIFD (sub-IFD) for DateTimeOriginal and DateTimeDigitized
-                exif_ifd = exif_data.get_ifd(0x8769)  # ExifIFD
-                if exif_ifd:
-                    # DateTimeOriginal (tag 36867 in ExifIFD)
-                    dt_original = exif_ifd.get(36867)
-                    if dt_original:
-                        piexif_data["DateTimeOriginal"] = dt_original
-
-                    # DateTimeDigitized / CreateDate (tag 36868 in ExifIFD)
-                    dt_digitized = exif_ifd.get(36868)
-                    if dt_digitized:
-                        piexif_data["DateTimeDigitized"] = dt_digitized
-
-                    # OffsetTimeOriginal (0x9011) / OffsetTimeDigitized (0x9012)
-                    off_original = exif_ifd.get(0x9011)
-                    if off_original:
-                        piexif_data["OffsetTimeOriginal"] = off_original
-                    off_digitized = exif_ifd.get(0x9012)
-                    if off_digitized:
-                        piexif_data["OffsetTimeDigitized"] = off_digitized
-
-                    # DateTime (tag 306 in main IFD, but sometimes also in ExifIFD)
-                    if "DateTime" not in piexif_data:
-                        dt_generic = exif_data.get(306)
-                        if dt_generic:
-                            piexif_data["DateTime"] = dt_generic
-                else:
-                    # Fallback: read date tags from main IFD
-                    dt_original = exif_data.get(36867)
-                    if dt_original:
-                        piexif_data["DateTimeOriginal"] = dt_original
-
-                    dt_digitized = exif_data.get(36868)
-                    if dt_digitized:
-                        piexif_data["DateTimeDigitized"] = dt_digitized
-
-                    dt_generic = exif_data.get(306)
-                    if dt_generic:
-                        piexif_data["DateTime"] = dt_generic
-
-                # GPS data
-                gps_info = exif_data.get_ifd(0x8825)  # GPSInfo IFD
-                if gps_info and gps_info.get(2):
-                    facts["gps"] = canonicalize_gps(gps_info)
-
-                # Parse capture time (with timezone authority)
-                (
-                    facts["capture_time_iso"],
-                    facts["capture_source_tag"],
-                    time_conflicts,
-                    facts["timezone_authority"],
-                ) = parse_capture_time(piexif_data)
-                conflicts.extend(time_conflicts)
-
-    except Exception as exc:
-        # Corrupted EXIF or other PIL error — graceful degradation
-        warnings.append(
-            _warning(
-                "PHOTO_EXIF_UNREADABLE",
-                f"Cannot read EXIF from {rel_path}: {exc}",
-            )
-        )
-
-    # --- If no capture time was found (no EXIF or unreadable), add conflict ---
-    if facts["capture_time_iso"] is None and not any(
-        conflict.get("code") == "PHOTO_CAPTURE_TIME_MISSING" for conflict in conflicts
-    ):
-        conflicts.append(_conflict("PHOTO_CAPTURE_TIME_MISSING", "No EXIF capture time found"))
-
-    return facts, conflicts, warnings
-
-
 def rederive_source_facts(file_path: Path) -> dict[str, Any] | None:
-    """Re-derive a JPEG's immutable source facts from its bytes (read-only).
+    """Re-derive a photo's immutable source facts from its bytes (read-only).
 
     Execution-time source-immutability entry point: re-reads the file and
     recomputes the same content / metadata fields the scan produced, so a plan
     whose stored ``source_facts`` disagree with the real source fails closed
-    before any journal/attachment is published. Returns ``None`` when the source
-    cannot be re-parsed (unreadable). Reuses ``_extract_exif_facts`` so the
-    re-derivation can never diverge from the scan path.
+    before any journal/attachment is published. Works identically for JPEG and
+    HEIC/HEIF sources. Returns ``None`` when the source cannot be re-parsed
+    (unreadable). Reuses :func:`extract_exif_facts` so the re-derivation can
+    never diverge from the scan path.
     """
     try:
         file_bytes = file_path.read_bytes()
     except OSError:
         return None
     content_sha256 = "sha256:" + hashlib.sha256(file_bytes).hexdigest()
-    facts, _conflicts, _warnings = _extract_exif_facts(file_path, file_path.name)
+    facts, _conflicts, _warnings = extract_exif_facts(file_path, file_path.name)
     metadata_hash = compute_metadata_hash(
         capture_time=facts["capture_time_iso"],
         gps=facts["gps"],
@@ -285,14 +182,33 @@ def rederive_source_facts(file_path: Path) -> dict[str, Any] | None:
     }
 
 
-def _process_jpeg(
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+def _heif_decoder_ready() -> bool:
+    """True when HEIC/HEIF decoding is available and registered.
+
+    Honors both the module-reference seam (``tools.lib.photo_exif``) and this
+    adapter's imported seam so availability can be monkeypatched to False in
+    either place.
+    """
+    if not is_heif_available():
+        return False
+    if not photo_exif.is_heif_available():
+        return False
+    return bool(photo_exif.register_heif_support())
+
+
+def _process_photo(
     file_path: Path,
     rel_path: str,
     seen_shas: set[str],
     known_shas: set[str],
     out_warnings: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    """Process a single JPEG file and return a record dict (or None if skipped)."""
+    """Process a single photo file and return a record dict (or None if skipped)."""
     warnings: list[dict[str, Any]] = []
     conflicts: list[dict[str, Any]] = []
     all_warnings: list[dict[str, Any]] = []
@@ -326,7 +242,7 @@ def _process_jpeg(
     seen_shas.add(content_hash)
 
     # --- Open with Pillow and extract EXIF (shared with re-derivation) ---
-    exif_facts, exif_conflicts, exif_warnings = _extract_exif_facts(file_path, rel_path)
+    exif_facts, exif_conflicts, exif_warnings = extract_exif_facts(file_path, rel_path)
     camera_make = exif_facts["camera_make"]
     camera_model = exif_facts["camera_model"]
     orientation = exif_facts["orientation"]
@@ -411,10 +327,18 @@ def _process_jpeg(
     src_record_id = f"photo_{content_hash_prefix}"
     src_ref = f"source://media.photo_timeline/{content_hash_prefix}"
 
+    # --- Media type + canonical extension (HEIC/HEIF keep their native form) ---
+    guessed_media_type = guess_media_content_type(file_path)
+    if guessed_media_type and guessed_media_type.startswith("image/"):
+        media_type = guessed_media_type
+    else:
+        media_type = "image/jpeg"
+    target_ext = canonical_photo_extension(media_type, rel_path)
+
     # --- Build attachment ---
     if date:
         year, month, _day = date.split("-")
-        att_target = f"attachments/{year}/{month}/import_{content_hash_prefix}.jpg"
+        att_target = f"attachments/{year}/{month}/import_{content_hash_prefix}{target_ext}"
     else:
         # Unresolved: target deferred until the user resolves the date.
         att_target = ""
@@ -425,7 +349,7 @@ def _process_jpeg(
         "source_sha256": content_hash,
         "source_rel_path": rel_path,
         "target_rel_path": att_target,
-        "media_type": "image/jpeg",
+        "media_type": media_type,
         "size_bytes": len(file_bytes),
         "copy_mode": "copy",
     }
@@ -438,7 +362,7 @@ def _process_jpeg(
         "size_bytes": len(file_bytes),
         "source_rel_path": rel_path,
         "source_ref": src_ref,
-        "media_type": "image/jpeg",
+        "media_type": media_type,
         "capture_time": {
             "value": capture_time_iso,
             "source_tag": capture_source_tag,
@@ -525,8 +449,18 @@ def _normalize_conflict(conflict: dict[str, Any]) -> dict[str, Any]:
 
 def _decode_exif_text(value: Any) -> str:
     """Decode common EXIF text values without leaking Python bytes reprs."""
-    if value is None:
-        return ""
-    if isinstance(value, bytes):
-        return value.decode("utf-8", errors="replace").strip()
-    return str(value).strip()
+    return decode_exif_text(value)
+
+
+# Re-export the shared helpers for backward compatibility within the ingest
+# package (some callers/tests imported them from this adapter module).
+__all__ = [
+    "ADAPTER_ID",
+    "ADAPTER_VERSION",
+    "canonicalize_gps",
+    "compute_metadata_hash",
+    "decode_exif_text",
+    "parse_capture_time",
+    "rederive_source_facts",
+    "scan_photo_directory",
+]

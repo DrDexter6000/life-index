@@ -27,6 +27,14 @@ class TestLooksLikeFilePath:
         assert looks_like_file_path("image.png") is True
         assert looks_like_file_path("image.gif") is True
 
+    def test_heic_heif_extensions(self):
+        """iPhone HEIC/HEIF extensions should return True"""
+        from tools.write_journal.attachments import looks_like_file_path
+
+        assert looks_like_file_path("image.heic") is True
+        assert looks_like_file_path("image.heif") is True
+        assert looks_like_file_path("IMG_0001.HEIC") is True
+
     def test_valid_video_extensions(self):
         """Valid video extensions should return True"""
         from tools.write_journal.attachments import looks_like_file_path
@@ -477,6 +485,36 @@ class TestProcessAttachments:
         assert copied_file.exists()
         assert result[0]["content_type"] == "video/mp4"
         assert result[0]["size"] == len("test content")
+
+    def test_heic_and_heif_attachment_content_types(self, tmp_path):
+        """HEIC/HEIF attachments keep native filenames and typed content types."""
+        from tools.write_journal.attachments import process_attachments
+
+        heic_file = tmp_path / "IMG_0001.HEIC"
+        heic_file.write_bytes(b"heic-bytes")
+        heif_file = tmp_path / "IMG_0002.heif"
+        heif_file.write_bytes(b"heif-bytes")
+
+        att_dir = tmp_path / "attachments"
+        with patch(
+            "tools.write_journal.attachments.get_attachments_dir",
+            return_value=att_dir,
+        ):
+            result = process_attachments(
+                attachments=[
+                    {"source_path": str(heic_file), "description": ""},
+                    {"source_path": str(heif_file), "description": ""},
+                ],
+                date_str="2026-09-06",
+                dry_run=True,
+            )
+
+        by_name = {entry["filename"]: entry for entry in result}
+        assert by_name["IMG_0001.HEIC"]["content_type"] == "image/heic"
+        assert by_name["IMG_0002.heif"]["content_type"] == "image/heif"
+        assert by_name["IMG_0001.HEIC"]["rel_path"] == (
+            "../../../attachments/2026/09/IMG_0001.HEIC"
+        )
 
     def test_rename_duplicate_files(self, tmp_path):
         """Duplicate target filenames should be renamed with counter suffix"""

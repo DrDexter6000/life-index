@@ -8,7 +8,6 @@ import os
 import re
 import shutil
 import asyncio
-import mimetypes
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -16,6 +15,7 @@ from typing import Any, Dict, List, Optional, Sequence
 
 from ..lib.paths import get_attachments_dir
 from ..lib.logger import get_logger
+from ..lib.photo_exif import guess_media_content_type
 from ..lib.url_download import download_url
 
 from .utils import get_year_month, convert_path_for_platform
@@ -61,7 +61,7 @@ def _remove_staging_root(stage_root: Path | None) -> list[str]:
 
 
 def _get_attachment_metadata(file_path: str) -> dict[str, Any]:
-    content_type, _ = mimetypes.guess_type(file_path)
+    content_type = guess_media_content_type(file_path)
     size: int | None = None
     try:
         size = os.path.getsize(file_path)
@@ -101,6 +101,8 @@ def looks_like_file_path(path: str) -> bool:
             "pptx",
             "jpg",
             "jpeg",
+            "heic",
+            "heif",
             "png",
             "gif",
             "bmp",

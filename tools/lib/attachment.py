@@ -7,10 +7,11 @@ Life Index - Attachment Utilities
 支持写入输入 (write_input) 和已存储元数据 (stored_metadata) 两种模式。
 """
 
-import mimetypes
 import re
 from pathlib import Path
 from typing import Any, Literal
+
+from tools.lib.photo_exif import guess_media_content_type
 
 # A reference carrying a URL scheme (http:, https:, data:, ...) addresses
 # something outside the archive by definition; it is not a file reference.
@@ -113,8 +114,7 @@ def _normalize_attachment_write_input(attachment: Any) -> dict[str, Any] | None:
 
 
 def _guess_attachment_content_type(path: str) -> str | None:
-    content_type, _ = mimetypes.guess_type(path)
-    return content_type
+    return guess_media_content_type(path)
 
 
 def _normalize_attachment_stored_metadata(attachment: Any) -> dict[str, Any] | None:

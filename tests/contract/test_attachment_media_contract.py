@@ -52,6 +52,17 @@ def _seed_bytes(data_dir: Path, rel_path: str, content: bytes) -> Path:
     return path
 
 
+def _seed_heic(data_dir: Path, rel_path: str, size: tuple[int, int] = (320, 240)) -> Path:
+    import pillow_heif
+
+    pillow_heif.register_heif_opener()
+    path = data_dir / "attachments" / rel_path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    image = Image.new("RGB", size, color=(20, 120, 220))
+    image.save(path, format="HEIF")
+    return path
+
+
 def test_media_preview_file_export_returns_headers_for_non_ascii_filename(
     tmp_path: Path,
 ) -> None:
@@ -237,3 +248,68 @@ def test_media_rejects_invalid_range_without_writing_output(tmp_path: Path) -> N
     assert result.returncode != 0
     assert not output.exists()
     assert json.loads(result.stderr)["error"]["code"] == "ATTACHMENT_RANGE_INVALID"
+
+
+def test_media_heic_original_streams_raw_bytes_with_heic_content_type(
+    tmp_path: Path,
+) -> None:
+    data_dir = tmp_path / "Life-Index"
+    source = _seed_heic(data_dir, "2026/09/iphone.heic")
+    source_bytes = source.read_bytes()
+    metadata = tmp_path / "heic-original.json"
+
+    result = _run_attachment_bytes(
+        data_dir,
+        "media",
+        "attachments/2026/09/iphone.heic",
+        "--variant",
+        "original",
+        "--metadata-output",
+        str(metadata),
+        "--output",
+        "-",
+    )
+
+    assert result.returncode == 0, result.stderr.decode("utf-8", errors="replace")
+    assert result.stdout == source_bytes
+    payload = json.loads(metadata.read_text(encoding="utf-8"))
+    assert payload["success"] is True
+    assert payload["schema_version"] == "m17.attachment-media.v1"
+    data = payload["data"]
+    assert data["variant"] == "original"
+    assert data["content_type"] == "image/heic"
+    assert data["headers"]["Content-Type"] == "image/heic"
+    assert data["stream"]["status_code"] == 200
+    assert data["size"] == len(source_bytes)
+
+
+def test_media_heic_thumbnail_and_preview_render_jpeg(tmp_path: Path) -> None:
+    data_dir = tmp_path / "Life-Index"
+    _seed_heic(data_dir, "2026/09/iphone.heic", size=(640, 480))
+
+    for variant, max_px in (("thumbnail", 160), ("preview", 400)):
+        output = tmp_path / f"{variant}.jpg"
+        result = _run_attachment_text(
+            data_dir,
+            "media",
+            "attachments/2026/09/iphone.heic",
+            "--variant",
+            variant,
+            "--max-px",
+            str(max_px),
+            "--output",
+            str(output),
+        )
+
+        assert result.returncode == 0, f"stdout: {result.stdout}\nstderr: {result.stderr}"
+        payload = json.loads(result.stdout)
+        assert payload["schema_version"] == "m17.attachment-media.v1"
+        data = payload["data"]
+        assert data["variant"] == variant
+        assert data["content_type"] == "image/jpeg"
+        assert data["headers"]["Content-Type"] == "image/jpeg"
+        assert int(data["headers"]["Content-Length"]) == output.stat().st_size
+        assert output.read_bytes()[:2] == b"\xff\xd8"
+        with Image.open(output) as rendered:
+            assert rendered.format == "JPEG"
+            assert max(rendered.size) <= max_px

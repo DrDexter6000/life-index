@@ -2109,9 +2109,11 @@ inferred、指针或 hand 来源（存储语法见 ARCHITECTURE §4.1）。新�
 life-index attachment --info <path>
 life-index attachment --export <path>
 life-index attachment media <path> [--variant thumbnail|preview|original] [--max-px N] [--output PATH|-]
+life-index attachment inspect <path> [--json]
 python -m tools attachment --info <path>
 python -m tools attachment --export <path>
 python -m tools attachment media <path> [--variant thumbnail|preview|original] [--max-px N] [--output PATH|-]
+python -m tools attachment inspect <path> [--json]
 python -m tools.attachment media <path> [--variant thumbnail|preview|original] [--max-px N] [--output PATH|-]
 ```
 
@@ -2130,6 +2132,11 @@ python -m tools.attachment media <path> [--variant thumbnail|preview|original] [
 
 绝对路径、空路径、NUL 字节、以及会逃逸出 `attachments/` 根目录的路径遍历输入必须被拒绝。
 
+`--info` / `--export` 的 `content_type` 通过共享的媒体类型映射解析：`.heic` →
+`image/heic`、`.heif` → `image/heif`（不依赖宿主 OS 的 MIME 数据库），其余常见图片
+扩展名（`.jpg`/`.jpeg`/`.png`/`.webp`/`.gif`/`.bmp`/`.svg`/`.tif`/`.tiff`）同样显式映射，
+未知扩展名回退到系统 `mimetypes`。
+
 ### Media raw/file-export contract
 
 `attachment media` 是面向 GUI/backend 与 host agent 的 raw bytes 媒体契约。
@@ -2141,6 +2148,7 @@ thumbnail/preview/original 的 file-export 或 stdout streaming，避免把新�
 life-index attachment media attachments/2026/05/photo.png --variant thumbnail --output thumb.png
 life-index attachment media attachments/2026/05/photo.png --variant preview --max-px 1400 --output preview.png
 life-index attachment media attachments/2026/05/video.mp4 --variant original --range bytes=0-1023 --output -
+life-index attachment media attachments/2026/09/iphone.heic --variant thumbnail --output thumb.jpg
 ```
 
 参数：
@@ -2212,6 +2220,100 @@ source directory. The cache key includes the attachment reference, source
 content hash, source size/mtime, variant, max-px, output format, and
 implementation version, so source changes invalidate cached derivatives.
 
+HEIC/HEIF（`.heic` / `.heif`）是原生支持的图片附件（依赖 `pillow-heif`）：
+
+- `original` 原样流式输出存储的 `.heic` / `.heif` 字节，`Content-Type` 为
+  `image/heic` / `image/heif`（仍支持 `--range`）；
+- `thumbnail` / `preview` 通过 `pillow-heif` 解码，输出浏览器可渲染的 JPEG 衍生图
+  （`Content-Type: image/jpeg`，缓存文件扩展名 `.jpg`）；
+- `pillow-heif` 不可用且没有可复用的衍生图缓存时，解码请求以
+  `ATTACHMENT_DECODE_FAILED`（`HEIC/HEIF decoding requires pillow-heif.`）失败。
+
+### Single-image EXIF probe（`attachment inspect`）
+
+`life-index attachment inspect <path> [--json]` 是严格只读的单图 EXIF / 元数据探针，
+同时适用于已归档附件与本地图片文件。它不写 journal、不复制文件、不写媒体衍生图缓存；
+输出始终为 JSON（`--json` 作为兼容标志被接受，无额外效果）。
+
+```bash
+life-index attachment inspect attachments/2026/09/photo.heic
+life-index attachment inspect ./photo.heic --json
+life-index attachment inspect /Users/me/Photos/IMG_0001.jpg
+```
+
+路径解析规则：
+
+- 空路径或包含 NUL 字节 → `ATTACHMENT_PATH_INVALID`；
+- 绝对路径（POSIX `/...`、UNC `//...`、Windows 盘符 `C:/...` 或 `C:\...`）→
+  `scope = "local"`、`rel_path = null`；文件不存在为 `ATTACHMENT_NOT_FOUND`，不是文件
+  为 `ATTACHMENT_NOT_FILE`；
+- 相对路径：先尝试在 Life Index `attachments/` 归档内查找（受限；除非是 frontmatter
+  规范形式 `../../../attachments/...`，否则拒绝逃逸归档的遍历）；找到已存在文件时
+  `scope = "archive"`、`rel_path = "attachments/..."`。否则回退到相对当前工作目录的本地
+  文件（如 `./photo.heic`、`photos/shot.jpg`），存在则 `scope = "local"`、
+  `rel_path = null`（目录为 `ATTACHMENT_NOT_FILE`）；两者都不存在返回
+  `ATTACHMENT_NOT_FOUND`。
+
+成功 envelope（`schema_version = "m18.attachment-inspect.v1"`）：
+
+```json
+{
+  "success": true,
+  "schema_version": "m18.attachment-inspect.v1",
+  "data": {
+    "file": {
+      "scope": "local",
+      "rel_path": null,
+      "filename": "iphone.heic",
+      "extension": ".heic",
+      "content_type": "image/heic",
+      "size": 12345,
+      "sha256": "hex-encoded-sha256"
+    },
+    "image": {
+      "is_image": true,
+      "decodable": true,
+      "format": "HEIF",
+      "width": 24,
+      "height": 32,
+      "heif_decoder_available": true
+    },
+    "exif": {
+      "has_exif": true,
+      "exif_readable": true,
+      "exif_stripped_suspected": false,
+      "capture_time_iso": "2026-09-06T13:28:45",
+      "capture_date": "2026-09-06",
+      "capture_source_tag": "DateTimeOriginal",
+      "timezone_authority": "exif_offset",
+      "offset": "+08:00",
+      "gps": {
+        "latitude": 29.5625,
+        "longitude": 106.55333333333333,
+        "altitude": 250.0,
+        "source": "exif.GPSInfo"
+      },
+      "camera_make": "Apple",
+      "camera_model": "iPhone 15 Pro",
+      "orientation": 1,
+      "orientation_hint": "normal"
+    },
+    "conflicts": [],
+    "warnings": []
+  },
+  "error": null
+}
+```
+
+`image.format` 来自 Pillow（`.heic` / `.heif` 解码后为 `HEIF`）。`exif` 中的 capture
+time 与 GPS 字段复用 `media.photo_timeline` 的 EXIF 权威规则（配对 offset、不借用
+兄弟 tag、不换算 UTC）。当可解码的照片格式（`JPEG` / `HEIF` / `TIFF` / `WEBP`）
+没有 EXIF（`not has_exif`）或 `capture_time_iso == null` 且 `exif_tag_count == 0`
+时，`exif_stripped_suspected = true`，并在 `warnings[]` 中附加
+`PHOTO_EXIF_STRIPPED_SUSPECTED` warning。损坏或无法解码的文件不会抛异常：
+`image.decodable = false`，`warnings[]` 携带 `PHOTO_EXIF_UNREADABLE`，
+`conflicts[]` 携带 `PHOTO_CAPTURE_TIME_MISSING`。
+
 ### 返回值
 
 `--info`：
@@ -2259,9 +2361,9 @@ implementation version, so source changes invalidate cached derivatives.
 
 | code | 说明 |
 |------|------|
-| `ATTACHMENT_PATH_INVALID` | 路径为空、绝对路径、包含 NUL、路径遍历，或解析后不在 `attachments/` 根目录内 |
-| `ATTACHMENT_NOT_FOUND` | 附件文件不存在 |
-| `ATTACHMENT_NOT_FILE` | 附件引用不是文件 |
+| `ATTACHMENT_PATH_INVALID` | 路径为空、包含 NUL、路径遍历，或解析后不在 `attachments/` 根目录内（`--info`/`--export`/`media` 亦拒绝绝对路径；`inspect` 接受绝对本地路径） |
+| `ATTACHMENT_NOT_FOUND` | 附件或本地文件不存在 |
+| `ATTACHMENT_NOT_FILE` | 附件引用或本地路径不是文件 |
 | `ATTACHMENT_READ_FAILED` | 读取附件时发生 OS 错误 |
 | `ATTACHMENT_UNSUPPORTED_MEDIA` | 请求 thumbnail/preview 但附件不是支持的图片媒体 |
 | `ATTACHMENT_DECODE_FAILED` | 图片媒体解码失败 |
@@ -2273,9 +2375,10 @@ implementation version, so source changes invalidate cached derivatives.
 
 `attachment --info` and `attachment --export` emit top-level
 `schema_version = "m16.attachment.v0"`. `attachment media` emits
-`schema_version = "m17.attachment-media.v1"`. Top-level fields and `data` field
-names are stable; additive metadata fields may be added without a version bump.
-A version bump will accompany any backward-incompatible payload change.
+`schema_version = "m17.attachment-media.v1"`. `attachment inspect` emits
+`schema_version = "m18.attachment-inspect.v1"`. Top-level fields and `data`
+field names are stable; additive metadata fields may be added without a version
+bump. A version bump will accompany any backward-incompatible payload change.
 
 ---
 
@@ -3161,9 +3264,11 @@ run、查询 status、触发 rollback，不能直接写 `Journals/` 或 `attachm
 | source | 输入 | 状态 | 说明 |
 |---|---|---|---|
 | `fixture.import_records` | fixture JSON | Tranche A stable | contract tests 和后续 adapter 对齐用 fixture adapter |
-| `media.photo_timeline` | 本地 JPEG 目录 | Tranche B additive | 通过 Pillow 读取 JPEG EXIF，生成照片 timeline import proposals |
+| `media.photo_timeline` | 本地 JPEG/HEIC/HEIF 目录 | Tranche B additive | 通过 Pillow（及 `pillow-heif`）读取 JPEG/HEIC/HEIF EXIF，生成照片 timeline import proposals |
 
-`media.photo_timeline` 支持 `.jpg` / `.jpeg`。它提取 capture time、GPS
+`media.photo_timeline` 支持 `.jpg` / `.jpeg`，并在 `pillow-heif` 可注册时原生支持
+`.heic` / `.heif`（保留原始字节、`.heic` / `.heif` 目标扩展名与
+`image/heic` / `image/heif` media type）。它提取 capture time、GPS
 （可选）、camera make/model（可选）、orientation、content SHA-256、
 size、media type，并生成 deterministic journal + attachment proposal。
 `import plan` 不写 durable data，不暴露绝对 source path；attachment 中的
@@ -3283,7 +3388,7 @@ JSON，不写 journal、attachment、ledger、manifest 或 index。
 | `PHOTO_CAMERA_MISSING` | warning | yes | make/model metadata 缺失 |
 | `PHOTO_ORIENTATION_MISSING` | warning | yes | orientation tag 缺失 |
 | `PHOTO_UNSUPPORTED_FILE_SKIPPED` | warning | yes | 当前 tranche 不支持的文件被跳过 |
-| `PHOTO_UNSUPPORTED_FORMAT` | warning | no | `.heic` / `.heif` 等明确不支持的格式（preview unavailable），不静默跳过；额外携带安全字段 `format`（如 `.heic`）与 `preview_available=false`，供 GUI 如实展示该限制 |
+| `PHOTO_UNSUPPORTED_FORMAT` | warning | no | 明确不支持的相机 RAW 格式（如 `.dng` / `.cr2` / `.cr3` / `.nef` / `.arw` / `.raf` / `.orf` / `.rw2`），以及 `pillow-heif` 不可用时的 `.heic` / `.heif`（preview unavailable），不静默跳过；额外携带安全字段 `format`（如 `.dng` 或 `.heic`）与 `preview_available=false`，供 GUI 如实展示该限制 |
 | `PHOTO_EXIF_UNREADABLE` | warning | yes | EXIF 无法读取，adapter 会降级并同时输出缺失 capture time conflict |
 | `PHOTO_CAPTURE_TIME_MISSING` | conflict | no | 没有可信 capture date；阻塞 run |
 | `PHOTO_CAPTURE_TIME_AMBIGUOUS` | conflict | no | 多个日期来源冲突；阻塞 run |
@@ -3563,9 +3668,14 @@ attachment 被取消选择，不创建空 journal）、`stale`（批次准备时
   `target_rel_path == ""`，停留在显式 `pending` 区域且不可运行，直到用户给出
   `user_confirmed` 解析；EXIF 冲突仍被如实记录。
 
-`media.photo_timeline` 现支持 JPEG/`.jpg`/`.jpeg`；`.heic` / `.heif` 明确
-unsupported：发出 `PHOTO_UNSUPPORTED_FORMAT` warning 且标记 preview unavailable，
-不静默跳过。adapter 递归只读扫描源目录，跳过 symlink / junction / reparse
+`media.photo_timeline` 现支持 JPEG/`.jpg`/`.jpeg`，并在 `pillow-heif` 可注册时原生
+支持 HEIC/HEIF/`.heic`/`.heif`（保留原始字节、原生扩展名、`image/heic` /
+`image/heif` media type 与 EXIF capture time）；日期解析（unresolved proposal 的
+`user_confirmed` / `import confirm --edit`）同样通过共享的 canonical extension 规则
+保留 `.heic` / `.heif`，不会改名为 `.jpg`。明确不支持的相机 RAW（`.dng` / `.cr2` 等）
+以及 `pillow-heif` 不可用时的 `.heic` / `.heif` 发出 `PHOTO_UNSUPPORTED_FORMAT`
+warning（`runnable=false`、携带 `format` 与 `preview_available=false`），不静默跳过。
+adapter 递归只读扫描源目录，跳过 symlink / junction / reparse
 point、root escape 与目录循环；按精确字节哈希。精确 content SHA-256 去重：同名
 不同内容保留为独立记录。rescan 的去重集合包含两类来源（read-only）：
 
@@ -3716,8 +3826,9 @@ per-parent lock 内 reconcile + capture 后，按持久化 plan 顺序、以 **l
 `queue_revision`。收敛后重复读为稳定 no-write（ledger 不变）。
 
 **Restart-safe 顶层 plan-warning 投影**：响应还携带 `warnings[]`——持久化 review-plan
-顶层 scan-level warning（如 `.heic` / `.heif` 的 `PHOTO_UNSUPPORTED_FORMAT`，标记 photo
-unsupported 且 preview unavailable）的投影。这些 warning 在 `import plan` 阶段由 adapter
+顶层 scan-level warning（如不支持的相机 RAW `.dng`/`.cr2` 或无 `pillow-heif` 时的
+`.heic`/`.heif` 所发出的 `PHOTO_UNSUPPORTED_FORMAT`，标记 photo unsupported 且 preview
+unavailable）的投影。这些 warning 在 `import plan` 阶段由 adapter
 产生、随 review-plan 落盘；GUI/CLI 重启后 `import review` 每次都从持久化 plan 重新读
 回并如实披露，**绝不静默遗漏**受影响的照片。投影只走显式安全 allowlist：`code` /
 `severity` / `runnable` / `format` / `preview_available`——**绝不**投影 adapter `message`

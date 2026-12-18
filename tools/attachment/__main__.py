@@ -7,7 +7,6 @@ import argparse
 import base64
 import hashlib
 import json
-import mimetypes
 import re
 import sys
 from dataclasses import dataclass
@@ -15,10 +14,17 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import quote
 
+from tools.lib import photo_exif
 from tools.lib.paths import ValidationModeDataDirError, get_attachments_dir, get_cache_dir
+from tools.lib.photo_exif import (
+    HEIF_EXTENSIONS,
+    guess_media_content_type,
+    inspect_image_file,
+)
 
 SCHEMA_VERSION = "m16.attachment.v0"
 MEDIA_SCHEMA_VERSION = "m17.attachment-media.v1"
+INSPECT_SCHEMA_VERSION = "m18.attachment-inspect.v1"
 MEDIA_CACHE_VERSION = "v1"
 DEFAULT_THUMBNAIL_MAX_PX = 160
 DEFAULT_PREVIEW_MAX_PX = 1400
@@ -52,7 +58,14 @@ def _json_error(code: str, message: str) -> dict[str, Any]:
 
 
 def _print_json(payload: dict[str, Any]) -> None:
-    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    text = json.dumps(payload, ensure_ascii=False, indent=2)
+    buffer = getattr(sys.stdout, "buffer", None)
+    if buffer is not None:
+        # Always emit UTF-8 JSON, independent of the host console locale.
+        buffer.write(text.encode("utf-8") + b"\n")
+        buffer.flush()
+        return
+    sys.stdout.write(text + "\n")
 
 
 def _media_json_success(data: dict[str, Any]) -> dict[str, Any]:
@@ -73,10 +86,30 @@ def _media_json_error(code: str, message: str) -> dict[str, Any]:
     }
 
 
+def _inspect_json_success(data: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "success": True,
+        "schema_version": INSPECT_SCHEMA_VERSION,
+        "data": data,
+        "error": None,
+    }
+
+
+def _inspect_json_error(code: str, message: str) -> dict[str, Any]:
+    return {
+        "success": False,
+        "schema_version": INSPECT_SCHEMA_VERSION,
+        "data": None,
+        "error": {"code": code, "message": message},
+    }
+
+
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     raw_args = list(sys.argv[1:] if argv is None else argv)
     if raw_args and raw_args[0] == "media":
         return _parse_media_args(raw_args[1:])
+    if raw_args and raw_args[0] == "inspect":
+        return _parse_inspect_args(raw_args[1:])
 
     parser = argparse.ArgumentParser(
         prog="life-index attachment",
@@ -92,6 +125,9 @@ Media variants (thumbnail/preview are deterministic image derivatives):
 
     Run `life-index attachment media --help` for the full media option list
     and error codes.
+
+Single-image EXIF probe (read-only, local or archived path):
+    life-index attachment inspect <path> [--json]
         """,
     )
     action = parser.add_mutually_exclusive_group(required=True)
@@ -177,6 +213,50 @@ Error codes (error.code in the JSON envelope):
     return args
 
 
+def _parse_inspect_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="life-index attachment inspect",
+        description=(
+            "Read-only single-image EXIF/metadata probe for an archived attachment "
+            "or a local file path."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+The probe never writes to disk and never writes the attachment media cache.
+JSON output is always on stdout (--json is accepted as a no-op compatibility flag).
+
+Path resolution:
+    - absolute local paths (POSIX, UNC, Windows drive) inspect that local file;
+    - relative paths first resolve inside the Life Index attachments/ archive;
+    - otherwise a locally-existing relative path inspects that local file.
+
+Examples:
+    life-index attachment inspect attachments/2026/09/photo.heic
+    life-index attachment inspect ./photo.heic --json
+    life-index attachment inspect /Users/me/Photos/IMG_0001.jpg
+
+Error codes (error.code in the JSON envelope):
+    ATTACHMENT_PATH_INVALID        empty, NUL byte, or archive traversal
+    ATTACHMENT_NOT_FOUND           the file does not exist
+    ATTACHMENT_NOT_FILE            the reference is not a file
+    ATTACHMENT_READ_FAILED         OS error while reading the file
+    ATTACHMENT_DATA_DIR_INVALID    validation mode or data-dir boundary refusal
+        """,
+    )
+    parser.add_argument(
+        "path",
+        help="Archived attachment reference or local image path to inspect.",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Compatibility flag; output is always JSON.",
+    )
+    args = parser.parse_args(argv)
+    args.inspect = True
+    return args
+
+
 def _resolve_attachment_ref(raw_ref: str) -> tuple[Path, str]:
     normalized = raw_ref.strip().replace("\\", "/")
     if not normalized:
@@ -232,13 +312,123 @@ def _resolve_attachment_ref(raw_ref: str) -> tuple[Path, str]:
     return candidate, "attachments/" + "/".join(parts)
 
 
+def _looks_like_absolute_path(raw_ref: str) -> bool:
+    normalized = raw_ref.replace("\\", "/")
+    if normalized.startswith("/"):
+        return True
+    return bool(re.match(r"^[A-Za-z]:/", normalized))
+
+
+def _archive_candidate_parts(normalized: str) -> list[str] | None:
+    parts = [part for part in PurePosixPath(normalized).parts if part not in ("", ".")]
+    if "attachments" in parts:
+        tail = parts[parts.index("attachments") + 1 :]
+        if any(part == ".." for part in tail):
+            raise AttachmentContractError(
+                "ATTACHMENT_PATH_INVALID",
+                "Attachment path must stay inside the Life Index attachments directory.",
+            )
+        return tail or None
+    if "attachments" not in parts and any(part == ".." for part in parts):
+        raise AttachmentContractError(
+            "ATTACHMENT_PATH_INVALID",
+            "Attachment path must stay inside the Life Index attachments directory.",
+        )
+    return parts or None
+
+
+def _find_archive_file(normalized: str) -> tuple[Path, str] | None:
+    parts = _archive_candidate_parts(normalized)
+    if not parts:
+        return None
+    root = get_attachments_dir().resolve()
+    candidate = root.joinpath(*parts).resolve()
+    try:
+        candidate.relative_to(root)
+    except ValueError as exc:
+        raise AttachmentContractError(
+            "ATTACHMENT_PATH_INVALID",
+            "Attachment path resolves outside the Life Index attachments directory.",
+        ) from exc
+    if candidate.is_file():
+        return candidate, "attachments/" + "/".join(parts)
+    return None
+
+
+def _resolve_inspect_ref(raw_ref: str) -> tuple[Path, str, str | None]:
+    """Resolve an ``attachment inspect`` path to ``(path, scope, rel_path)``.
+
+    Absolute local paths inspect the local file directly. Relative paths first
+    attempt a confined archive lookup inside ``attachments/`` and fall back to a
+    locally-existing relative file. Purely read-only; never creates directories.
+    """
+    stripped = raw_ref.strip()
+    if not stripped:
+        raise AttachmentContractError(
+            "ATTACHMENT_PATH_INVALID",
+            "Attachment path is empty.",
+        )
+    if "\x00" in raw_ref or "\x00" in stripped:
+        raise AttachmentContractError(
+            "ATTACHMENT_PATH_INVALID",
+            "Attachment path contains a NUL byte.",
+        )
+
+    if _looks_like_absolute_path(stripped):
+        local = Path(stripped)
+        if not local.exists():
+            raise AttachmentContractError("ATTACHMENT_NOT_FOUND", "File was not found.")
+        if not local.is_file():
+            raise AttachmentContractError(
+                "ATTACHMENT_NOT_FILE",
+                "Path does not point to a file.",
+            )
+        return local, "local", None
+
+    normalized = stripped.replace("\\", "/")
+    archive = _find_archive_file(normalized)
+    if archive is not None:
+        path, rel_path = archive
+        return path, "archive", rel_path
+
+    local = Path(stripped)
+    if local.exists():
+        if not local.is_file():
+            raise AttachmentContractError(
+                "ATTACHMENT_NOT_FILE",
+                "Path does not point to a file.",
+            )
+        return local, "local", None
+    raise AttachmentContractError("ATTACHMENT_NOT_FOUND", "File was not found.")
+
+
+def _inspect_payload(path: Path, scope: str, rel_path: str | None) -> dict[str, Any]:
+    stat = path.stat()
+    probe = inspect_image_file(path, rel_label=rel_path or path.name)
+    return {
+        "file": {
+            "scope": scope,
+            "rel_path": rel_path,
+            "filename": path.name,
+            "extension": path.suffix.lower(),
+            "content_type": _guess_content_type(path),
+            "size": stat.st_size,
+            "sha256": _sha256_file(path),
+        },
+        "image": probe["image"],
+        "exif": probe["exif"],
+        "conflicts": probe["conflicts"],
+        "warnings": probe["warnings"],
+    }
+
+
 def _metadata(path: Path, rel_path: str) -> dict[str, Any]:
-    content_type, _ = mimetypes.guess_type(path.name)
+    content_type = _guess_content_type(path)
     stat = path.stat()
     return {
         "rel_path": rel_path,
         "filename": path.name,
-        "content_type": content_type or "application/octet-stream",
+        "content_type": content_type,
         "size": stat.st_size,
     }
 
@@ -287,8 +477,7 @@ def _sha256_file(path: Path) -> str:
 
 
 def _guess_content_type(path: Path) -> str:
-    content_type, _ = mimetypes.guess_type(path.name)
-    return content_type or "application/octet-stream"
+    return guess_media_content_type(path) or "application/octet-stream"
 
 
 def _max_px_for_variant(variant: str, requested: int | None) -> int | None:
@@ -329,6 +518,8 @@ def _cache_key(
 
 def _image_output_format(source_path: Path, image_format: str | None) -> tuple[str, str, str]:
     normalized = (image_format or "").upper()
+    if normalized in {"HEIF", "HEIC"}:
+        return "JPEG", ".jpg", "image/jpeg"
     if normalized in {"JPEG", "JPG"}:
         return "JPEG", ".jpg", "image/jpeg"
     if normalized == "PNG":
@@ -337,6 +528,8 @@ def _image_output_format(source_path: Path, image_format: str | None) -> tuple[s
         return "WEBP", ".webp", "image/webp"
 
     guessed = _guess_content_type(source_path)
+    if guessed in {"image/heic", "image/heif"}:
+        return "JPEG", ".jpg", "image/jpeg"
     if guessed == "image/jpeg":
         return "JPEG", ".jpg", "image/jpeg"
     if guessed == "image/png":
@@ -395,6 +588,17 @@ def _render_image_variant(path: Path, rel_path: str, variant: str, max_px: int) 
             "ATTACHMENT_DECODE_FAILED",
             "Pillow is required to decode image media variants.",
         ) from exc
+
+    is_heif_source = source_type in {"image/heic", "image/heif"} or (
+        path.suffix.lower() in HEIF_EXTENSIONS
+    )
+    if is_heif_source and not (
+        photo_exif.register_heif_support() and photo_exif.is_heif_available()
+    ):
+        raise AttachmentContractError(
+            "ATTACHMENT_DECODE_FAILED",
+            "HEIC/HEIF decoding requires pillow-heif.",
+        )
 
     try:
         with Image.open(path) as opened:
@@ -677,11 +881,40 @@ def _run_media(args: argparse.Namespace) -> None:
         _print_json(payload)
 
 
+def _run_inspect(args: argparse.Namespace) -> None:
+    source_path, scope, rel_path = _resolve_inspect_ref(args.path)
+    _print_json(_inspect_json_success(_inspect_payload(source_path, scope, rel_path)))
+
+
+def _error_payload(mode: str, code: str, message: str) -> dict[str, Any]:
+    if mode == "media":
+        return _media_json_error(code, message)
+    if mode == "inspect":
+        return _inspect_json_error(code, message)
+    return _json_error(code, message)
+
+
+def _emit_error(args: argparse.Namespace, code: str, message: str) -> None:
+    mode = (
+        "media"
+        if getattr(args, "media", False)
+        else ("inspect" if getattr(args, "inspect", False) else "legacy")
+    )
+    payload = _error_payload(mode, code, message)
+    if mode == "media":
+        print(json.dumps(payload, ensure_ascii=False), file=sys.stderr)
+    else:
+        _print_json(payload)
+
+
 def main(argv: list[str] | None = None) -> None:
     args = _parse_args(argv)
     try:
         if getattr(args, "media", False):
             _run_media(args)
+            return
+        if getattr(args, "inspect", False):
+            _run_inspect(args)
             return
 
         raw_ref = args.info or args.export
@@ -692,37 +925,13 @@ def main(argv: list[str] | None = None) -> None:
             payload = _json_success(_metadata(path, rel_path))
         _print_json(payload)
     except AttachmentContractError as exc:
-        if getattr(args, "media", False):
-            print(
-                json.dumps(_media_json_error(exc.code, exc.message), ensure_ascii=False),
-                file=sys.stderr,
-            )
-        else:
-            _print_json(_json_error(exc.code, exc.message))
+        _emit_error(args, exc.code, exc.message)
         sys.exit(1)
     except ValidationModeDataDirError as exc:
-        if getattr(args, "media", False):
-            print(
-                json.dumps(
-                    _media_json_error("ATTACHMENT_DATA_DIR_INVALID", str(exc)),
-                    ensure_ascii=False,
-                ),
-                file=sys.stderr,
-            )
-        else:
-            _print_json(_json_error("ATTACHMENT_DATA_DIR_INVALID", str(exc)))
+        _emit_error(args, "ATTACHMENT_DATA_DIR_INVALID", str(exc))
         sys.exit(2)
     except OSError as exc:
-        if getattr(args, "media", False):
-            print(
-                json.dumps(
-                    _media_json_error("ATTACHMENT_READ_FAILED", str(exc)),
-                    ensure_ascii=False,
-                ),
-                file=sys.stderr,
-            )
-        else:
-            _print_json(_json_error("ATTACHMENT_READ_FAILED", str(exc)))
+        _emit_error(args, "ATTACHMENT_READ_FAILED", str(exc))
         sys.exit(1)
 
 

@@ -31,8 +31,11 @@ from typing import Any
 import pytest
 
 import tools.ingest.review as review
-from tests.contract.test_import_review_package1_contract import _make_jpeg, _make_jpeg_rich
-
+from tests.contract.test_import_review_package1_contract import (
+    _make_heic,
+    _make_jpeg,
+    _make_jpeg_rich,
+)
 
 # ---------------------------------------------------------------------------
 # CLI invocation helpers (subprocess)
@@ -81,8 +84,15 @@ def _err(result: subprocess.CompletedProcess[str]) -> dict[str, Any]:
 
 def _photo_plan(data_dir: Path, input_dir: Path) -> dict[str, Any]:
     return _ok(
-        _run_import(data_dir, "plan", "--source", "media.photo_timeline",
-                    "--input", str(input_dir), "--json")
+        _run_import(
+            data_dir,
+            "plan",
+            "--source",
+            "media.photo_timeline",
+            "--input",
+            str(input_dir),
+            "--json",
+        )
     )["data"]
 
 
@@ -98,37 +108,66 @@ def _edit_file(tmp_path: Path, edit_data: dict[str, Any], name: str = "edit.json
     return p
 
 
-def _confirm(data_dir: Path, plan_data: dict[str, Any], src: Path, tmp_path: Path) -> dict[str, Any]:
-    return _ok(_run_import(
-        data_dir, "confirm", "--plan",
-        str(_plan_file(tmp_path, plan_data, name=f"review_{plan_data['import_id']}.json")),
-        "--source-root", str(src), "--json",
-    ))["data"]
+def _confirm(
+    data_dir: Path, plan_data: dict[str, Any], src: Path, tmp_path: Path
+) -> dict[str, Any]:
+    return _ok(
+        _run_import(
+            data_dir,
+            "confirm",
+            "--plan",
+            str(_plan_file(tmp_path, plan_data, name=f"review_{plan_data['import_id']}.json")),
+            "--source-root",
+            str(src),
+            "--json",
+        )
+    )["data"]
 
 
 def _stage(data_dir: Path, plan_data: dict[str, Any], src: Path, tmp_path: Path) -> dict[str, Any]:
-    return _ok(_run_import(
-        data_dir, "stage", "--plan",
-        str(_plan_file(tmp_path, plan_data, name=f"stage_{plan_data['import_id']}.json")),
-        "--source-root", str(src), "--json",
-    ))["data"]
+    return _ok(
+        _run_import(
+            data_dir,
+            "stage",
+            "--plan",
+            str(_plan_file(tmp_path, plan_data, name=f"stage_{plan_data['import_id']}.json")),
+            "--source-root",
+            str(src),
+            "--json",
+        )
+    )["data"]
 
 
-def _stage_raw(data_dir: Path, plan_data: dict[str, Any], src: Path, tmp_path: Path) -> subprocess.CompletedProcess[str]:
+def _stage_raw(
+    data_dir: Path, plan_data: dict[str, Any], src: Path, tmp_path: Path
+) -> subprocess.CompletedProcess[str]:
     return _run_import(
-        data_dir, "stage", "--plan",
+        data_dir,
+        "stage",
+        "--plan",
         str(_plan_file(tmp_path, plan_data, name=f"stage_{plan_data['import_id']}.json")),
-        "--source-root", str(src), "--json",
+        "--source-root",
+        str(src),
+        "--json",
     )
 
 
-def _edit(data_dir: Path, import_id: str, edit_data: dict[str, Any],
-          expected_queue_revision: int, tmp_path: Path) -> subprocess.CompletedProcess[str]:
+def _edit(
+    data_dir: Path,
+    import_id: str,
+    edit_data: dict[str, Any],
+    expected_queue_revision: int,
+    tmp_path: Path,
+) -> subprocess.CompletedProcess[str]:
     return _run_import(
-        data_dir, "confirm", "--edit",
+        data_dir,
+        "confirm",
+        "--edit",
         str(_edit_file(tmp_path, edit_data, name=f"edit_{import_id}.json")),
-        "--import-id", import_id,
-        "--expected-queue-revision", str(expected_queue_revision),
+        "--import-id",
+        import_id,
+        "--expected-queue-revision",
+        str(expected_queue_revision),
         "--json",
     )
 
@@ -146,9 +185,7 @@ def _status(data_dir: Path, import_id: str) -> dict[str, Any]:
 
 
 def _ledger(data_dir: Path) -> dict[str, Any]:
-    return json.loads(
-        (data_dir / ".life-index" / "import-jobs" / "ledger.json").read_text("utf-8")
-    )
+    return json.loads((data_dir / ".life-index" / "import-jobs" / "ledger.json").read_text("utf-8"))
 
 
 def _save_ledger(data_dir: Path, ledger: dict[str, Any]) -> None:
@@ -159,7 +196,9 @@ def _save_ledger(data_dir: Path, ledger: dict[str, Any]) -> None:
 
 def _review_plan(data_dir: Path, parent_id: str) -> dict[str, Any]:
     return json.loads(
-        (data_dir / ".life-index" / "import-jobs" / parent_id / "review-plan.json").read_text("utf-8")
+        (data_dir / ".life-index" / "import-jobs" / parent_id / "review-plan.json").read_text(
+            "utf-8"
+        )
     )
 
 
@@ -191,7 +230,6 @@ def test_legacy_reconfirm_bumps_queue_and_plan_revision(tmp_path: Path) -> None:
     src = tmp_path / "photos"
     _make_jpeg(src / "shot.jpg", color=(1, 2, 3))
     plan = _photo_plan(data_dir, src)
-    parent_id = plan["import_id"]
     res1 = _confirm(data_dir, plan, src, tmp_path)
     rev1 = res1["queue_revision"]
     plan_rev1 = res1["plan_revision"]
@@ -216,8 +254,7 @@ def test_run_batching_bumps_queue_not_plan(tmp_path: Path) -> None:
     q_before = before["queue_revision"]
     plan_rev_before = before["plan_revision"]
 
-    _ok(_run_import(data_dir, "run", "--import-id", parent_id,
-                    "--source-root", str(src), "--json"))
+    _ok(_run_import(data_dir, "run", "--import-id", parent_id, "--source-root", str(src), "--json"))
     after = _ledger(data_dir)["jobs"][parent_id]
     # state-only run transition bumps queue, never plan_revision
     assert after["queue_revision"] > q_before
@@ -236,8 +273,9 @@ def test_run_stale_only_bumps_queue_once(tmp_path: Path) -> None:
 
     # mutate source -> every proposal stale, no child created
     (src / "shot.jpg").write_bytes(b"changed after confirm")
-    _err(_run_import(data_dir, "run", "--import-id", parent_id,
-                     "--source-root", str(src), "--json"))
+    _err(
+        _run_import(data_dir, "run", "--import-id", parent_id, "--source-root", str(src), "--json")
+    )
     after = _ledger(data_dir)["jobs"][parent_id]
     # stale-only transition is a single atomic parent write -> exactly one bump
     assert after["queue_revision"] == q_before + 1
@@ -252,8 +290,9 @@ def test_child_commit_and_rollback_each_bump_queue(tmp_path: Path) -> None:
     parent_id = plan["import_id"]
     _confirm(data_dir, plan, src, tmp_path)
 
-    run = _ok(_run_import(data_dir, "run", "--import-id", parent_id,
-                          "--source-root", str(src), "--json"))["data"]
+    run = _ok(
+        _run_import(data_dir, "run", "--import-id", parent_id, "--source-root", str(src), "--json")
+    )["data"]
     q_after_commit = _ledger(data_dir)["jobs"][parent_id]["queue_revision"]
 
     # rollback the child -> imported restored to confirmed -> another bump
@@ -293,7 +332,8 @@ def test_intent_crash_replay_never_double_bumps(
     # first confirm -> rev1
     review.confirm_review(
         plan_path=str(_plan_file(tmp_path, plan, "p1.json")),
-        data_dir=data_dir, source_root=str(src),
+        data_dir=data_dir,
+        source_root=str(src),
     )
     q1 = review._read_ledger(data_dir)["jobs"][parent_id].get("queue_revision")
 
@@ -311,7 +351,8 @@ def test_intent_crash_replay_never_double_bumps(
     monkeypatch.setattr(review, "_finalize_review_update", crashing_finalize)
     review.confirm_review(
         plan_path=str(_plan_file(tmp_path, plan, "p2.json")),
-        data_dir=data_dir, source_root=str(src),
+        data_dir=data_dir,
+        source_root=str(src),
     )
     monkeypatch.setattr(review, "_finalize_review_update", original_finalize)
 
@@ -340,8 +381,11 @@ def test_rebind_bumps_only_when_identity_changes(tmp_path: Path) -> None:
     q_before = _ledger(data_dir)["jobs"][parent_id]["queue_revision"]
 
     # rebind the SAME root identity -> no visible change, no bump
-    _ok(_run_import(data_dir, "rebind", "--import-id", parent_id,
-                    "--source-root", str(src), "--json"))
+    _ok(
+        _run_import(
+            data_dir, "rebind", "--import-id", parent_id, "--source-root", str(src), "--json"
+        )
+    )
     assert _ledger(data_dir)["jobs"][parent_id]["queue_revision"] == q_before
 
 
@@ -378,8 +422,16 @@ def test_stage_copies_no_attachment_bytes(tmp_path: Path) -> None:
     plan = _photo_plan(data_dir, src)
     _stage(data_dir, plan, src, tmp_path)
     # staging never publishes attachment bytes into the data dir
-    assert not any((data_dir / "attachments").rglob("*.jpg")) if (data_dir / "attachments").exists() else True
-    assert list((data_dir / "attachments").rglob("*")) == [] if (data_dir / "attachments").exists() else True
+    assert (
+        not any((data_dir / "attachments").rglob("*.jpg"))
+        if (data_dir / "attachments").exists()
+        else True
+    )
+    assert (
+        list((data_dir / "attachments").rglob("*")) == []
+        if (data_dir / "attachments").exists()
+        else True
+    )
 
 
 def test_stage_duplicate_root_already_staged(tmp_path: Path) -> None:
@@ -429,8 +481,7 @@ def test_stage_after_all_imported_allows_fresh(tmp_path: Path) -> None:
     parent1 = plan1["import_id"]
     # stage -> pending, then confirm via legacy resolve + run -> imported
     _confirm(data_dir, plan1, src, tmp_path)
-    _ok(_run_import(data_dir, "run", "--import-id", parent1,
-                    "--source-root", str(src), "--json"))
+    _ok(_run_import(data_dir, "run", "--import-id", parent1, "--source-root", str(src), "--json"))
 
     # add a NEW photo; rescan excludes the imported p1 (dedup) -> plan2 with p2 only
     _make_jpeg(src / "p2.jpg", color=(4, 5, 6), date_original="2024:09:01 09:00:00")
@@ -442,7 +493,9 @@ def test_stage_after_all_imported_allows_fresh(tmp_path: Path) -> None:
     res = _stage(data_dir, plan2, src, tmp_path)
     assert res["parent_id"] == parent2
     assert res["queue_revision"] == 1
-    review_jobs = sorted(j for j, v in _ledger(data_dir)["jobs"].items() if v.get("kind") == "review")
+    review_jobs = sorted(
+        j for j, v in _ledger(data_dir)["jobs"].items() if v.get("kind") == "review"
+    )
     assert review_jobs == sorted([parent1, parent2])
 
 
@@ -458,7 +511,7 @@ def _staged_one(tmp_path: Path) -> tuple[Path, Path, dict, str, str]:
     _make_jpeg(src / "shot.jpg", color=(1, 2, 3))
     plan = _photo_plan(data_dir, src)
     parent_id = plan["import_id"]
-    res = _stage(data_dir, plan, src, tmp_path)
+    _stage(data_dir, plan, src, tmp_path)
     pid = plan["proposals"][0]["proposal_id"]
     return data_dir, src, plan, parent_id, pid
 
@@ -478,8 +531,17 @@ def test_edit_mutually_exclusive_plan_and_edit(tmp_path: Path) -> None:
     edit = _edit_file(tmp_path, _edit_payload(pid))
     plan_p = _plan_file(tmp_path, plan, name="p.json")
     # passing both --plan and --edit is a usage error (argparse exits non-zero)
-    res = _run_import(data_dir, "confirm", "--plan", str(plan_p),
-                      "--edit", str(edit), "--import-id", parent_id, "--json")
+    res = _run_import(
+        data_dir,
+        "confirm",
+        "--plan",
+        str(plan_p),
+        "--edit",
+        str(edit),
+        "--import-id",
+        parent_id,
+        "--json",
+    )
     assert res.returncode != 0
 
 
@@ -553,7 +615,8 @@ def test_edit_stale_token_conflict_zero_write(tmp_path: Path) -> None:
 def test_edit_confirmed_resolves_date_and_bumps(tmp_path: Path) -> None:
     data_dir, src, plan, parent_id, pid = _staged_one(tmp_path)
     payload = _edit_payload(
-        pid, decision="confirmed",
+        pid,
+        decision="confirmed",
         journal={"title": "My Photo Day", "date": "2024-06-15", "content": "edited"},
     )
     res = _ok(_edit(data_dir, parent_id, payload, 1, tmp_path))["data"]
@@ -600,7 +663,8 @@ def test_edit_confirmed_unresolved_date_stays_pending(tmp_path: Path) -> None:
 def test_edit_pending_saves_without_promoting(tmp_path: Path) -> None:
     data_dir, src, plan, parent_id, pid = _staged_one(tmp_path)
     payload = _edit_payload(
-        pid, decision="pending",
+        pid,
+        decision="pending",
         journal={"title": "draft note", "content": "come back later"},
     )
     res = _ok(_edit(data_dir, parent_id, payload, 1, tmp_path))["data"]
@@ -631,7 +695,9 @@ def test_edit_rebuilds_from_source_facts_preserves_all(tmp_path: Path) -> None:
     # keep only the first attachment, confirmed
     keep = both_ids[0]
     payload = _edit_payload(
-        pid, decision="confirmed", journal={"date": "2024-06-15"},
+        pid,
+        decision="confirmed",
+        journal={"date": "2024-06-15"},
         selected_attachment_ids=[keep],
     )
     res = _ok(_edit(data_dir, parent_id, payload, 1, tmp_path))["data"]
@@ -663,16 +729,31 @@ def test_edit_reselect_after_deselect_using_only_attachment_id(tmp_path: Path) -
     pid = prop["proposal_id"]
 
     # deselect all -> skipped
-    r1 = _ok(_edit(data_dir, parent_id,
-                   _edit_payload(pid, decision="confirmed", selected_attachment_ids=[]),
-                   1, tmp_path))["data"]
+    r1 = _ok(
+        _edit(
+            data_dir,
+            parent_id,
+            _edit_payload(pid, decision="confirmed", selected_attachment_ids=[]),
+            1,
+            tmp_path,
+        )
+    )["data"]
     # reselect the previously-dropped attachment using only its id (no client source facts)
     target = both_ids[1]
-    r2 = _ok(_edit(data_dir, parent_id,
-                   _edit_payload(pid, decision="confirmed",
-                                 journal={"date": "2024-06-15"},
-                                 selected_attachment_ids=[target]),
-                   r1["queue_revision"], tmp_path))["data"]
+    r2 = _ok(
+        _edit(
+            data_dir,
+            parent_id,
+            _edit_payload(
+                pid,
+                decision="confirmed",
+                journal={"date": "2024-06-15"},
+                selected_attachment_ids=[target],
+            ),
+            r1["queue_revision"],
+            tmp_path,
+        )
+    )["data"]
     assert r2["proposal"]["state"] == "confirmed"
     sel = {a["attachment_id"]: a["selected"] for a in r2["proposal"]["available_attachments"]}
     assert sel[target] is True
@@ -682,8 +763,7 @@ def test_edit_frozen_proposal_rejected(tmp_path: Path) -> None:
     data_dir, src, plan, parent_id, pid = _staged_one(tmp_path)
     # confirm via legacy resolve + run -> imported (frozen)
     _confirm(data_dir, plan, src, tmp_path)
-    _ok(_run_import(data_dir, "run", "--import-id", parent_id,
-                    "--source-root", str(src), "--json"))
+    _ok(_run_import(data_dir, "run", "--import-id", parent_id, "--source-root", str(src), "--json"))
     q = _ledger(data_dir)["jobs"][parent_id]["queue_revision"]
     res = _err(_edit(data_dir, parent_id, _edit_payload(pid), q, tmp_path))
     assert res["error"]["code"] == "IMPORT_REVIEW_PROPOSAL_FROZEN"
@@ -692,14 +772,27 @@ def test_edit_frozen_proposal_rejected(tmp_path: Path) -> None:
 def test_two_chained_edits_use_only_prior_queue_revision(tmp_path: Path) -> None:
     """Two edits chained using only the prior response queue_revision (no review refetch)."""
     data_dir, src, plan, parent_id, pid = _staged_one(tmp_path)
-    r1 = _ok(_edit(data_dir, parent_id,
-                   _edit_payload(pid, decision="pending", journal={"title": "first"}),
-                   1, tmp_path))["data"]
+    r1 = _ok(
+        _edit(
+            data_dir,
+            parent_id,
+            _edit_payload(pid, decision="pending", journal={"title": "first"}),
+            1,
+            tmp_path,
+        )
+    )["data"]
     # second edit uses r1's queue_revision as the token, no refetch
-    r2 = _ok(_edit(data_dir, parent_id,
-                   _edit_payload(pid, decision="confirmed",
-                                 journal={"title": "second", "date": "2024-06-15"}),
-                   r1["queue_revision"], tmp_path))["data"]
+    r2 = _ok(
+        _edit(
+            data_dir,
+            parent_id,
+            _edit_payload(
+                pid, decision="confirmed", journal={"title": "second", "date": "2024-06-15"}
+            ),
+            r1["queue_revision"],
+            tmp_path,
+        )
+    )["data"]
     assert r2["queue_revision"] == r1["queue_revision"] + 1
     assert r2["proposal"]["state"] == "confirmed"
     assert r2["proposal"]["journal"]["title"] == "second"
@@ -707,9 +800,12 @@ def test_two_chained_edits_use_only_prior_queue_revision(tmp_path: Path) -> None
 
 def test_edit_rejects_unknown_attachment_id(tmp_path: Path) -> None:
     data_dir, src, plan, parent_id, pid = _staged_one(tmp_path)
-    payload = _edit_payload(pid, decision="confirmed",
-                            journal={"date": "2024-06-15"},
-                            selected_attachment_ids=["att_doesnotexist"])
+    payload = _edit_payload(
+        pid,
+        decision="confirmed",
+        journal={"date": "2024-06-15"},
+        selected_attachment_ids=["att_doesnotexist"],
+    )
     res = _err(_edit(data_dir, parent_id, payload, 1, tmp_path))
     assert res["error"]["code"] == "IMPORT_REVIEW_EDIT_INVALID"
 
@@ -719,7 +815,9 @@ def test_edit_rejects_unknown_attachment_id(tmp_path: Path) -> None:
 # ===================================================================
 
 
-def _staged_multi(tmp_path: Path, n_days: int = 4, per_day: int = 1) -> tuple[Path, Path, dict, str]:
+def _staged_multi(
+    tmp_path: Path, n_days: int = 4, per_day: int = 1
+) -> tuple[Path, Path, dict, str]:
     data_dir = tmp_path / "Life-Index"
     data_dir.mkdir(parents=True, exist_ok=True)
     src = tmp_path / "photos"
@@ -780,12 +878,25 @@ def test_review_state_filter_repeated(tmp_path: Path) -> None:
     data_dir, src, plan, parent_id = _staged_multi(tmp_path, n_days=3)
     pid_a = plan["proposals"][0]["proposal_id"]
     # confirm one via edit, skip another, leave one pending
-    r = _ok(_edit(data_dir, parent_id,
-                  _edit_payload(pid_a, decision="confirmed", journal={"date": "2024-01-01"}),
-                  1, tmp_path))["data"]
+    r = _ok(
+        _edit(
+            data_dir,
+            parent_id,
+            _edit_payload(pid_a, decision="confirmed", journal={"date": "2024-01-01"}),
+            1,
+            tmp_path,
+        )
+    )["data"]
     pid_b = plan["proposals"][1]["proposal_id"]
-    r = _ok(_edit(data_dir, parent_id,
-                  _edit_payload(pid_b, decision="skipped"), r["queue_revision"], tmp_path))["data"]
+    r = _ok(
+        _edit(
+            data_dir,
+            parent_id,
+            _edit_payload(pid_b, decision="skipped"),
+            r["queue_revision"],
+            tmp_path,
+        )
+    )["data"]
     # filter pending+skipped (repeated --state)
     res = _ok(_review(data_dir, parent_id, "--state", "pending", "--state", "skipped"))["data"]
     states = {p["state"] for p in res["proposals"]}
@@ -805,12 +916,12 @@ def test_review_state_filter_empty(tmp_path: Path) -> None:
 def test_review_authoritative_state_overlay(tmp_path: Path) -> None:
     """Review state comes from the ledger authority, not the plan's per-proposal field."""
     data_dir, src, plan, parent_id = _staged_multi(tmp_path, n_days=1)
-    pid = plan["proposals"][0]["proposal_id"]
     # tamper the persisted plan's per-proposal state field; ledger stays authoritative
     persisted = _review_plan(data_dir, parent_id)
     persisted["proposals"][0]["state"] = "imported"
     (data_dir / ".life-index" / "import-jobs" / parent_id / "review-plan.json").write_text(
-        json.dumps(persisted), encoding="utf-8")
+        json.dumps(persisted), encoding="utf-8"
+    )
     res = _ok(_review(data_dir, parent_id))["data"]
     # ledger says pending (stage), not the tampered "imported"
     assert res["proposals"][0]["state"] == "pending"
@@ -853,8 +964,10 @@ def test_review_recovery_required(tmp_path: Path) -> None:
     child_id = f"{parent_id}#batch-900000001"
     ledger = _ledger(data_dir)
     ledger["jobs"][child_id] = {
-        "kind": "batch", "parent_review_job_id": parent_id,
-        "state": "running", "updated_at": "2026-01-01T00:00:00+00:00",
+        "kind": "batch",
+        "parent_review_job_id": parent_id,
+        "state": "running",
+        "updated_at": "2026-01-01T00:00:00+00:00",
     }
     ledger["jobs"][parent_id]["active_child_id"] = child_id
     ledger["jobs"][parent_id]["proposal_states"][pid] = "batching"
@@ -881,9 +994,15 @@ def test_review_inter_page_mutation_changes_token(tmp_path: Path) -> None:
     page1 = _ok(_review(data_dir, parent_id, "--limit", "1"))["data"]
     token1 = page1["queue_revision"]
     # mutate the queue between reads (skip a proposal via edit)
-    _ok(_edit(data_dir, parent_id,
-              _edit_payload(plan["proposals"][0]["proposal_id"], decision="skipped"),
-              token1, tmp_path))
+    _ok(
+        _edit(
+            data_dir,
+            parent_id,
+            _edit_payload(plan["proposals"][0]["proposal_id"], decision="skipped"),
+            token1,
+            tmp_path,
+        )
+    )
     page2 = _ok(_review(data_dir, parent_id, "--offset", "1", "--limit", "1"))["data"]
     assert page2["queue_revision"] != token1
 
@@ -900,8 +1019,16 @@ def test_reviews_lists_parent_jobs_sorted(tmp_path: Path) -> None:
     assert len(res["jobs"]) == 1
     job = res["jobs"][0]
     assert job["import_id"] == parent_id
-    for key in ("plan_revision", "queue_revision", "queue_counts", "state",
-                "active_child_id", "recovery_required", "created_at", "updated_at"):
+    for key in (
+        "plan_revision",
+        "queue_revision",
+        "queue_counts",
+        "state",
+        "active_child_id",
+        "recovery_required",
+        "created_at",
+        "updated_at",
+    ):
         assert key in job
     # no locator / proposal contents
     blob = json.dumps(res)
@@ -939,8 +1066,7 @@ def test_reviews_limit_and_has_more(tmp_path: Path) -> None:
     res = _ok(_reviews(data_dir, "--limit", "2"))["data"]
     assert len(res["jobs"]) == 2
     assert res["has_more"] is True
-    res2 = _ok(_reviews(data_dir, "--limit", "2",
-                        "--after", res["jobs"][-1]["import_id"]))["data"]
+    res2 = _ok(_reviews(data_dir, "--limit", "2", "--after", res["jobs"][-1]["import_id"]))["data"]
     assert len(res2["jobs"]) == 1
 
 
@@ -948,8 +1074,7 @@ def test_reviews_excludes_child_batch_jobs(tmp_path: Path) -> None:
     data_dir, src, plan, parent_id = _staged_multi(tmp_path, n_days=1)
     # confirm + run -> creates a child batch job, which must NOT be listed
     _confirm(data_dir, plan, src, tmp_path)
-    _ok(_run_import(data_dir, "run", "--import-id", parent_id,
-                    "--source-root", str(src), "--json"))
+    _ok(_run_import(data_dir, "run", "--import-id", parent_id, "--source-root", str(src), "--json"))
     res = _ok(_reviews(data_dir))["data"]
     assert [j["import_id"] for j in res["jobs"]] == [parent_id]
 
@@ -993,10 +1118,20 @@ def test_preview_deselected_attachment_from_source_facts(tmp_path: Path) -> None
     # deselect attachment b (keep only a), confirm with a date
     keep = both_ids[0]
     dropped = both_ids[1]
-    _ok(_edit(data_dir, parent_id,
-              _edit_payload(pid, decision="confirmed", journal={"date": "2024-06-15"},
-                            selected_attachment_ids=[keep]),
-              1, tmp_path))
+    _ok(
+        _edit(
+            data_dir,
+            parent_id,
+            _edit_payload(
+                pid,
+                decision="confirmed",
+                journal={"date": "2024-06-15"},
+                selected_attachment_ids=[keep],
+            ),
+            1,
+            tmp_path,
+        )
+    )
 
     source_file = src / "b.jpg"
     before_bytes = source_file.read_bytes()
@@ -1004,10 +1139,25 @@ def test_preview_deselected_attachment_from_source_facts(tmp_path: Path) -> None
     out = tmp_path / "preview.jpg"
     meta = tmp_path / "meta.json"
     # preview the DESELECTED attachment, pinned to its proposal
-    res = _ok(_run_import(data_dir, "preview", "--import-id", parent_id,
-                          "--proposal-id", pid, "--attachment", dropped,
-                          "--source-root", str(src), "--output", str(out),
-                          "--metadata-output", str(meta), "--json"))
+    _ok(
+        _run_import(
+            data_dir,
+            "preview",
+            "--import-id",
+            parent_id,
+            "--proposal-id",
+            pid,
+            "--attachment",
+            dropped,
+            "--source-root",
+            str(src),
+            "--output",
+            str(out),
+            "--metadata-output",
+            str(meta),
+            "--json",
+        )
+    )
     assert out.read_bytes() == before_bytes
     metadata = json.loads(meta.read_text("utf-8"))
     assert metadata["attachment_id"] == dropped
@@ -1032,9 +1182,23 @@ def test_preview_rejects_mismatched_proposal(tmp_path: Path) -> None:
     out = tmp_path / "preview.jpg"
     # the attachment belongs to pids[0]; pinning it to pids[1] is a mismatch
     wrong_pid = pids[1] if pids[0] != pids[1] else pids[0] + "_x"
-    res = _err(_run_import(data_dir, "preview", "--import-id", parent_id,
-                           "--proposal-id", wrong_pid, "--attachment", att,
-                           "--source-root", str(src), "--output", str(out), "--json"))
+    res = _err(
+        _run_import(
+            data_dir,
+            "preview",
+            "--import-id",
+            parent_id,
+            "--proposal-id",
+            wrong_pid,
+            "--attachment",
+            att,
+            "--source-root",
+            str(src),
+            "--output",
+            str(out),
+            "--json",
+        )
+    )
     assert res["error"]["code"] == "IMPORT_PREVIEW_UNAVAILABLE"
 
 
@@ -1053,10 +1217,20 @@ def test_preview_lost_locator_flow(tmp_path: Path) -> None:
     pid = prop["proposal_id"]
     _stage(data_dir, plan, src, tmp_path)
     # deselect b
-    _ok(_edit(data_dir, parent_id,
-              _edit_payload(pid, decision="confirmed", journal={"date": "2024-06-15"},
-                            selected_attachment_ids=[both_ids[0]]),
-              1, tmp_path))
+    _ok(
+        _edit(
+            data_dir,
+            parent_id,
+            _edit_payload(
+                pid,
+                decision="confirmed",
+                journal={"date": "2024-06-15"},
+                selected_attachment_ids=[both_ids[0]],
+            ),
+            1,
+            tmp_path,
+        )
+    )
 
     # discover the id via reviews (no locator in the listing)
     listing = _ok(_reviews(data_dir))["data"]
@@ -1068,11 +1242,28 @@ def test_preview_lost_locator_flow(tmp_path: Path) -> None:
     before_mtime = source_file.stat().st_mtime_ns
     out = tmp_path / "preview.jpg"
     # rebind the same root identity, then preview the deselected attachment
-    _ok(_run_import(data_dir, "rebind", "--import-id", parent_id,
-                    "--source-root", str(src), "--json"))
-    _ok(_run_import(data_dir, "preview", "--import-id", parent_id,
-                    "--proposal-id", pid, "--attachment", dropped,
-                    "--source-root", str(src), "--output", str(out), "--json"))
+    _ok(
+        _run_import(
+            data_dir, "rebind", "--import-id", parent_id, "--source-root", str(src), "--json"
+        )
+    )
+    _ok(
+        _run_import(
+            data_dir,
+            "preview",
+            "--import-id",
+            parent_id,
+            "--proposal-id",
+            pid,
+            "--attachment",
+            dropped,
+            "--source-root",
+            str(src),
+            "--output",
+            str(out),
+            "--json",
+        )
+    )
     assert out.read_bytes() == before_bytes
     assert source_file.stat().st_mtime_ns == before_mtime
     assert source_file.read_bytes() == before_bytes
@@ -1088,7 +1279,9 @@ def test_preview_lost_locator_flow(tmp_path: Path) -> None:
 def _stage_inproc(data_dir: Path, plan: dict, src: Path, tmp_path: Path) -> str:
     review.confirm_review(
         plan_path=str(_plan_file(tmp_path, plan, name=f"stage_{plan['import_id']}.json")),
-        data_dir=data_dir, source_root=str(src), stage=True,
+        data_dir=data_dir,
+        source_root=str(src),
+        stage=True,
     )
     return plan["import_id"]
 
@@ -1193,9 +1386,7 @@ def test_review_page_never_assembled_from_mixed_revisions(
 
     res = review.review_queue(parent_id, data_dir)
     data = res["data"]
-    live_q = review._queue_revision_of(
-        review._get_job(review._read_ledger(data_dir), parent_id)
-    )
+    live_q = review._queue_revision_of(review._get_job(review._read_ledger(data_dir), parent_id))
     assert mutated["yes"] is False, "concurrent writer mutated the queue mid-snapshot"
     assert data["queue_revision"] == live_q, "page assembled from mixed revisions"
 
@@ -1217,7 +1408,8 @@ def test_edit_conflicts_when_reconcile_advanced_token(
     # first confirm -> queue_revision 1
     review.confirm_review(
         plan_path=str(_plan_file(tmp_path, plan, "p1.json")),
-        data_dir=data_dir, source_root=str(src),
+        data_dir=data_dir,
+        source_root=str(src),
     )
     assert review._read_ledger(data_dir)["jobs"][parent_id]["queue_revision"] == 1
 
@@ -1235,7 +1427,8 @@ def test_edit_conflicts_when_reconcile_advanced_token(
     monkeypatch.setattr(review, "_finalize_review_update", crashing_finalize)
     review.confirm_review(
         plan_path=str(_plan_file(tmp_path, plan, "p2.json")),
-        data_dir=data_dir, source_root=str(src),
+        data_dir=data_dir,
+        source_root=str(src),
     )
     monkeypatch.setattr(review, "_finalize_review_update", original_finalize)
     assert "pending_review_update" in review._read_ledger(data_dir)["jobs"][parent_id]
@@ -1243,12 +1436,15 @@ def test_edit_conflicts_when_reconcile_advanced_token(
     # edit with the pre-reconcile token (1): reconciliation finalizes the intent
     # (advancing the token to 2), so the edit must conflict and not apply.
     edit = _edit_file(
-        tmp_path, _edit_payload(pid, decision="pending", journal={"title": "MUST NOT APPLY"}),
+        tmp_path,
+        _edit_payload(pid, decision="pending", journal={"title": "MUST NOT APPLY"}),
         name="edit_conflict.json",
     )
     res = review.edit_review(
-        edit_path=str(edit), parent_id=parent_id,
-        expected_queue_revision=1, data_dir=data_dir,
+        edit_path=str(edit),
+        parent_id=parent_id,
+        expected_queue_revision=1,
+        data_dir=data_dir,
     )
     assert res["success"] is False
     assert res["error"]["code"] == "IMPORT_REVIEW_REVISION_CONFLICT"
@@ -1278,13 +1474,21 @@ def test_edit_recovery_mismatch_fails_closed(tmp_path: Path) -> None:
     persisted = _review_plan(data_dir, parent_id)
     persisted["plan_fingerprint"] = "sha256:deadbeefmismatch000000000000000000000000"
     (data_dir / ".life-index" / "import-jobs" / parent_id / "review-plan.json").write_text(
-        json.dumps(persisted), encoding="utf-8")
+        json.dumps(persisted), encoding="utf-8"
+    )
     # let status converge the mismatch once and read the live token
     _status(data_dir, parent_id)
     q = _ledger(data_dir)["jobs"][parent_id]["queue_revision"]
 
-    res = _err(_edit(data_dir, parent_id, _edit_payload(pid, decision="pending",
-                     journal={"title": "should not apply"}), q, tmp_path))
+    res = _err(
+        _edit(
+            data_dir,
+            parent_id,
+            _edit_payload(pid, decision="pending", journal={"title": "should not apply"}),
+            q,
+            tmp_path,
+        )
+    )
     assert res["error"]["code"] == "IMPORT_REVIEW_RECOVERY_REQUIRED"
     assert res["error"]["retryable"] is False
     # edit not applied
@@ -1310,8 +1514,10 @@ def test_edit_active_child_blocks_unrelated_proposal(tmp_path: Path) -> None:
     child_id = f"{parent_id}#batch-900000001"
     ledger = _ledger(data_dir)
     ledger["jobs"][child_id] = {
-        "kind": "batch", "parent_review_job_id": parent_id,
-        "state": "running", "updated_at": "2026-01-01T00:00:00+00:00",
+        "kind": "batch",
+        "parent_review_job_id": parent_id,
+        "state": "running",
+        "updated_at": "2026-01-01T00:00:00+00:00",
     }
     ledger["jobs"][parent_id]["active_child_id"] = child_id
     ledger["jobs"][parent_id]["proposal_states"][pids[0]] = "batching"
@@ -1354,8 +1560,15 @@ def test_review_response_carries_full_authority_projection(tmp_path: Path) -> No
     assert "source_rel_path" not in blob
 
     prop = res["proposals"][0]
-    for key in ("proposal_id", "state", "journal", "date_resolution",
-                "conflicts", "warnings", "available_attachments"):
+    for key in (
+        "proposal_id",
+        "state",
+        "journal",
+        "date_resolution",
+        "conflicts",
+        "warnings",
+        "available_attachments",
+    ):
         assert key in prop, f"missing proposal field {key}"
     # unresolved missing-date conflict is surfaced
     assert prop["date_resolution"]["status"] == "unresolved"
@@ -1384,14 +1597,22 @@ def test_edit_success_carries_full_projection_and_counts(tmp_path: Path) -> None
     pid = plan["proposals"][0]["proposal_id"]
     _stage(data_dir, plan, src, tmp_path)
 
-    payload = _edit_payload(pid, decision="confirmed",
-                            journal={"title": "Resolved", "date": "2024-06-15"})
+    payload = _edit_payload(
+        pid, decision="confirmed", journal={"title": "Resolved", "date": "2024-06-15"}
+    )
     res = _ok(_edit(data_dir, parent_id, payload, 1, tmp_path))["data"]
     for key in ("plan_revision", "queue_revision", "queue_counts", "reason_code", "proposal"):
         assert key in res, f"missing edit-success field {key}"
     prop = res["proposal"]
-    for key in ("proposal_id", "state", "journal", "date_resolution",
-                "conflicts", "warnings", "available_attachments"):
+    for key in (
+        "proposal_id",
+        "state",
+        "journal",
+        "date_resolution",
+        "conflicts",
+        "warnings",
+        "available_attachments",
+    ):
         assert key in prop, f"missing proposal field {key}"
     assert prop["state"] == "confirmed"
     assert prop["date_resolution"]["status"] == "user_confirmed"
@@ -1446,7 +1667,8 @@ def test_authority_mismatch_bumps_queue_once_not_plan(tmp_path: Path) -> None:
     persisted = _review_plan(data_dir, parent_id)
     persisted["plan_fingerprint"] = "sha256:deadbeefmismatch111111111111111111111111"
     (data_dir / ".life-index" / "import-jobs" / parent_id / "review-plan.json").write_text(
-        json.dumps(persisted), encoding="utf-8")
+        json.dumps(persisted), encoding="utf-8"
+    )
 
     # first converge: mismatch -> recovery_required + authority_status + ONE bump
     s = _status(data_dir, parent_id)
@@ -1482,8 +1704,12 @@ def test_edit_rejects_duplicate_selected_attachment_ids(tmp_path: Path) -> None:
     pid = prop["proposal_id"]
     _stage(data_dir, plan, src, tmp_path)
 
-    payload = _edit_payload(pid, decision="confirmed", journal={"date": "2024-06-15"},
-                            selected_attachment_ids=[aid, aid])
+    payload = _edit_payload(
+        pid,
+        decision="confirmed",
+        journal={"date": "2024-06-15"},
+        selected_attachment_ids=[aid, aid],
+    )
     res = _err(_edit(data_dir, parent_id, payload, 1, tmp_path))
     assert res["error"]["code"] == "IMPORT_REVIEW_EDIT_INVALID"
     # zero writes: token unchanged
@@ -1503,16 +1729,28 @@ def test_edit_title_only_keeps_user_date_and_confirmed(tmp_path: Path) -> None:
     _stage(data_dir, plan, src, tmp_path)
 
     # 1) resolve the missing-date proposal with an explicit user date
-    r1 = _ok(_edit(data_dir, parent_id,
-                   _edit_payload(pid, decision="confirmed", journal={"date": "2024-06-15"}),
-                   1, tmp_path))["data"]
+    r1 = _ok(
+        _edit(
+            data_dir,
+            parent_id,
+            _edit_payload(pid, decision="confirmed", journal={"date": "2024-06-15"}),
+            1,
+            tmp_path,
+        )
+    )["data"]
     assert r1["proposal"]["state"] == "confirmed"
     assert r1["proposal"]["date_resolution"]["status"] == "user_confirmed"
 
     # 2) a later confirm that changes only the title must keep the date + state
-    r2 = _ok(_edit(data_dir, parent_id,
-                   _edit_payload(pid, decision="confirmed", journal={"title": "just a title"}),
-                   r1["queue_revision"], tmp_path))["data"]
+    r2 = _ok(
+        _edit(
+            data_dir,
+            parent_id,
+            _edit_payload(pid, decision="confirmed", journal={"title": "just a title"}),
+            r1["queue_revision"],
+            tmp_path,
+        )
+    )["data"]
     assert r2["proposal"]["state"] == "confirmed"
     assert r2["reason_code"] is None
     assert r2["proposal"]["journal"]["date"] == "2024-06-15"
@@ -1551,9 +1789,10 @@ def test_duplicate_stage_stable_is_no_write(tmp_path: Path) -> None:
 
 
 # ===================================================================
-# H) restart-safe top-level plan-warning projection (HEIC unsupported)
-#    Scan-level warnings (e.g. PHOTO_UNSUPPORTED_FORMAT for .heic/.heif)
-#    are persisted on the review plan. After a GUI/CLI restart, ``import
+# H) restart-safe top-level plan-warning projection (unsupported RAW)
+#    Scan-level warnings (e.g. PHOTO_UNSUPPORTED_FORMAT for unsupported
+#    camera RAW like .dng/.cr2, or HEIC/HEIF without pillow-heif) are
+#    persisted on the review plan. After a GUI/CLI restart, ``import
 #    review`` must still disclose them with safe structured fields rather
 #    than silently omitting the affected photos. Exercised across separate
 #    plan/stage/review CLI invocations so recovery does not depend on
@@ -1561,30 +1800,25 @@ def test_duplicate_stage_stable_is_no_write(tmp_path: Path) -> None:
 # ===================================================================
 
 
-def _make_heic(path: Path, *, body: bytes = b"\x00\x00\x00\x24ftypheic") -> Path:
-    """Write a synthetic (non-decodable) HEIC file.
-
-    The photo adapter detects HEIC/HEIF by extension only and emits a
-    ``PHOTO_UNSUPPORTED_FORMAT`` scan-level warning (preview unavailable)
-    without decoding any bytes.
-    """
+def _make_unsupported_raw(path: Path, *, body: bytes = b"raw sensor bytes") -> Path:
+    """Write a synthetic unsupported camera RAW file (.dng/.cr2 extension)."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(body)
     return path
 
 
-def test_review_discloses_persisted_plan_warnings_heic_unsupported(
+def test_review_discloses_persisted_plan_warnings_raw_unsupported(
     tmp_path: Path,
 ) -> None:
     """After restart, ``import review`` must still disclose persisted scan-level
-    plan warnings (HEIC/HEIF unsupported-format / preview unavailable) instead
+    plan warnings (unsupported RAW format / preview unavailable) instead
     of silently omitting those photos, exposing only safe structured fields."""
     data_dir = tmp_path / "Life-Index"
     data_dir.mkdir(parents=True, exist_ok=True)
     src = tmp_path / "photos"
-    heic_stem = "secret_trip"
+    raw_stem = "secret_trip"
     _make_jpeg(src / "shot.jpg", color=(1, 2, 3))  # actionable JPEG proposal
-    _make_heic(src / f"{heic_stem}.heic")           # unsupported -> scan warning
+    _make_unsupported_raw(src / f"{raw_stem}.dng")  # unsupported -> scan warning
 
     # --- separate process: plan carries the scan-level warning at top level ---
     plan = _photo_plan(data_dir, src)
@@ -1592,14 +1826,13 @@ def test_review_discloses_persisted_plan_warnings_heic_unsupported(
     plan_warnings = plan.get("warnings", []) or []
     assert any(
         w.get("code") == "PHOTO_UNSUPPORTED_FORMAT" for w in plan_warnings
-    ), "plan must carry the HEIC scan-level unsupported-format warning"
+    ), "plan must carry the RAW scan-level unsupported-format warning"
 
     # --- separate process: stage persists the review plan (warnings survive) ---
     _stage(data_dir, plan, src, tmp_path)
     persisted = _review_plan(data_dir, parent_id)
     assert any(
-        w.get("code") == "PHOTO_UNSUPPORTED_FORMAT"
-        for w in (persisted.get("warnings") or [])
+        w.get("code") == "PHOTO_UNSUPPORTED_FORMAT" for w in (persisted.get("warnings") or [])
     ), "staging must persist the top-level plan warning"
 
     # --- separate process (restart): review projects the persisted warnings ---
@@ -1607,22 +1840,22 @@ def test_review_discloses_persisted_plan_warnings_heic_unsupported(
     # response-level persisted plan warnings are disclosed after restart
     assert "warnings" in res, "review response must carry persisted plan warnings"
     by_code = {w.get("code"): w for w in res["warnings"]}
-    assert "PHOTO_UNSUPPORTED_FORMAT" in by_code, (
-        "review must disclose the persisted HEIC unsupported-format warning"
-    )
+    assert (
+        "PHOTO_UNSUPPORTED_FORMAT" in by_code
+    ), "review must disclose the persisted RAW unsupported-format warning"
     w = by_code["PHOTO_UNSUPPORTED_FORMAT"]
     # safe structured fields sufficient for the GUI to display the limitation
     assert w["severity"] == "warning"
     assert w["runnable"] is False
-    assert w["format"] == ".heic"
+    assert w["format"] == ".dng"
     assert w["preview_available"] is False
 
     # privacy: never project a locator-bearing message, filename, or source path
     assert "message" not in w
     blob = json.dumps(res)
-    assert f"{heic_stem}.heic" not in blob, "HEIC filename must not leak"
-    assert heic_stem not in blob, "HEIC filename stem must not leak"
-    assert ".heic" in blob  # the safe format token is intentionally present
+    assert f"{raw_stem}.dng" not in blob, "RAW filename must not leak"
+    assert raw_stem not in blob, "RAW filename stem must not leak"
+    assert ".dng" in blob  # the safe format token is intentionally present
     assert "source_rel_path" not in blob
     assert str(src) not in blob
 
@@ -1635,7 +1868,7 @@ def test_review_plan_warning_projection_stable_no_write(tmp_path: Path) -> None:
     data_dir.mkdir(parents=True, exist_ok=True)
     src = tmp_path / "photos"
     _make_jpeg(src / "shot.jpg", color=(1, 2, 3))
-    _make_heic(src / "trip.heic")
+    _make_unsupported_raw(src / "trip.cr2")
     plan = _photo_plan(data_dir, src)
     parent_id = plan["import_id"]
     _stage(data_dir, plan, src, tmp_path)
@@ -1649,6 +1882,7 @@ def test_review_plan_warning_projection_stable_no_write(tmp_path: Path) -> None:
     assert r1["queue_revision"] == r2["queue_revision"]
     assert r1["warnings"] == r2["warnings"]
     assert ledger_before == ledger_after
+    assert any(w.get("code") == "PHOTO_UNSUPPORTED_FORMAT" for w in r1["warnings"])
 
     # locator-free advisory projections (top-level + proposal-level)
     for warn in r1["warnings"]:
@@ -1657,9 +1891,107 @@ def test_review_plan_warning_projection_stable_no_write(tmp_path: Path) -> None:
         for adv in prop.get("warnings", []) + prop.get("conflicts", []):
             assert "message" not in adv
     blob = json.dumps(r1)
-    assert "trip.heic" not in blob
+    assert "trip.cr2" not in blob
     assert "source_rel_path" not in blob
     assert str(src) not in blob
+
+
+def test_staged_heic_heif_edit_run_preserves_native_media(tmp_path: Path) -> None:
+    """End-to-end native HEIC/HEIF through plan/stage/review/edit/run."""
+    data_dir = tmp_path / "Life-Index"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    src = tmp_path / "photos"
+    heic = _make_heic(src / "iphone.heic", color=(1, 2, 3))
+    heif = _make_heic(src / "tablet.heif", color=(4, 5, 6))
+
+    plan = _photo_plan(data_dir, src)
+    assert plan["source"]["record_count"] == 2
+    prop = plan["proposals"][0]
+    assert prop["journal"]["date"] == "2026-09-06"
+    att_by_src = {a["source_rel_path"]: a for a in prop["attachments"]}
+    assert att_by_src["iphone.heic"]["media_type"] == "image/heic"
+    assert att_by_src["iphone.heic"]["target_rel_path"].endswith(".heic")
+    assert att_by_src["tablet.heif"]["media_type"] == "image/heif"
+    assert att_by_src["tablet.heif"]["target_rel_path"].endswith(".heif")
+    facts_by_src = {f["source_rel_path"]: f for f in prop["source_facts"]}
+    for rel, media_type in (("iphone.heic", "image/heic"), ("tablet.heif", "image/heif")):
+        fact = facts_by_src[rel]
+        assert fact["media_type"] == media_type
+        assert fact["capture_time"]["value"] == "2026-09-06T13:28:45"
+        assert fact["capture_time"]["source_tag"] == "DateTimeOriginal"
+        assert fact["capture_time"]["timezone_authority"] == "exif_offset"
+        assert fact["gps"]["source"] == "exif.GPSInfo"
+
+    parent_id = plan["import_id"]
+    pid = prop["proposal_id"]
+    _stage(data_dir, plan, src, tmp_path)
+    review_data = _ok(_review(data_dir, parent_id))["data"]
+    reviewed = next(p for p in review_data["proposals"] if p["proposal_id"] == pid)
+    media_types = {a["media_type"] for a in reviewed["available_attachments"]}
+    assert media_types == {"image/heic", "image/heif"}
+
+    edit_res = _ok(
+        _edit(data_dir, parent_id, _edit_payload(pid, decision="confirmed"), 1, tmp_path)
+    )["data"]
+    assert edit_res["proposal"]["state"] == "confirmed"
+    persisted = _review_plan(data_dir, parent_id)
+    persisted_prop = next(p for p in persisted["proposals"] if p["proposal_id"] == pid)
+    assert persisted_prop["journal"]["date"] == "2026-09-06"
+    persisted_att = {a["source_rel_path"]: a for a in persisted_prop["attachments"]}
+    assert persisted_att["iphone.heic"]["target_rel_path"].endswith(".heic")
+    assert persisted_att["tablet.heif"]["target_rel_path"].endswith(".heif")
+
+    _ok(_run_import(data_dir, "run", "--import-id", parent_id, "--source-root", str(src), "--json"))
+    for rel, source in (("iphone.heic", heic), ("tablet.heif", heif)):
+        published = data_dir / persisted_att[rel]["target_rel_path"]
+        assert published.is_file()
+        assert published.suffix == source.suffix
+        assert published.read_bytes() == source.read_bytes()
+
+
+def test_staged_unresolved_heic_edit_date_preserves_heic_extension(tmp_path: Path) -> None:
+    data_dir = tmp_path / "Life-Index"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    src = tmp_path / "photos"
+    heic = _make_heic(
+        src / "no_date.heic",
+        color=(7, 8, 9),
+        dt_original="",
+        offset_original="",
+        with_gps=False,
+    )
+    plan = _photo_plan(data_dir, src)
+    parent_id = plan["import_id"]
+    prop = plan["proposals"][0]
+    pid = prop["proposal_id"]
+    assert prop["journal"]["date"] == ""
+    assert prop["attachments"][0]["target_rel_path"] == ""
+    assert prop["attachments"][0]["media_type"] == "image/heic"
+    assert any(c.get("code") == "PHOTO_CAPTURE_TIME_MISSING" for c in prop["conflicts"])
+
+    _stage(data_dir, plan, src, tmp_path)
+    edit_res = _ok(
+        _edit(
+            data_dir,
+            parent_id,
+            _edit_payload(pid, decision="confirmed", journal={"date": "2026-05-01"}),
+            1,
+            tmp_path,
+        )
+    )["data"]
+    assert edit_res["proposal"]["state"] == "confirmed"
+    assert edit_res["proposal"]["journal"]["date"] == "2026-05-01"
+
+    prefix = hashlib.sha256(heic.read_bytes()).hexdigest()[:12]
+    expected_target = f"attachments/2026/05/import_{prefix}.heic"
+    persisted = _review_plan(data_dir, parent_id)
+    persisted_prop = next(p for p in persisted["proposals"] if p["proposal_id"] == pid)
+    assert persisted_prop["attachments"][0]["target_rel_path"] == expected_target
+
+    _ok(_run_import(data_dir, "run", "--import-id", parent_id, "--source-root", str(src), "--json"))
+    published = data_dir / expected_target
+    assert published.is_file()
+    assert published.read_bytes() == heic.read_bytes()
 
 
 def test_concurrent_cli_rebind_and_batch_run_preserve_parent_child_ledger(
@@ -1722,33 +2054,53 @@ main()
     env["PYTHONIOENCODING"] = "utf-8"
     rebind_proc = subprocess.Popen(
         [
-            sys.executable, "-c", script, "rebind", str(barrier_dir), "rebind",
-            "--import-id", rebind_parent, "--source-root", str(src_rebind), "--json",
+            sys.executable,
+            "-c",
+            script,
+            "rebind",
+            str(barrier_dir),
+            "rebind",
+            "--import-id",
+            rebind_parent,
+            "--source-root",
+            str(src_rebind),
+            "--json",
         ],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
         encoding="utf-8",
     )
     run_proc = subprocess.Popen(
         [
-            sys.executable, "-c", script, "run", str(barrier_dir), "run",
-            "--import-id", run_parent, "--source-root", str(src_run), "--json",
+            sys.executable,
+            "-c",
+            script,
+            "run",
+            str(barrier_dir),
+            "run",
+            "--import-id",
+            run_parent,
+            "--source-root",
+            str(src_run),
+            "--json",
         ],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
         encoding="utf-8",
     )
     rebind_out, rebind_err = rebind_proc.communicate(timeout=120)
     run_out, run_err = run_proc.communicate(timeout=120)
-    assert rebind_proc.returncode == 0, (
-        f"rebind stdout={rebind_out!r} stderr={rebind_err!r}"
-    )
+    assert rebind_proc.returncode == 0, f"rebind stdout={rebind_out!r} stderr={rebind_err!r}"
     assert run_proc.returncode == 0, f"run stdout={run_out!r} stderr={run_err!r}"
 
     ledger = _ledger(data_dir)
     assert {rebind_parent, run_parent} <= set(ledger["jobs"])
     rebound = ledger["jobs"][rebind_parent]
-    assert rebound["source_root_identity"] == review.compute_source_root_identity(
-        src_rebind
-    )
+    assert rebound["source_root_identity"] == review.compute_source_root_identity(src_rebind)
     assert rebound["queue_revision"] == rebind_before["queue_revision"] + 1
     assert rebound["plan_revision"] == rebind_before["plan_revision"]
     assert rebound["idempotency_key"] == rebind_before["idempotency_key"]
@@ -1822,16 +2174,24 @@ def test_edit_collision_two_dateless_same_date_distinct_targets(tmp_path: Path) 
     _stage(data_dir, plan, src, tmp_path)
 
     # Each date-less proposal edited separately to confirmed with the SAME date.
-    _ok(_edit(
-        data_dir, parent_id,
-        _edit_payload(pid_a, decision="confirmed", journal={"date": "2024-06-15"}),
-        1, tmp_path,
-    ))
-    _ok(_edit(
-        data_dir, parent_id,
-        _edit_payload(pid_b, decision="confirmed", journal={"date": "2024-06-15"}),
-        2, tmp_path,
-    ))
+    _ok(
+        _edit(
+            data_dir,
+            parent_id,
+            _edit_payload(pid_a, decision="confirmed", journal={"date": "2024-06-15"}),
+            1,
+            tmp_path,
+        )
+    )
+    _ok(
+        _edit(
+            data_dir,
+            parent_id,
+            _edit_payload(pid_b, decision="confirmed", journal={"date": "2024-06-15"}),
+            2,
+            tmp_path,
+        )
+    )
 
     # F1(a): the two confirmed proposals must hold DISTINCT journal targets.
     rp = _review_plan(data_dir, parent_id)
@@ -1839,10 +2199,17 @@ def test_edit_collision_two_dateless_same_date_distinct_targets(tmp_path: Path) 
     assert len(set(targets)) == 2, f"colliding journal targets: {targets}"
 
     # End-to-end: the batch publishes both with no half-product.
-    run = _ok(_run_import(
-        data_dir, "run", "--import-id", parent_id,
-        "--source-root", str(src), "--json",
-    ))["data"]
+    run = _ok(
+        _run_import(
+            data_dir,
+            "run",
+            "--import-id",
+            parent_id,
+            "--source-root",
+            str(src),
+            "--json",
+        )
+    )["data"]
     assert run["state"] == "committed"
     assert run["created_journal_count"] == 2
     for target in targets:
@@ -1878,10 +2245,17 @@ def test_run_rejects_duplicate_runnable_targets_before_publish(tmp_path: Path) -
         1 for j in ledger_before["jobs"].values() if j.get("parent_review_job_id") == parent_id
     )
 
-    res = _err(_run_import(
-        data_dir, "run", "--import-id", parent_id,
-        "--source-root", str(src), "--json",
-    ))
+    res = _err(
+        _run_import(
+            data_dir,
+            "run",
+            "--import-id",
+            parent_id,
+            "--source-root",
+            str(src),
+            "--json",
+        )
+    )
     # F1(b): deterministic fail-closed before any publish.
     assert res["error"]["code"] == "IMPORT_PLAN_INVALID"
     assert res["error"]["details"]["reason"] == "duplicate_runnable_target"
@@ -1916,16 +2290,32 @@ def test_run_long_parent_mints_valid_child_no_self_corruption(tmp_path: Path) ->
     long_parent = "p" + "a" * 123  # 124 chars, valid parent (≤128)
     assert len(long_parent) == 124
     plan_file = _plan_file(tmp_path, plan, name=f"review_{long_parent}.json")
-    _ok(_run_import(
-        data_dir, "confirm", "--plan", str(plan_file),
-        "--import-id", long_parent, "--source-root", str(src), "--json",
-    ))
+    _ok(
+        _run_import(
+            data_dir,
+            "confirm",
+            "--plan",
+            str(plan_file),
+            "--import-id",
+            long_parent,
+            "--source-root",
+            str(src),
+            "--json",
+        )
+    )
     child_id = f"{long_parent}#batch-1"  # 132 chars
 
-    run = _ok(_run_import(
-        data_dir, "run", "--import-id", long_parent,
-        "--source-root", str(src), "--json",
-    ))["data"]
+    run = _ok(
+        _run_import(
+            data_dir,
+            "run",
+            "--import-id",
+            long_parent,
+            "--source-root",
+            str(src),
+            "--json",
+        )
+    )["data"]
     assert run["state"] == "committed"
     assert run["import_id"] == child_id
     # The ledger stays readable (no job_id_invalid self-condemnation) and the
@@ -1952,10 +2342,17 @@ def test_run_rejects_child_id_overflow_before_any_write(tmp_path: Path) -> None:
     ledger["jobs"][parent_id]["next_batch_sequence"] = 1000000000  # 10 digits
     _save_ledger(data_dir, ledger)
 
-    res = _err(_run_import(
-        data_dir, "run", "--import-id", parent_id,
-        "--source-root", str(src), "--json",
-    ))
+    res = _err(
+        _run_import(
+            data_dir,
+            "run",
+            "--import-id",
+            parent_id,
+            "--source-root",
+            str(src),
+            "--json",
+        )
+    )
     assert res["error"]["code"] == "IMPORT_ID_INVALID"
     assert res["error"]["details"]["reason"] == "child_sequence"
     # no batching transition / reservation / child write occurred.
@@ -1986,8 +2383,12 @@ def test_run_rejects_tampered_source_facts_before_publish(tmp_path: Path) -> Non
     data_dir.mkdir(parents=True, exist_ok=True)
     src = tmp_path / "photos"
     _make_jpeg_rich(
-        src / "shot.jpg", color=(1, 2, 3), make="TestCam", model="X100",
-        dt_original="2024:06:15 10:00:00", offset_original="+05:30",
+        src / "shot.jpg",
+        color=(1, 2, 3),
+        make="TestCam",
+        model="X100",
+        dt_original="2024:06:15 10:00:00",
+        offset_original="+05:30",
     )
     plan = _photo_plan(data_dir, src)
     parent_id = plan["import_id"]
@@ -2019,10 +2420,17 @@ def test_run_rejects_tampered_source_facts_before_publish(tmp_path: Path) -> Non
     )
     tampered_target = prop["journal"]["target_rel_path"]
 
-    res = _err(_run_import(
-        data_dir, "run", "--import-id", parent_id,
-        "--source-root", str(src), "--json",
-    ))
+    res = _err(
+        _run_import(
+            data_dir,
+            "run",
+            "--import-id",
+            parent_id,
+            "--source-root",
+            str(src),
+            "--json",
+        )
+    )
     assert res["error"]["code"] == "IMPORT_PLAN_INVALID"
     assert res["error"]["details"]["reason"] == "source_facts_drift"
     # nothing published — neither at the tampered date nor the real date.
@@ -2074,36 +2482,49 @@ def test_run_preserves_confirmed_topic_edited_and_default(tmp_path: Path) -> Non
     _stage(data_dir, plan, src, tmp_path)
 
     # proposal A: formal edit changing the topic to a VALID "work", confirmed.
-    r1 = _ok(_edit(
-        data_dir, parent_id,
-        _edit_payload(work_pid, decision="confirmed", journal={"topic": "work"}),
-        1, tmp_path,
-    ))["data"]
+    r1 = _ok(
+        _edit(
+            data_dir,
+            parent_id,
+            _edit_payload(work_pid, decision="confirmed", journal={"topic": "work"}),
+            1,
+            tmp_path,
+        )
+    )["data"]
     assert r1["proposal"]["state"] == "confirmed"
     assert r1["proposal"]["journal"]["topic"] == "work"
 
     # proposal B: formal confirm WITHOUT touching the topic -> keeps default life.
-    r2 = _ok(_edit(
-        data_dir, parent_id,
-        _edit_payload(life_pid, decision="confirmed"),
-        r1["queue_revision"], tmp_path,
-    ))["data"]
+    r2 = _ok(
+        _edit(
+            data_dir,
+            parent_id,
+            _edit_payload(life_pid, decision="confirmed"),
+            r1["queue_revision"],
+            tmp_path,
+        )
+    )["data"]
     assert r2["proposal"]["state"] == "confirmed"
     assert r2["proposal"]["journal"]["topic"] == "life"
 
     # batch run materializes the journals
-    run = _ok(_run_import(
-        data_dir, "run", "--import-id", parent_id,
-        "--source-root", str(src), "--json",
-    ))["data"]
+    run = _ok(
+        _run_import(
+            data_dir,
+            "run",
+            "--import-id",
+            parent_id,
+            "--source-root",
+            str(src),
+            "--json",
+        )
+    )["data"]
     assert run["state"] == "committed"
     assert run["created_journal_count"] == 2
 
     # parse the FINAL Journal frontmatter — the on-disk authority for topic.
     persisted = _review_plan(data_dir, parent_id)
-    targets = {
-        p["proposal_id"]: p["journal"]["target_rel_path"] for p in persisted["proposals"]
-    }
+    targets = {p["proposal_id"]: p["journal"]["target_rel_path"] for p in persisted["proposals"]}
     work_fm, _ = parse_frontmatter((data_dir / targets[work_pid]).read_text("utf-8"))
     life_fm, _ = parse_frontmatter((data_dir / targets[life_pid]).read_text("utf-8"))
 

@@ -35,6 +35,7 @@ dependencies = [
     "jieba>=0.42.1",
     "rapidfuzz>=3.14.0",
     "Pillow>=10.0.0",
+    "pillow-heif>=0.16.0",
 ]
 
 [project.optional-dependencies]
@@ -163,6 +164,16 @@ ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
 module = "PIL.*"
+follow_imports = "skip"
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = "pillow_heif"
+follow_imports = "skip"
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = "pillow_heif.*"
 follow_imports = "skip"
 ignore_missing_imports = true
 

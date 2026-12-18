@@ -146,7 +146,6 @@ def _build_exif_app1(
     # TIFF header (8 bytes), IFD0 at offset 8.
     tiff_header = b"II" + struct.pack("<H", 0x002A) + struct.pack("<I", 8)
 
-    ifd0_specs = [(t, 2, _ascii_bytes(s)) for (t, s) in []]  # placeholder, replaced below
     ifd0_main = ifd0_entries  # (tag, type, bytes)
     ifd0_count = len(ifd0_main) + (1 if have_exif else 0)
     ifd0_size = 2 + ifd0_count * 12 + 4
@@ -174,8 +173,11 @@ def _build_exif_app1(
             if len(exif_data) % 2:
                 exif_data += b"\x00"
 
-    def _serialize(specs: list[tuple[int, int, bytes]], long_specs: list[tuple[int, int]],
-                   offsets: dict[int, int]) -> bytes:
+    def _serialize(
+        specs: list[tuple[int, int, bytes]],
+        long_specs: list[tuple[int, int]],
+        offsets: dict[int, int],
+    ) -> bytes:
         all_entries: list[tuple[int, int, int, bytes]] = [
             (tag, typ, len(b), b) for tag, typ, b in specs
         ]
@@ -222,8 +224,11 @@ def _make_jpeg_rich(
     path.parent.mkdir(parents=True, exist_ok=True)
     img.save(path, format="JPEG")
     app1 = _build_exif_app1(
-        make=make, model=model, dt_original=dt_original,
-        dt_digitized=dt_digitized, offset_original=offset_original,
+        make=make,
+        model=model,
+        dt_original=dt_original,
+        dt_digitized=dt_digitized,
+        offset_original=offset_original,
         offset_digitized=offset_digitized,
     )
     length = len(app1) + 2
@@ -234,9 +239,59 @@ def _make_jpeg_rich(
     return path
 
 
+def _make_heic(
+    path: Path,
+    *,
+    color: tuple[int, int, int] = (10, 20, 30),
+    make: str = "Apple",
+    model: str = "iPhone 15 Pro",
+    dt_original: str = "2026:09:06 13:28:45",
+    offset_original: str = "+08:00",
+    with_gps: bool = True,
+    orientation: int | None = 1,
+) -> Path:
+    """Write a real synthetic HEIC/HEIF image (requires pillow-heif)."""
+    import pillow_heif
+    from PIL import Image
+
+    pillow_heif.register_heif_opener()
+    img = Image.new("RGB", (24, 32), color)
+    exif = Image.Exif()
+    if make:
+        exif[271] = make
+    if model:
+        exif[272] = model
+    if orientation is not None:
+        exif[274] = orientation
+    if dt_original:
+        exif.get_ifd(0x8769)[36867] = dt_original
+    if offset_original:
+        exif.get_ifd(0x8769)[0x9011] = offset_original
+    if with_gps:
+        gps_ifd = exif.get_ifd(0x8825)
+        gps_ifd[1] = "N"
+        gps_ifd[2] = (29.0, 33.0, 45.0)
+        gps_ifd[3] = "E"
+        gps_ifd[4] = (106.0, 33.0, 12.0)
+        gps_ifd[5] = 0
+        gps_ifd[6] = 250.0
+    has_exif_tags = bool(make or model or dt_original or offset_original or with_gps or orientation)
+    exif_bytes = exif.tobytes() if has_exif_tags else None
+    path.parent.mkdir(parents=True, exist_ok=True)
+    img.save(path, format="HEIF", exif=exif_bytes)
+    return path
+
+
 def _photo_plan(data_dir: Path, input_dir: Path, *extra: str) -> dict[str, Any]:
     res = _run_import(
-        data_dir, "plan", "--source", "media.photo_timeline", "--input", str(input_dir), "--json", *extra
+        data_dir,
+        "plan",
+        "--source",
+        "media.photo_timeline",
+        "--input",
+        str(input_dir),
+        "--json",
+        *extra,
     )
     return _ok(res)
 
@@ -248,7 +303,9 @@ def _plan_file(tmp_path: Path, plan_data: dict[str, Any], name: str = "plan.json
 
 
 def _confirm(
-    data_dir: Path, plan_data: dict[str, Any], source_root: Path | None = None,
+    data_dir: Path,
+    plan_data: dict[str, Any],
+    source_root: Path | None = None,
     import_id: str | None = None,
 ) -> dict[str, Any]:
     plan_file = _plan_file(
@@ -267,9 +324,7 @@ def _status(data_dir: Path, import_id: str) -> dict[str, Any]:
 
 
 def _ledger(data_dir: Path) -> dict[str, Any]:
-    return json.loads(
-        (data_dir / ".life-index" / "import-jobs" / "ledger.json").read_text("utf-8")
-    )
+    return json.loads((data_dir / ".life-index" / "import-jobs" / "ledger.json").read_text("utf-8"))
 
 
 def _write_ledger(data_dir: Path, ledger: dict[str, Any]) -> None:
@@ -294,7 +349,9 @@ def test_plan_handles_100_plus_photos(tmp_path: Path) -> None:
     dates = ["2024:01:0%d 09:00:00" % d for d in range(1, 5)]
     for i in range(120):
         day = dates[i % 4]
-        _make_jpeg(src / f"p{i:03d}.jpg", color=(i % 256, (i * 7) % 256, (i * 13) % 256), date_original=day)
+        _make_jpeg(
+            src / f"p{i:03d}.jpg", color=(i % 256, (i * 7) % 256, (i * 13) % 256), date_original=day
+        )
 
     plan = _photo_plan(data_dir, src)
     assert plan["data"]["source"]["record_count"] == 120
@@ -320,9 +377,7 @@ def test_recursive_scan_skips_symlink_escape_and_cycle(tmp_path: Path) -> None:
 
     plan = _photo_plan(data_dir, src)
     rel_paths = sorted(
-        att["source_rel_path"]
-        for prop in plan["data"]["proposals"]
-        for att in prop["attachments"]
+        att["source_rel_path"] for prop in plan["data"]["proposals"] for att in prop["attachments"]
     )
     assert rel_paths == ["real.jpg", "sub/nested.jpg"]
 
@@ -355,8 +410,10 @@ def test_date_offset_exif_uses_local_calendar_no_utc(tmp_path: Path) -> None:
     src = tmp_path / "photos"
     # +05:30 offset, 2024-06-15 10:30 local -> must stay 2024-06-15 (no UTC shift).
     _make_jpeg_rich(
-        src / "off.jpg", color=(1, 2, 3),
-        dt_original="2024:06:15 10:30:00", offset_original="+05:30",
+        src / "off.jpg",
+        color=(1, 2, 3),
+        dt_original="2024:06:15 10:30:00",
+        offset_original="+05:30",
     )
     plan = _photo_plan(data_dir, src)
     prop = plan["data"]["proposals"][0]
@@ -384,8 +441,10 @@ def test_date_malformed_offset_falls_back_to_naive(tmp_path: Path) -> None:
     src = tmp_path / "photos"
     # +14:30 is invalid (14 only valid with :00); date must remain 2024-06-15.
     _make_jpeg_rich(
-        src / "bad.jpg", color=(1, 2, 3),
-        dt_original="2024:06:15 10:30:00", offset_original="+14:30",
+        src / "bad.jpg",
+        color=(1, 2, 3),
+        dt_original="2024:06:15 10:30:00",
+        offset_original="+14:30",
     )
     plan = _photo_plan(data_dir, src)
     prop = plan["data"]["proposals"][0]
@@ -402,8 +461,10 @@ def test_date_mismatched_offset_tag_not_borrowed(tmp_path: Path) -> None:
     # DateTimeOriginal present, but only OffsetTimeDigitized (paired with
     # CreateDate) is carried — the adapter must not borrow it.
     _make_jpeg_rich(
-        src / "mismatch.jpg", color=(1, 2, 3),
-        dt_original="2024:06:15 10:30:00", offset_digitized="+05:30",
+        src / "mismatch.jpg",
+        color=(1, 2, 3),
+        dt_original="2024:06:15 10:30:00",
+        offset_digitized="+05:30",
     )
     plan = _photo_plan(data_dir, src)
     prop = plan["data"]["proposals"][0]
@@ -433,8 +494,10 @@ def test_date_conflict_yields_empty_date_pending(tmp_path: Path) -> None:
     data_dir.mkdir(parents=True, exist_ok=True)
     src = tmp_path / "photos"
     _make_jpeg_rich(
-        src / "conflict.jpg", color=(7, 8, 9),
-        dt_original="2024:06:15 10:30:00", dt_digitized="2025:01:01 00:00:00",
+        src / "conflict.jpg",
+        color=(7, 8, 9),
+        dt_original="2024:06:15 10:30:00",
+        dt_digitized="2025:01:01 00:00:00",
     )
     plan = _photo_plan(data_dir, src)
     prop = plan["data"]["proposals"][0]
@@ -496,7 +559,8 @@ def test_unresolved_confirm_with_invalid_resolution_stays_pending(tmp_path: Path
     plan = _photo_plan(data_dir, src)
     # Garbage date under user_confirmed -> still unresolved/pending.
     plan["data"]["proposals"][0]["date_resolution"] = {
-        "status": "user_confirmed", "date": "not-a-date"
+        "status": "user_confirmed",
+        "date": "not-a-date",
     }
     res = _confirm(data_dir, plan["data"], source_root=src)["data"]
     pid = plan["data"]["proposals"][0]["proposal_id"]
@@ -511,7 +575,8 @@ def test_unresolved_confirm_with_valid_resolution_becomes_confirmed(tmp_path: Pa
     _make_jpeg_rich(src / "missing.jpg", color=(11, 12, 13))
     plan = _photo_plan(data_dir, src)
     plan["data"]["proposals"][0]["date_resolution"] = {
-        "status": "user_confirmed", "date": "2024-05-01"
+        "status": "user_confirmed",
+        "date": "2024-05-01",
     }
     res = _confirm(data_dir, plan["data"], source_root=src)["data"]
     pid = plan["data"]["proposals"][0]["proposal_id"]
@@ -557,11 +622,17 @@ def _one_photo_plan_and_prop(tmp_path: Path) -> tuple[Path, Path, dict[str, Any]
 
 
 def _confirm_err(data_dir: Path, plan_data: dict[str, Any], src: Path) -> dict[str, Any]:
-    return _err(_run_import(
-        data_dir, "confirm", "--plan",
-        str(_plan_file(Path(data_dir).parent, plan_data, name="prov.json")),
-        "--source-root", str(src), "--json",
-    ))
+    return _err(
+        _run_import(
+            data_dir,
+            "confirm",
+            "--plan",
+            str(_plan_file(Path(data_dir).parent, plan_data, name="prov.json")),
+            "--source-root",
+            str(src),
+            "--json",
+        )
+    )
 
 
 def test_confirm_rejects_tampered_source_rel_path(tmp_path: Path) -> None:
@@ -619,12 +690,13 @@ def test_confirm_canonical_attachment_target_derived_not_trusted(tmp_path: Path)
     sha = prop["attachments"][0]["source_sha256"]
     prefix = sha.removeprefix("sha256:")[:12]
     # inject a confined-but-wrong target (wrong prefix); confirm must re-derive it.
-    prop["attachments"][0]["target_rel_path"] = f"attachments/2024/06/import_deadbeef.jpg"
+    prop["attachments"][0]["target_rel_path"] = "attachments/2024/06/import_deadbeef.jpg"
     res = _confirm(data_dir, plan_data, source_root=src)["data"]
     assert res["queue_counts"]["confirmed"] == 1
     persisted = json.loads(
-        (data_dir / ".life-index" / "import-jobs" / res["parent_id"] / "review-plan.json")
-        .read_text("utf-8")
+        (
+            data_dir / ".life-index" / "import-jobs" / res["parent_id"] / "review-plan.json"
+        ).read_text("utf-8")
     )
     att = persisted["proposals"][0]["attachments"][0]
     # canonical target derived from effective date + content, never the injected value
@@ -639,8 +711,9 @@ def test_confirm_canonical_journal_target_within_date_path(tmp_path: Path) -> No
     prop["journal"]["target_rel_path"] = "Journals/2024/06/life-index_2024-06-15_042.md"
     res = _confirm(data_dir, plan_data, source_root=src)["data"]
     persisted = json.loads(
-        (data_dir / ".life-index" / "import-jobs" / res["parent_id"] / "review-plan.json")
-        .read_text("utf-8")
+        (
+            data_dir / ".life-index" / "import-jobs" / res["parent_id"] / "review-plan.json"
+        ).read_text("utf-8")
     )
     target = persisted["proposals"][0]["journal"]["target_rel_path"]
     assert target.startswith("Journals/2024/06/life-index_2024-06-15_")
@@ -743,9 +816,9 @@ def test_rolled_back_to_confirmed_remains_excluded_from_rescan(tmp_path: Path) -
     plan = _photo_plan(data_dir, src)
     parent_id = plan["data"]["import_id"]
     _confirm(data_dir, plan["data"], source_root=src)
-    run = _ok(_run_import(
-        data_dir, "run", "--import-id", parent_id, "--source-root", str(src), "--json"
-    ))["data"]
+    run = _ok(
+        _run_import(data_dir, "run", "--import-id", parent_id, "--source-root", str(src), "--json")
+    )["data"]
     child_id = run["import_id"]
     # rollback the child -> proposal returns to confirmed
     _ok(_run_import(data_dir, "rollback", "--import-id", child_id, "--json"))
@@ -770,9 +843,7 @@ def test_safe_reconfirm_after_imported_proposal(tmp_path: Path) -> None:
     parent_id = plan["data"]["import_id"]
     pid = plan["data"]["proposals"][0]["proposal_id"]
     _confirm(data_dir, plan["data"], source_root=src)
-    _ok(_run_import(
-        data_dir, "run", "--import-id", parent_id, "--source-root", str(src), "--json"
-    ))
+    _ok(_run_import(data_dir, "run", "--import-id", parent_id, "--source-root", str(src), "--json"))
     assert _status(data_dir, parent_id)["data"]["proposal_states"][pid] == "imported"
 
     # Re-confirm the original plan: imported proposal must NOT downgrade, contents frozen.
@@ -782,7 +853,9 @@ def test_safe_reconfirm_after_imported_proposal(tmp_path: Path) -> None:
 
     # persisted plan keeps the imported proposal's original (authoritative) contents
     persisted = json.loads(
-        (data_dir / ".life-index" / "import-jobs" / parent_id / "review-plan.json").read_text("utf-8")
+        (data_dir / ".life-index" / "import-jobs" / parent_id / "review-plan.json").read_text(
+            "utf-8"
+        )
     )
     imp = next(p for p in persisted["proposals"] if p["proposal_id"] == pid)
     assert imp["state"] == "imported"
@@ -807,14 +880,23 @@ def test_edit_rejected_during_active_child(tmp_path: Path) -> None:
     ledger = _ledger(data_dir)
     child_id = f"{parent_id}#batch-900000001"
     ledger["jobs"][child_id] = {
-        "kind": "batch", "parent_review_job_id": parent_id,
-        "state": "running", "updated_at": "2026-01-01T00:00:00+00:00",
+        "kind": "batch",
+        "parent_review_job_id": parent_id,
+        "state": "running",
+        "updated_at": "2026-01-01T00:00:00+00:00",
     }
     ledger["jobs"][parent_id]["active_child_id"] = child_id
     _write_ledger(data_dir, ledger)
 
-    res = _err(_run_import(data_dir, "confirm", "--plan",
-                           str(_plan_file(tmp_path, plan["data"], "edit.json")), "--json"))
+    res = _err(
+        _run_import(
+            data_dir,
+            "confirm",
+            "--plan",
+            str(_plan_file(tmp_path, plan["data"], "edit.json")),
+            "--json",
+        )
+    )
     assert res["error"]["code"] == "IMPORT_BATCH_ALREADY_ACTIVE"
 
 
@@ -864,9 +946,9 @@ def test_monotonic_two_child_ids_and_exact_proposal_ids(tmp_path: Path) -> None:
     pids = sorted(p["proposal_id"] for p in plan["data"]["proposals"])
     _confirm(data_dir, plan["data"], source_root=src)
 
-    run1 = _ok(_run_import(
-        data_dir, "run", "--import-id", parent_id, "--source-root", str(src), "--json"
-    ))["data"]
+    run1 = _ok(
+        _run_import(data_dir, "run", "--import-id", parent_id, "--source-root", str(src), "--json")
+    )["data"]
     child1 = run1["import_id"]
     assert child1.startswith(f"{parent_id}#batch-")
     seq1 = int(child1.rsplit("#batch-", 1)[1])
@@ -877,9 +959,9 @@ def test_monotonic_two_child_ids_and_exact_proposal_ids(tmp_path: Path) -> None:
 
     # rollback child1 -> proposals return to confirmed, then run a second child.
     _ok(_run_import(data_dir, "rollback", "--import-id", child1, "--json"))
-    run2 = _ok(_run_import(
-        data_dir, "run", "--import-id", parent_id, "--source-root", str(src), "--json"
-    ))["data"]
+    run2 = _ok(
+        _run_import(data_dir, "run", "--import-id", parent_id, "--source-root", str(src), "--json")
+    )["data"]
     child2 = run2["import_id"]
     seq2 = int(child2.rsplit("#batch-", 1)[1])
     assert seq2 > seq1  # monotonic
@@ -931,13 +1013,9 @@ def test_status_refuses_rebuild_when_batch_children_exist(tmp_path: Path) -> Non
     parent_id = plan["data"]["import_id"]
     _confirm(data_dir, plan["data"], source_root=src)
     # run -> a committed batch child; the parent proposal is now imported.
-    _ok(_run_import(
-        data_dir, "run", "--import-id", parent_id, "--source-root", str(src), "--json"
-    ))
+    _ok(_run_import(data_dir, "run", "--import-id", parent_id, "--source-root", str(src), "--json"))
     ledger = _ledger(data_dir)
-    assert any(
-        job.get("parent_review_job_id") == parent_id for job in ledger["jobs"].values()
-    )
+    assert any(job.get("parent_review_job_id") == parent_id for job in ledger["jobs"].values())
 
     # Delete ONLY the parent job (keep the committed batch child + review plan).
     ledger = _ledger(data_dir)
@@ -972,30 +1050,129 @@ def test_ledger_only_status_ok_run_reports_missing_plan(tmp_path: Path) -> None:
     assert status["queue_counts"]["confirmed"] == 1
 
     # run cannot proceed without the plan -> explicit error, never silent reset
-    res = _err(_run_import(
-        data_dir, "run", "--import-id", parent_id, "--source-root", str(src), "--json"
-    ))
+    res = _err(
+        _run_import(data_dir, "run", "--import-id", parent_id, "--source-root", str(src), "--json")
+    )
     assert res["error"]["code"] == "IMPORT_REVIEW_PLAN_MISSING"
 
 
 # ===================================================================
-# HEIC explicit report + source immutability
+# Unsupported camera RAW explicit report + native HEIC/HEIF support
 # ===================================================================
 
 
-def test_heic_explicitly_reported_unsupported(tmp_path: Path) -> None:
+def test_raw_camera_formats_explicitly_reported_unsupported(tmp_path: Path) -> None:
     data_dir = tmp_path / "Life-Index"
     data_dir.mkdir(parents=True, exist_ok=True)
     src = tmp_path / "photos"
     _make_jpeg(src / "shot.jpg", color=(1, 2, 3))
-    (src / "img.heic").write_bytes(b"not really heic but extension matters")
-    (src / "img2.heif").write_bytes(b"heif bytes")
+    (src / "img.dng").write_bytes(b"raw dng bytes")
+    (src / "img2.cr2").write_bytes(b"raw cr2 bytes")
 
     plan = _photo_plan(data_dir, src)
     assert plan["data"]["source"]["record_count"] == 1
-    heic = [w for w in plan["data"]["warnings"] if w.get("code") == "PHOTO_UNSUPPORTED_FORMAT"]
-    assert len(heic) == 2
-    assert all(w.get("preview_available") is False for w in heic)
+    raw = [w for w in plan["data"]["warnings"] if w.get("code") == "PHOTO_UNSUPPORTED_FORMAT"]
+    assert len(raw) == 2
+    assert {w.get("format") for w in raw} == {".dng", ".cr2"}
+    assert all(w.get("preview_available") is False for w in raw)
+    assert all(w.get("runnable") is False for w in raw)
+
+
+def test_heic_heif_plan_confirm_run_preserves_native_bytes_and_exif(tmp_path: Path) -> None:
+    data_dir = tmp_path / "Life-Index"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    src = tmp_path / "photos"
+    heic = _make_heic(src / "iphone.heic", color=(1, 2, 3))
+    heif = _make_heic(src / "tablet.heif", color=(4, 5, 6))
+
+    plan = _photo_plan(data_dir, src)
+    plan_data = plan["data"]
+    assert plan_data["source"]["record_count"] == 2
+    assert "PHOTO_UNSUPPORTED_FORMAT" not in [w.get("code") for w in plan_data["warnings"]]
+    props = plan_data["proposals"]
+    assert len(props) == 1  # same capture date -> per-day aggregate
+    prop = props[0]
+    assert prop["journal"]["date"] == "2026-09-06"
+
+    att_by_src = {a["source_rel_path"]: a for a in prop["attachments"]}
+    assert att_by_src["iphone.heic"]["media_type"] == "image/heic"
+    assert att_by_src["iphone.heic"]["target_rel_path"].startswith("attachments/2026/09/import_")
+    assert att_by_src["iphone.heic"]["target_rel_path"].endswith(".heic")
+    assert att_by_src["tablet.heif"]["media_type"] == "image/heif"
+    assert att_by_src["tablet.heif"]["target_rel_path"].endswith(".heif")
+
+    facts_by_src = {f["source_rel_path"]: f for f in prop["source_facts"]}
+    for rel, media_type in (("iphone.heic", "image/heic"), ("tablet.heif", "image/heif")):
+        fact = facts_by_src[rel]
+        assert fact["media_type"] == media_type
+        assert fact["capture_time"]["value"] == "2026-09-06T13:28:45"
+        assert fact["capture_time"]["source_tag"] == "DateTimeOriginal"
+        assert fact["capture_time"]["timezone_authority"] == "exif_offset"
+        assert fact["gps"]["source"] == "exif.GPSInfo"
+        assert abs(fact["gps"]["latitude"] - 29.5625) < 1e-6
+
+    confirm_res = _confirm(data_dir, plan_data, source_root=src)["data"]
+    parent_id = confirm_res["parent_id"]
+    persisted = json.loads(
+        (data_dir / ".life-index" / "import-jobs" / parent_id / "review-plan.json").read_text(
+            "utf-8"
+        )
+    )
+    persisted_prop = persisted["proposals"][0]
+    persisted_att = {a["source_rel_path"]: a for a in persisted_prop["attachments"]}
+    assert persisted_att["iphone.heic"]["target_rel_path"].endswith(".heic")
+    assert persisted_att["tablet.heif"]["target_rel_path"].endswith(".heif")
+
+    _ok(_run_import(data_dir, "run", "--import-id", parent_id, "--source-root", str(src), "--json"))
+    for rel, source in (("iphone.heic", heic), ("tablet.heif", heif)):
+        target_rel = persisted_att[rel]["target_rel_path"]
+        published = data_dir / target_rel
+        assert published.is_file()
+        assert published.suffix == source.suffix
+        assert published.read_bytes() == source.read_bytes()
+    journal_path = data_dir / persisted_prop["journal"]["target_rel_path"]
+    assert journal_path.is_file()
+    journal_text = journal_path.read_text(encoding="utf-8")
+    assert "2026-09-06" in journal_text
+
+
+def test_unresolved_heic_date_resolution_preserves_heic_extension(tmp_path: Path) -> None:
+    data_dir = tmp_path / "Life-Index"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    src = tmp_path / "photos"
+    heic = _make_heic(
+        src / "no_date.heic",
+        color=(7, 8, 9),
+        dt_original="",
+        offset_original="",
+        with_gps=False,
+    )
+
+    plan = _photo_plan(data_dir, src)
+    prop = plan["data"]["proposals"][0]
+    assert prop["journal"]["date"] == ""
+    assert prop["attachments"][0]["target_rel_path"] == ""
+    assert prop["attachments"][0]["media_type"] == "image/heic"
+    assert any(c.get("code") == "PHOTO_CAPTURE_TIME_MISSING" for c in prop["conflicts"])
+
+    prop["date_resolution"] = {"status": "user_confirmed", "date": "2026-05-01"}
+    confirm_res = _confirm(data_dir, plan["data"], source_root=src)["data"]
+    parent_id = confirm_res["parent_id"]
+    prefix = hashlib.sha256(heic.read_bytes()).hexdigest()[:12]
+    persisted = json.loads(
+        (data_dir / ".life-index" / "import-jobs" / parent_id / "review-plan.json").read_text(
+            "utf-8"
+        )
+    )
+    persisted_prop = persisted["proposals"][0]
+    expected_target = f"attachments/2026/05/import_{prefix}.heic"
+    assert persisted_prop["attachments"][0]["target_rel_path"] == expected_target
+    assert persisted_prop["journal"]["date"] == "2026-05-01"
+
+    _ok(_run_import(data_dir, "run", "--import-id", parent_id, "--source-root", str(src), "--json"))
+    published = data_dir / expected_target
+    assert published.is_file()
+    assert published.read_bytes() == heic.read_bytes()
 
 
 def test_scan_and_confirm_leave_source_hash_and_mtime_unchanged(tmp_path: Path) -> None:

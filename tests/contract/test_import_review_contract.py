@@ -189,21 +189,78 @@ def test_photo_scan_skips_directory_cycle(tmp_path: Path) -> None:
     assert plan["data"]["source"]["record_count"] == 2
 
 
-def test_photo_heic_emits_unsupported_format_warning(tmp_path: Path) -> None:
+def test_photo_raw_emits_unsupported_format_warning(tmp_path: Path) -> None:
     data_dir = tmp_path / "Life-Index"
     data_dir.mkdir(parents=True, exist_ok=True)
     src = tmp_path / "photos"
     _make_jpeg(src / "shot.jpg", color=(1, 2, 3))
-    (src / "img.heic").write_bytes(b"not really heic but extension matters")
+    (src / "img.dng").write_bytes(b"not really dng but extension matters")
+    (src / "img2.cr2").write_bytes(b"raw cr2 bytes")
 
     plan = _photo_plan(data_dir, src)
     assert plan["data"]["source"]["record_count"] == 1
-    codes = [w.get("code") for w in plan["data"]["warnings"]]
-    assert "PHOTO_UNSUPPORTED_FORMAT" in codes
-    heic_warn = next(
+    raw_warnings = [
         w for w in plan["data"]["warnings"] if w.get("code") == "PHOTO_UNSUPPORTED_FORMAT"
+    ]
+    assert len(raw_warnings) == 2
+    assert {w.get("format") for w in raw_warnings} == {".dng", ".cr2"}
+    assert all(w.get("preview_available") is False for w in raw_warnings)
+    assert all(w.get("runnable") is False for w in raw_warnings)
+
+
+def test_photo_heic_heif_native_plan_and_run_preserves_bytes(tmp_path: Path) -> None:
+    from tests.contract.test_import_review_package1_contract import _make_heic
+
+    data_dir = tmp_path / "Life-Index"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    src = tmp_path / "photos"
+    heic = _make_heic(src / "IMG_0001.heic", color=(1, 2, 3))
+    heif = _make_heic(src / "IMG_0002.heif", color=(4, 5, 6))
+
+    plan = _photo_plan(data_dir, src)
+    plan_data = plan["data"]
+    assert plan_data["source"]["record_count"] == 2
+    assert "PHOTO_UNSUPPORTED_FORMAT" not in [w.get("code") for w in plan_data["warnings"]]
+    prop = plan_data["proposals"][0]
+    assert prop["journal"]["date"] == "2026-09-06"
+    att_by_src = {a["source_rel_path"]: a for a in prop["attachments"]}
+    assert att_by_src["IMG_0001.heic"]["media_type"] == "image/heic"
+    assert att_by_src["IMG_0001.heic"]["target_rel_path"].endswith(".heic")
+    assert att_by_src["IMG_0002.heif"]["media_type"] == "image/heif"
+    assert att_by_src["IMG_0002.heif"]["target_rel_path"].endswith(".heif")
+
+    facts_by_src = {f["source_rel_path"]: f for f in prop["source_facts"]}
+    for rel, media_type in (("IMG_0001.heic", "image/heic"), ("IMG_0002.heif", "image/heif")):
+        fact = facts_by_src[rel]
+        assert fact["media_type"] == media_type
+        assert fact["capture_time"]["value"] == "2026-09-06T13:28:45"
+        assert fact["capture_time"]["timezone_authority"] == "exif_offset"
+        assert fact["gps"]["source"] == "exif.GPSInfo"
+
+    plan_file = _plan_file(tmp_path, plan_data)
+    run = _run_import(
+        data_dir,
+        "run",
+        "--plan",
+        str(plan_file),
+        "--confirm",
+        plan_data["import_id"],
+        "--source-root",
+        str(src),
+        "--json",
     )
-    assert heic_warn.get("preview_available") is False
+    assert run.returncode == 0, f"run failed: {run.stdout}\n{run.stderr}"
+
+    for rel, source, media_type in (
+        ("IMG_0001.heic", heic, "image/heic"),
+        ("IMG_0002.heif", heif, "image/heif"),
+    ):
+        att = att_by_src[rel]
+        assert att["media_type"] == media_type
+        published = data_dir / att["target_rel_path"]
+        assert published.is_file()
+        assert published.suffix == source.suffix
+        assert published.read_bytes() == source.read_bytes()
 
 
 def test_photo_exact_content_dedup_same_content_one_record(tmp_path: Path) -> None:

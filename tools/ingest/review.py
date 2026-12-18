@@ -55,6 +55,7 @@ from tools.ingest.schemas import (
 from tools.lib.entry_id import new_entry_id
 from tools.lib.file_lock import FileLock
 from tools.lib.frontmatter import SCHEMA_VERSION, format_journal_content
+from tools.lib.photo_exif import canonical_photo_extension
 from tools.lib.staging import fsync_directory, replace_with_retry, stage_bytes, unlink_quietly
 from tools.lib.topics import VALID_TOPICS
 from tools.ingest.runner import _ledger_serialized, _resolve_confined_job_path
@@ -263,11 +264,23 @@ def journal_target_rel_path(date: str, seq: int) -> str:
     return f"Journals/{year}/{month}/life-index_{date}_{seq:03d}.md"
 
 
-def attachment_target_rel_path(date: str, content_sha256: str) -> str:
-    """Canonical attachment target path derived from a resolved date + content."""
+def attachment_target_rel_path(
+    date: str,
+    content_sha256: str,
+    *,
+    media_type: str = "image/jpeg",
+    source_rel_path: str = "",
+) -> str:
+    """Canonical attachment target path derived from a resolved date + content.
+
+    The extension is derived through the shared photo SSOT so HEIC/HEIF sources
+    keep their native ``.heic`` / ``.heif`` extension instead of being renamed to
+    ``.jpg``.
+    """
     year, month = date.split("-")[:2]
     prefix = content_sha256.removeprefix("sha256:")[:12]
-    return f"attachments/{year}/{month}/import_{prefix}.jpg"
+    extension = canonical_photo_extension(media_type, source_rel_path)
+    return f"attachments/{year}/{month}/import_{prefix}{extension}"
 
 
 # ---------------------------------------------------------------------------
@@ -729,7 +742,10 @@ def _resolve_and_derive_proposal(
         # Canonical attachment target derived from the effective date + content.
         for att in attachments:
             att["target_rel_path"] = attachment_target_rel_path(
-                effective_date, att.get("source_sha256", "")
+                effective_date,
+                att.get("source_sha256", ""),
+                media_type=str(att.get("media_type", "") or ""),
+                source_rel_path=str(att.get("source_rel_path", "") or ""),
             )
         proposal["date_resolution"] = {
             "status": DATE_STATUS_USER if status == DATE_STATUS_USER else DATE_STATUS_EXIF,
@@ -1011,7 +1027,10 @@ def _apply_edit_decision(
         journal["target_rel_path"] = journal_target_rel_path(effective_date, seq)
         for att in attachments:
             att["target_rel_path"] = attachment_target_rel_path(
-                effective_date, att.get("source_sha256", "")
+                effective_date,
+                att.get("source_sha256", ""),
+                media_type=str(att.get("media_type", "") or ""),
+                source_rel_path=str(att.get("source_rel_path", "") or ""),
             )
         proposal["date_resolution"] = {"status": dr_status, "date": effective_date}
         proposal["state"] = STATE_CONFIRMED
