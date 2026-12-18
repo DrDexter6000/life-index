@@ -921,6 +921,7 @@ def test_sync_skill_default_source_root_falls_back_to_packaged_artifacts(
     assert sorted(path.name for path in (target / "references").glob("*.md")) == [
         "ALFRED_ROLE.md",
         "DIGEST_PLAYBOOK.md",
+        "DIRECT_EDIT_SOP.md",
         "ENTITY_MAINTENANCE_PLAYBOOK.md",
         "FRAGMENT_PLAYBOOK.md",
         "GROUNDED_QUERY_PLAYBOOK.md",

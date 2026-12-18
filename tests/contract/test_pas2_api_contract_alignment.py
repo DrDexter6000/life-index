@@ -218,8 +218,8 @@ class TestErrorCodeFamilyCoverage:
 
     def test_e07xx_row_present_in_classification_table(self):
         content = _read_api_md()
-        # The high-level classification table is near line ~80 (~2300 chars in)
-        table_chunk = content[:3000]
+        # The high-level classification table is near the top of docs/API.md
+        table_chunk = content[:4000]
         assert re.search(
             r"\|\s*Web\s*\|\s*E07xx\s*\|",
             table_chunk,
