@@ -207,3 +207,292 @@ def test_fragment_note_records_the_correction_and_replays_free(
     assert replay["deduplicated"] is True
     _metadata, body_after = parse_frontmatter(path.read_text(encoding="utf-8"))
     assert split_fragment_notes(_metadata, body_after).notes == notes.notes
+
+
+# ---------------------------------------------------------------------------
+# fragment add: explicit archive `date` (Wave B1)
+# ---------------------------------------------------------------------------
+
+
+def test_fragment_add_explicit_date_files_into_history_month(
+    isolated_data_dir: Path, monkeypatch, capsys
+):
+    """`date` controls filing; `expressed_at` stays the honest speaking time."""
+    code, payload = _run_cli(
+        monkeypatch,
+        capsys,
+        fragment_main,
+        "add",
+        "--data",
+        json.dumps(
+            {
+                "text": "历史补录的一句话",
+                "date": "2026-05-15",
+                "expressed_at": "2026-06-01T23:30:00+08:00",
+            },
+            ensure_ascii=False,
+        ),
+    )
+    assert code == 0
+    assert payload["success"] is True, payload
+    assert payload["date"] == "2026-05-15"
+    assert payload["expressed_at"] == "2026-06-01T23:30:00+08:00"
+    assert payload["rel_path"].startswith("Journals/2026/05/life-index_2026-05-15_")
+
+    metadata, _body = parse_frontmatter(
+        (isolated_data_dir / payload["rel_path"]).read_text(encoding="utf-8")
+    )
+    assert metadata["date"] == "2026-05-15"
+    assert metadata["expressed_at"] == "2026-06-01T23:30:00+08:00"
+
+
+def test_fragment_add_datetime_date_stores_naive_wall_clock(
+    isolated_data_dir: Path, monkeypatch, capsys
+):
+    """A date-time `date` strips its offset to the wall clock, never converts."""
+    code, payload = _run_cli(
+        monkeypatch,
+        capsys,
+        fragment_main,
+        "add",
+        "--data",
+        json.dumps({"text": "x", "date": "2026-09-08T18:45+02:00"}),
+    )
+    assert code == 0
+    assert payload["success"] is True, payload
+    assert payload["date"] == "2026-09-08T18:45:00"
+    assert payload["rel_path"].startswith("Journals/2026/09/life-index_2026-09-08_")
+
+
+def test_fragment_add_refuses_impossible_archive_date(isolated_data_dir: Path, monkeypatch, capsys):
+    code, payload = _run_cli(
+        monkeypatch,
+        capsys,
+        fragment_main,
+        "add",
+        "--data",
+        json.dumps({"text": "x", "date": "2026-02-30"}),
+    )
+    assert code == 1
+    assert payload["success"] is False
+    assert payload["error"]["code"] == "E0001"
+    assert payload["error"]["details"]["field"] == "date"
+    assert list((isolated_data_dir / "Journals").rglob("life-index_*.md")) == []
+
+
+def test_fragment_add_attachments_follow_the_archive_date(
+    isolated_data_dir: Path, monkeypatch, capsys, tmp_path: Path
+):
+    source = tmp_path / "backfill.txt"
+    source.write_bytes(b"backfill-bytes")
+    code, payload = _run_cli(
+        monkeypatch,
+        capsys,
+        fragment_main,
+        "add",
+        "--data",
+        json.dumps(
+            {
+                "text": "带附件的历史补录",
+                "date": "2026-05-15",
+                "expressed_at": "2026-06-01T23:30:00+08:00",
+                "attachments": [{"source_path": str(source)}],
+            }
+        ),
+    )
+    assert code == 0
+    assert payload["success"] is True, payload
+    assert payload["attachments"][0].startswith("../../../attachments/2026/05/")
+    published = isolated_data_dir / "attachments" / "2026" / "05"
+    assert [entry.name for entry in published.iterdir()] == ["backfill.txt"]
+
+
+def test_fragment_add_dedupe_window_follows_the_archive_date(
+    isolated_data_dir: Path, monkeypatch, capsys
+):
+    """Retries land in the archive date's month window, not expressed_at's."""
+    base = {"text": "同一句话", "source": {"channel": "cli", "message_id": "backfill-1"}}
+    first = _run_cli(
+        monkeypatch,
+        capsys,
+        fragment_main,
+        "add",
+        "--data",
+        json.dumps({**base, "date": "2026-05-15", "expressed_at": "2026-06-01T09:00:00+08:00"}),
+    )[1]
+    assert first["success"] is True, first
+
+    # Same archive month (May +/- 1 covers June retries), same words: dedupe.
+    replay = _run_cli(
+        monkeypatch,
+        capsys,
+        fragment_main,
+        "add",
+        "--data",
+        json.dumps({**base, "date": "2026-05-25", "expressed_at": "2026-06-03T09:00:00+08:00"}),
+    )[1]
+    assert replay["deduplicated"] is True, replay
+    assert replay["date"] == "2026-05-15"
+
+    # A retry filed in July scans July +/- 1: the May fragment is out of window.
+    outside = _run_cli(
+        monkeypatch,
+        capsys,
+        fragment_main,
+        "add",
+        "--data",
+        json.dumps({**base, "date": "2026-07-10", "expressed_at": "2026-07-10T09:00:00+08:00"}),
+    )[1]
+    assert outside["success"] is True and outside["deduplicated"] is False, outside
+
+
+# ---------------------------------------------------------------------------
+# fragment add: per-photo EXIF/GPS facts on attachments (Wave B2)
+# ---------------------------------------------------------------------------
+
+
+def _make_exif_photo(
+    path: Path,
+    *,
+    with_offset: bool = True,
+    with_gps: bool = True,
+    with_camera: bool = True,
+) -> Path:
+    from PIL import Image
+
+    exif = Image.Exif()
+    if with_camera:
+        exif[271] = "Apple"
+        exif[272] = "iPhone 15 Pro"
+    exif.get_ifd(0x8769)[36867] = "2026:09:08 18:45:00"
+    if with_offset:
+        exif.get_ifd(0x8769)[0x9011] = "+08:00"
+    if with_gps:
+        gps_ifd = exif.get_ifd(0x8825)
+        gps_ifd[1] = "N"
+        gps_ifd[2] = (29.0, 33.0, 45.0)
+        gps_ifd[3] = "E"
+        gps_ifd[4] = (106.0, 33.0, 12.0)
+        gps_ifd[5] = 0
+        gps_ifd[6] = 250.0
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (8, 8)).save(path, format="JPEG", exif=exif.tobytes())
+    return path
+
+
+def test_fragment_add_stores_photo_exif_on_the_attachment(
+    isolated_data_dir: Path, monkeypatch, capsys, tmp_path: Path
+):
+    photo = _make_exif_photo(tmp_path / "dinner.jpg")
+    code, payload = _run_cli(
+        monkeypatch,
+        capsys,
+        fragment_main,
+        "add",
+        "--data",
+        json.dumps(
+            {
+                "text": "晚饭的照片",
+                "date": "2026-09-08",
+                "attachments": [{"source_path": str(photo), "description": "晚饭"}],
+            }
+        ),
+    )
+    assert code == 0
+    assert payload["success"] is True, payload
+    assert payload["attachments"][0].endswith("dinner.jpg")
+    exif = payload["attachment_exif"]
+    assert len(exif) == 1
+    assert exif[0]["rel_path"] == payload["attachments"][0]
+    assert exif[0]["exif"]["capture_time"] == "2026-09-08T18:45:00+08:00"
+    assert exif[0]["exif"]["gps"] == {"lat": 29.5625, "lon": 106.553333, "altitude": 250.0}
+    assert exif[0]["exif"]["camera"] == "iPhone 15 Pro"
+
+    metadata, _body = parse_frontmatter(
+        (isolated_data_dir / payload["rel_path"]).read_text(encoding="utf-8")
+    )
+    stored_attachment = metadata["attachments"][0]
+    assert stored_attachment["exif"] == exif[0]["exif"]
+    # Photo GPS stays an attachment fact: never promoted to the fragment.
+    assert "place" not in metadata
+    assert "location" not in metadata
+
+
+def test_fragment_add_naive_capture_time_is_stored_naive(
+    isolated_data_dir: Path, monkeypatch, capsys, tmp_path: Path
+):
+    photo = _make_exif_photo(tmp_path / "naive.jpg", with_offset=False, with_camera=False)
+    code, payload = _run_cli(
+        monkeypatch,
+        capsys,
+        fragment_main,
+        "add",
+        "--data",
+        json.dumps(
+            {
+                "text": "无时区的照片",
+                "date": "2026-09-08",
+                "attachments": [{"source_path": str(photo)}],
+            }
+        ),
+    )
+    assert code == 0
+    exif = payload["attachment_exif"]
+    assert exif[0]["exif"]["capture_time"] == "2026-09-08T18:45:00"
+    assert "+" not in exif[0]["exif"]["capture_time"]
+    assert "camera" not in exif[0]["exif"]
+
+
+def test_fragment_add_non_image_attachment_has_no_exif(
+    isolated_data_dir: Path, monkeypatch, capsys, tmp_path: Path
+):
+    plain = tmp_path / "notes.txt"
+    plain.write_text("not an image\n", encoding="utf-8")
+    code, payload = _run_cli(
+        monkeypatch,
+        capsys,
+        fragment_main,
+        "add",
+        "--data",
+        json.dumps(
+            {
+                "text": "纯文本附件",
+                "date": "2026-09-08",
+                "attachments": [{"source_path": str(plain)}],
+            }
+        ),
+    )
+    assert code == 0
+    assert payload["success"] is True, payload
+    assert payload["attachment_exif"] == []
+    metadata, _body = parse_frontmatter(
+        (isolated_data_dir / payload["rel_path"]).read_text(encoding="utf-8")
+    )
+    assert "exif" not in metadata["attachments"][0]
+
+
+def test_fragment_add_compact_degraded_write_keeps_full_diagnostics(
+    isolated_data_dir: Path, monkeypatch, capsys
+):
+    """A degraded write never collapses into the lean envelope under --compact."""
+    from tools.fragment import core as fragment_core
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("fts exploded")
+
+    monkeypatch.setattr(fragment_core, "_after_publish", _boom)
+    code, payload = _run_cli(
+        monkeypatch,
+        capsys,
+        fragment_main,
+        "add",
+        "--data",
+        json.dumps({"text": "降级也要全诊断", "date": "2026-05-16"}),
+        "--compact",
+    )
+    assert code == 0  # a committed fragment never turns into a failure
+    assert payload["success"] is True
+    assert payload["write_outcome"] == "success_degraded"
+    assert payload["index_status"] == "degraded"
+    assert "side_effects" in payload and "error" in payload and "events" in payload
+    assert "stored_text" not in payload

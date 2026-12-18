@@ -212,3 +212,110 @@ class TestConcurrentSameKeyProcesses:
         assert len({r["id"] for r in results}) == 1
         files = _fragment_files(data_dir)
         assert len(files) == 1, f"expected exactly one fragment, found: {files}"
+
+
+class TestCompactOutput:
+    """`--compact` leans a healthy write out and never hides a failure."""
+
+    def test_healthy_write_emits_the_lean_envelope(self, data_dir):
+        result = _fragment_add(
+            data_dir,
+            {"text": "精简回包的中文原话", "date": "2026-05-15", "expressed_at": EXPRESSED},
+            "--compact",
+        )
+        assert result.returncode == 0, result.stderr
+        payload = json.loads(result.stdout)
+        assert set(payload.keys()) == {
+            "success",
+            "id",
+            "rel_path",
+            "date",
+            "expressed_at",
+            "ingested_at",
+            "deduplicated",
+            "write_outcome",
+            "index_status",
+            "stored_text",
+            "attachments",
+        }
+        assert payload["success"] is True
+        assert payload["write_outcome"] == "success"
+        assert payload["deduplicated"] is False
+        assert payload["date"] == "2026-05-15"
+        # The stored text echo confirms the Chinese words were not mangled.
+        assert payload["stored_text"] == "精简回包的中文原话"
+        assert payload["attachments"] == []
+
+    def test_healthy_write_with_photo_carries_attachment_exif(self, data_dir, tmp_path):
+        from PIL import Image
+
+        photo = tmp_path / "compact.jpg"
+        exif = Image.Exif()
+        exif[272] = "iPhone 15 Pro"
+        exif.get_ifd(0x8769)[36867] = "2026:09:08 18:45:00"
+        exif.get_ifd(0x8769)[0x9011] = "+08:00"
+        Image.new("RGB", (8, 8)).save(photo, format="JPEG", exif=exif.tobytes())
+
+        result = _fragment_add(
+            data_dir,
+            {
+                "text": "带照片的精简回包",
+                "date": "2026-09-08",
+                "attachments": [{"source_path": str(photo)}],
+            },
+            "--compact",
+        )
+        assert result.returncode == 0, result.stderr
+        payload = json.loads(result.stdout)
+        assert set(payload.keys()) == {
+            "success",
+            "id",
+            "rel_path",
+            "date",
+            "expressed_at",
+            "ingested_at",
+            "deduplicated",
+            "write_outcome",
+            "index_status",
+            "stored_text",
+            "attachments",
+            "attachment_exif",
+        }
+        assert payload["attachment_exif"][0]["exif"]["capture_time"] == "2026-09-08T18:45:00+08:00"
+        assert payload["attachment_exif"][0]["rel_path"] == payload["attachments"][0]
+
+    def test_clean_dedupe_is_lean_and_echoes_the_stored_text(self, data_dir):
+        payload_obj = {
+            "text": "重发同一句话",
+            "source": {"channel": "cli", "message_id": "compact-1"},
+        }
+        first = _fragment_add(data_dir, payload_obj, "--compact")
+        assert first.returncode == 0, first.stderr
+        first_payload = json.loads(first.stdout)
+        assert first_payload["deduplicated"] is False
+
+        replay = _fragment_add(data_dir, payload_obj, "--compact")
+        assert replay.returncode == 0, replay.stderr
+        replay_payload = json.loads(replay.stdout)
+        assert replay_payload["deduplicated"] is True
+        assert replay_payload["write_outcome"] == "success"
+        assert replay_payload["stored_text"] == "重发同一句话"
+        assert replay_payload["id"] == first_payload["id"]
+
+    def test_error_still_prints_the_full_envelope(self, data_dir):
+        result = _fragment_add(data_dir, {"text": "x", "date": "2026-02-30"}, "--compact")
+        assert result.returncode == 1
+        payload = json.loads(result.stdout)
+        assert payload["success"] is False
+        assert payload["error"]["code"] == "E0001"
+        assert payload["error"]["details"]["field"] == "date"
+        assert "events" in payload  # the standard emission, not a lean one
+        assert "stored_text" not in payload
+
+    def test_default_output_stays_the_full_envelope(self, data_dir):
+        result = _fragment_add(data_dir, {"text": "完整回包", "date": "2026-05-15"})
+        assert result.returncode == 0, result.stderr
+        payload = json.loads(result.stdout)
+        assert payload["success"] is True
+        for key in ("side_effects", "metrics", "events", "journal_path", "dedupe_check"):
+            assert key in payload, key

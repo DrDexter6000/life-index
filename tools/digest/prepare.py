@@ -75,6 +75,7 @@ class FragmentInput:
     def to_prepare_dict(self) -> dict[str, Any]:
         """The item ``digest prepare`` reports for one input."""
         notes = split_fragment_notes(self.metadata, self.body)
+        stored_attachments = self.metadata.get("attachments")
         return {
             "id": self.digest_id,
             "path": self.rel_path,
@@ -92,6 +93,14 @@ class FragmentInput:
             "location": self.metadata.get("location"),
             "place": self.metadata.get("place"),
             "weather": self.metadata.get("weather"),
+            # The stored attachment entries, per-photo EXIF/GPS facts included
+            # when the fragment carries them: day-level location proposals read
+            # them here; a photo's GPS never becomes the fragment's own place.
+            "attachments": [
+                dict(entry)
+                for entry in (stored_attachments if isinstance(stored_attachments, list) else [])
+                if isinstance(entry, dict)
+            ],
             "text": notes.original_text,
             "notes": [note.to_dict() for note in notes.notes],
             "reply_to": self.metadata.get("reply_to"),

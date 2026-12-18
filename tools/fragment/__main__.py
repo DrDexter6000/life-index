@@ -38,8 +38,18 @@ def _load_payload(args: argparse.Namespace) -> Dict[str, Any]:
     return payload
 
 
-def _emit_json(payload: dict) -> None:
+def _print_payload(payload: dict) -> None:
     """Print JSON safely across Windows console encodings."""
+    text = json.dumps(payload, ensure_ascii=False, indent=2)
+    try:
+        print(text)
+    except UnicodeEncodeError:
+        fallback_text = json.dumps(payload, ensure_ascii=True, indent=2)
+        print(fallback_text)
+
+
+def _emit_json(payload: dict) -> None:
+    """Print JSON with the hitchhiking event notices attached."""
     from ..lib.events import detect_events
     from ..lib.event_detectors import register_all_detectors
 
@@ -47,13 +57,7 @@ def _emit_json(payload: dict) -> None:
     context = {"journals_dir": get_journals_dir(), "data_dir": get_user_data_dir()}
     events = detect_events(context=context)
     payload["events"] = [event.to_dict() for event in events]
-
-    text = json.dumps(payload, ensure_ascii=False, indent=2)
-    try:
-        print(text)
-    except UnicodeEncodeError:
-        fallback_text = json.dumps(payload, ensure_ascii=True, indent=2)
-        print(fallback_text)
+    _print_payload(payload)
 
 
 def _stdin_not_utf8_response(exc: UnicodeDecodeError) -> dict:
@@ -63,6 +67,32 @@ def _stdin_not_utf8_response(exc: UnicodeDecodeError) -> dict:
         f"stdin 不是合法 UTF-8：{exc}",
         details={"field": "data"},
     )
+
+
+def _compact_add_payload(result: Dict[str, Any], stored_text: str) -> Dict[str, Any]:
+    """The lean confirmation envelope for a healthy `fragment add --compact`.
+
+    Only the confirmation fields plus the exact stored text echo; diagnostics
+    (side_effects, metrics, events, error) stay out of a healthy write and are
+    never suppressed on an error or a degraded one.
+    """
+    compact: Dict[str, Any] = {
+        "success": result.get("success"),
+        "id": result.get("id"),
+        "rel_path": result.get("rel_path"),
+        "date": result.get("date"),
+        "expressed_at": result.get("expressed_at"),
+        "ingested_at": result.get("ingested_at"),
+        "deduplicated": result.get("deduplicated"),
+        "write_outcome": result.get("write_outcome"),
+        "index_status": result.get("index_status"),
+        "stored_text": stored_text,
+        "attachments": result.get("attachments") or [],
+    }
+    attachment_exif = result.get("attachment_exif")
+    if attachment_exif:
+        compact["attachment_exif"] = attachment_exif
+    return compact
 
 
 def _cmd_add(args: argparse.Namespace) -> int:
@@ -92,10 +122,24 @@ def _cmd_add(args: argparse.Namespace) -> int:
         )
         return 1
 
-    from .core import add_fragment
+    from .core import _normalize_text_form, add_fragment
 
     result = add_fragment(data)
-    _emit_json(result)
+    if (
+        getattr(args, "compact", False)
+        and result.get("success") is True
+        and result.get("write_outcome") == "success"
+    ):
+        # Healthy commit or clean dedupe: the lean confirmation. The stored
+        # text is echoed exactly as stored, so the host can immediately
+        # confirm e.g. Chinese text was not mangled. A clean dedupe stores
+        # nothing and only succeeds when the stored body equals this text.
+        raw_text = data.get("text") if isinstance(data, dict) else None
+        stored_text = _normalize_text_form(raw_text) if isinstance(raw_text, str) else ""
+        _print_payload(_compact_add_payload(result, stored_text))
+    else:
+        # Errors and degraded writes always carry the full diagnostics.
+        _emit_json(result)
     return 0 if result.get("success") else 1
 
 
@@ -146,6 +190,14 @@ _ADD_EPILOG = (
     "write-through and is rebuildable after a degraded write (`life-index index\n"
     "--rebuild`), so a degraded index does not undo the commit.\n"
     "\n"
+    "--compact trims a healthy success response to the lean confirmation\n"
+    "object (success/id/rel_path/date/expressed_at/ingested_at/deduplicated/\n"
+    "write_outcome/index_status, stored_text echoing the exact stored words,\n"
+    "attachments, and attachment_exif when non-empty); any error or degraded\n"
+    "write still prints the full envelope with side_effects and recovery\n"
+    "instructions. Batch capture can pass --compact on every call without\n"
+    "ever hiding a failure.\n"
+    "\n"
     "JSON payload fields (the accepted top-level keys; unknown keys are refused\n"
     "by name):\n"
     f"{render_field_help(FRAGMENT_ADD_FIELDS)}\n"
@@ -156,6 +208,7 @@ _ADD_EPILOG = (
     "   # recommended on Windows (UTF-8 file)\n"
     "    life-index fragment add --data -"
     "                   # read UTF-8 JSON from stdin (ensure UTF-8 pipe)\n"
+    "    life-index fragment add --data-file fragment.json --compact\n"
     "\n"
     "Refusals (exit 1, one JSON envelope, error.code says which; success exits 0):\n"
     "    E0001  the payload is not JSON / not UTF-8, or a field is broken as named\n"
@@ -243,6 +296,16 @@ Examples:
         "--data", help="JSON payload; '-' reads the payload from stdin, '@file' from a file"
     )
     input_group.add_argument("--data-file", help="Read the JSON payload from a file")
+    add_parser.add_argument(
+        "--compact",
+        action="store_true",
+        default=False,
+        help=(
+            "Lean success envelope: only the confirmation fields plus the exact "
+            "stored text (stored_text); errors and degraded writes always print "
+            "the full diagnostic envelope"
+        ),
+    )
     add_json_compat_flag(add_parser)
     add_parser.set_defaults(func=_cmd_add)
 

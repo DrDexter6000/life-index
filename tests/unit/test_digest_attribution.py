@@ -483,3 +483,161 @@ class TestAttributionAgreesWithTheFullRelativePath:
 
         assert attribution.folder_month == "import/2026/04"
         assert attribution.day == "2026-04-01"
+
+
+# ---------------------------------------------------------------------------
+# Explicit archive `date` (Wave B1): a `date` on a DIFFERENT calendar day from
+# `expressed_at`'s wall clock wins the attribution; the same-day case keeps
+# the unchanged expressed_at rule.
+# ---------------------------------------------------------------------------
+
+
+def _explicit_date_fragment(
+    isolated_data_dir: Path,
+    *,
+    date_value: str,
+    expressed_at: str,
+    time_value: str | None = None,
+    fragment_id: str = FRAGMENT_A_ID,
+    wall_day: str = "2026-05-15",
+    seq: int = 1,
+) -> Path:
+    time_line = f'time: "{time_value}"\n' if time_value is not None else ""
+    return write_fragment(
+        isolated_data_dir,
+        wall_day=wall_day,
+        seq=seq,
+        content=(
+            "---\n"
+            "schema_version: 3\n"
+            'kind: "fragment"\n'
+            f'id: "{fragment_id}"\n'
+            f"date: {date_value}\n" + time_line + f'expressed_at: "{expressed_at}"\n'
+            "---\n"
+            "\n"
+            "backfilled words\n"
+        ),
+    )
+
+
+class TestExplicitArchiveDateWinsOverExpressedAt:
+    """An explicit archive `date` outside expressed_at's day attributes to itself."""
+
+    def test_plain_date_on_another_day_attributes_unshifted(self, isolated_data_dir):
+        """`date` != expressed day: the plain date wins, no boundary subtraction."""
+        path = _explicit_date_fragment(
+            isolated_data_dir,
+            date_value="2026-05-15",
+            expressed_at="2026-06-01T23:30:00+08:00",
+        )
+        attribution = _attribute(path)
+        assert (attribution.rule, attribution.day) == ("date_only", "2026-05-15")
+        assert attribution.instant_source == "day_start"
+        assert attribution.instant_utc == "2026-05-15T00:00:00Z"
+
+    def test_plain_date_on_another_day_keeps_unshifted_under_legacy_boundary(
+        self, isolated_data_dir
+    ):
+        """The date-only winner is never shifted, even by a legacy `04:00` boundary."""
+        path = _explicit_date_fragment(
+            isolated_data_dir,
+            date_value="2026-05-15",
+            expressed_at="2026-05-16T02:00:00+08:00",
+        )
+        attribution = _attribute(path, boundary="04:00")
+        assert (attribution.rule, attribution.day) == ("date_only", "2026-05-15")
+
+    def test_datetime_date_on_another_day_uses_the_boundary(self, isolated_data_dir):
+        """`date` as a date-time on another day attributes shifted by the boundary."""
+        path = _explicit_date_fragment(
+            isolated_data_dir,
+            date_value="2026-05-15T02:00:00",
+            expressed_at="2026-06-01T23:30:00+08:00",
+        )
+        attribution = _attribute(path, boundary="04:00")
+        assert (attribution.rule, attribution.day) == ("date_time", "2026-05-14")
+        assert attribution.has_offset is False
+        assert attribution.wall_clock == "2026-05-15T02:00:00"
+
+    def test_plain_date_with_legacy_time_on_another_day_uses_date_plus_time(
+        self, isolated_data_dir
+    ):
+        path = _explicit_date_fragment(
+            isolated_data_dir,
+            date_value="2026-05-15",
+            expressed_at="2026-06-01T23:30:00+08:00",
+            time_value="03:30",
+        )
+        attribution = _attribute(path, boundary="04:00")
+        assert (attribution.rule, attribution.day) == ("date_plus_time", "2026-05-14")
+        assert attribution.wall_clock == "2026-05-15T03:30:00"
+
+    def test_same_day_explicit_date_keeps_the_expressed_at_rule(self, isolated_data_dir):
+        """100% of existing fragments: same-day `date` never changes rule 1."""
+        path = _explicit_date_fragment(
+            isolated_data_dir,
+            date_value="2026-05-15",
+            expressed_at="2026-05-15T23:30:00+08:00",
+        )
+        attribution = _attribute(path, boundary="04:00")
+        assert (attribution.rule, attribution.day) == ("expressed_at", "2026-05-15")
+        assert attribution.has_offset is True
+        assert attribution.instant_utc == "2026-05-15T15:30:00Z"
+        assert attribution.wall_clock == "2026-05-15T23:30:00"
+
+    def test_same_day_plain_date_with_legacy_time_still_prefers_expressed_at(
+        self, isolated_data_dir
+    ):
+        path = _explicit_date_fragment(
+            isolated_data_dir,
+            date_value="2026-05-15",
+            expressed_at="2026-05-15T10:00:00+08:00",
+            time_value="03:30",
+        )
+        attribution = _attribute(path, boundary="04:00")
+        assert (attribution.rule, attribution.day) == ("expressed_at", "2026-05-15")
+
+    def test_unparsable_explicit_date_falls_through_to_expressed_at(self, isolated_data_dir):
+        """A `date` that parses for neither shape falls through; rule 1 stands."""
+        path = _explicit_date_fragment(
+            isolated_data_dir,
+            date_value='"not a date"',
+            expressed_at="2026-05-15T23:30:00+08:00",
+        )
+        attribution = _attribute(path, boundary="04:00")
+        assert (attribution.rule, attribution.day) == ("expressed_at", "2026-05-15")
+
+
+class TestPrepareSeesBackfilledFragmentInItsArchiveMonth:
+    """A backfilled fragment files under its archive date's month and is the
+    material of its archive day under the natural-day boundary."""
+
+    def test_prepare_reads_the_archive_day_not_the_expressed_day(self, isolated_data_dir):
+        path = write_fragment(
+            isolated_data_dir,
+            wall_day="2026-05-15",
+            seq=1,
+            content=(
+                "---\n"
+                "schema_version: 3\n"
+                'kind: "fragment"\n'
+                f'id: "{FRAGMENT_A_ID}"\n'
+                "date: 2026-05-15\n"
+                'expressed_at: "2026-06-01T23:30:00+08:00"\n'
+                "---\n"
+                "\n"
+                "backfilled words\n"
+            ),
+        )
+        prepared = prepare_day("2026-05-15")
+        assert prepared["success"] is True, prepared
+        assert [item["path"] for item in prepared["fragments"]] == [
+            rel_path(isolated_data_dir, path)
+        ]
+        item = prepared["fragments"][0]
+        assert item["attribution"]["rule"] == "date_only"
+        assert item["instant_utc"] == "2026-05-15T00:00:00Z"
+        assert item["expressed_at"] == "2026-06-01T23:30:00+08:00"
+        # The expressed day does not claim the fragment: its window (2026/06)
+        # holds nothing.
+        assert prepare_day("2026-06-01")["fragments"] == []

@@ -1075,6 +1075,7 @@ python -m tools fragment add --data '<json>'
 |------|------|------|------|
 | text | string | 是 | 用户原话。行尾统一为 LF、去首尾空白，其余一字不改；trim 后为空则拒绝 |
 | expressed_at | string | 否 | ISO 8601 date-time，**必须带 offset**，真实解析（拒绝不存在的日历日期）。省略时用本机当前时区、带 offset、秒精度的时间 |
+| date | string | 否 | **显式归档日期**：纯日历日期 `YYYY-MM-DD`（原样存储），或墙钟 date-time `YYYY-MM-DD[T ]HH:MM[:SS]`（可选 offset 只剥掉转墙钟 `YYYY-MM-DDTHH:MM:SS`，**绝不**换算到本机时区），真实日历（拒绝 `2026-02-30`）。它决定 `Journals/YYYY/MM/`、文件名日期、`attachments/YYYY/MM/` 归档与去重窗口；`expressed_at` 保持真实说话时刻不变。省略时与旧版完全一致：取 `expressed_at` 的墙钟 |
 | occurred | object | 否 | `{from, to, precision}`；`from`/`to` 为年、`YYYY-MM`、`YYYY-MM-DD` 或完整 date-time（真实日历），`precision` ∈ `year\|month\|day\|time` |
 | source | object | 否 | 可选非空字符串 `channel` / `input` / `persona` / `message_id`；空白串按错误拒绝，不当缺失处理 |
 | location | string | 否 | 一行文字。**永不施加任何默认值** |
@@ -1092,7 +1093,7 @@ python -m tools fragment add --data '<json>'
 
 frontmatter 固定六字段：`schema_version: 3`、`kind: fragment`、`id`（32 位
 小写十六进制，规则见 `docs/ARCHITECTURE.md` 的 *Entry identity* 一节）、`date`
-（`expressed_at` 自身墙钟时间去掉
+（显式归档 `date` 原样存储；否则 `expressed_at` 自身墙钟时间去掉
 offset，**不**换算到本机时区）、`expressed_at`、`ingested_at`；其后仅写调用
 方实际提供的可选字段（字段顺序由共享序列化器决定）。正文就是 `text`（LF、
 去首尾空白；共享解析器读取正文时会做同样的 strip，因此读回与写入幂等），
@@ -1102,15 +1103,17 @@ offset，**不**换算到本机时区）、`expressed_at`、`ingested_at`；其�
 ### 去重（retry without duplicates）
 
 仅当 `source.channel` 与 `source.message_id` 同时存在时生效。**权威是文件本
-身，不是 metadata cache**：在 journals 锁内扫描候选日所在月与相邻两个月的
+身，不是 metadata cache**：在 journals 锁内扫描**归档 `date`**（显式 `date`，
+否则 `expressed_at` 墙钟）所在月与相邻两个月的
 fragment 文件，按 channel + message_id 双相等匹配。仅当 message_id 全部由可证明
 序列化时始终原样写出的 ASCII 字母、数字、`.`、`_`、`-` 组成时使用文本预筛；
 其他 id 解析窗口内每个可读文件，不会因 YAML 转义而绕过去重：
 
 - 一个匹配且存储正文与新 text 经同样的行尾、首尾空白规范化后相等、`reply_to`
   也相同（省略即无）：返回成功，`deduplicated: true`，携带存储的 `id`、
-  `journal_path`、`rel_path`、`expressed_at`、`ingested_at`，以及 frontmatter
-  中已存附件的 `rel_path` 列表 `attachments`（与首次写入返回一致）；不写任何
+  `journal_path`、`rel_path`、`expressed_at`、`ingested_at`、存储的 `date`，
+  以及 frontmatter 中已存附件的 `rel_path` 列表 `attachments`（与首次写入返回
+  一致）与已存附件的 `attachment_exif` 摘要；不写任何
   文件；side effects 描述**本次**调用（`journal_commit: skipped`，reason
   `already stored`）。
 - 一个匹配但正文不同，或正文相同而 `reply_to` 不同（含新增、删除或换用另一
@@ -1157,9 +1160,20 @@ effect，reason 说明碎片写入不重建它们，恢复命令为
   "rel_path": "Journals/2026/11/life-index_2026-11-12_001.md",
   "expressed_at": "2026-11-12T15:02:10+01:00",
   "ingested_at": "2026-11-13T23:20:33+01:00",
+  "date": "2026-11-12T15:02:10",
   "deduplicated": false,
   "dedupe_check": "complete",
   "attachments": ["../../../attachments/2026/11/photo.jpg"],
+  "attachment_exif": [
+    {
+      "rel_path": "../../../attachments/2026/11/photo.jpg",
+      "exif": {
+        "capture_time": "2026-09-08T18:45:00+08:00",
+        "gps": {"lat": 29.5625, "lon": 106.553333, "altitude": 250.0},
+        "camera": "iPhone 15 Pro"
+      }
+    }
+  ],
   "side_effects": [
     {"name": "attachments", "phase": "pre_commit", "status": "complete", "blocking": true},
     {"name": "journal_stage", "phase": "pre_commit", "status": "complete", "blocking": true},
@@ -1188,6 +1202,26 @@ effect，reason 说明碎片写入不重建它们，恢复命令为
 `journal_commit: skipped` 使 `derive_write_statuses` 不适用，状态字段直接描
 述本次调用：`write_outcome: "success"`、`index_status: "not_started"`、
 `side_effects_status: "complete"`。
+
+**新增返回字段**：`date` 是本条碎片的存储归档日期（显式 `date` 的规范化值；
+否则 `expressed_at` 的墙钟），与 frontmatter 的 `date` 一致。`attachment_exif`
+是每张照片附件的**客观事实摘要**列表（`{rel_path, exif}`），仅当
+`attachment inspect` 同款只读探针读到可读 EXIF 且至少有拍摄时间或 GPS 时才
+有该附件的条目：`capture_time`（EXIF 自带可信 offset 时附在值后，否则按
+naive 存储——绝不猜时区）、`gps`（`lat`/`lon` 六位小数，`altitude` 一位小数
+可选）、`camera`（型号优先，缺省厂牌）；没有照片 EXIF 时为 `[]`。照片 GPS
+只是该附件的事实，**绝不**升格为碎片的 `place` / `location`；晚间 `digest`
+经 `digest prepare` 的 `fragments[].attachments[].exif` 读取同一份事实。
+
+**`--compact`（精简成功回包）**：`life-index fragment add --compact` 在健康
+写入（`success: true` 且 `write_outcome: "success"`，含干净去重）时只输出
+精简对象：`success` / `id` / `rel_path` / `date` / `expressed_at` /
+`ingested_at` / `deduplicated` / `write_outcome` / `index_status` /
+`stored_text`（**精确存储原文回显**，宿主可立即确认中文未被转码损伤）/
+`attachments`，外加非空时的 `attachment_exif`；`side_effects`、`metrics`、
+`events`、`journal_path`、`dedupe_check`、`error` 一律省略。**任何错误或
+`success_degraded` 仍输出完整诊断 envelope**（`error`、`side_effects` 与
+恢复指引永不隐藏），因此连续批录可以放心每条都带 `--compact`。
 
 **id 与读取语义**：这里返回的 `id` 是碎片的持久身份，供 `reply_to` 与后续
 引用使用；`journal get --id <id>` 按它取回碎片（文件移动或改名后仍然有效），
@@ -1494,6 +1528,18 @@ digest 自己存储的 `day_boundary`** 扫描（响应的 `day_boundary` 与
       "location": "Chongqing, China",
       "place": null,
       "weather": null,
+      "attachments": [
+        {
+          "filename": "photo.jpg",
+          "rel_path": "../../../attachments/2026/03/photo.jpg",
+          "description": "晚饭",
+          "exif": {
+            "capture_time": "2026-09-08T18:45:00+08:00",
+            "gps": {"lat": 29.5625, "lon": 106.553333, "altitude": 250.0},
+            "camera": "iPhone 15 Pro"
+          }
+        }
+      ],
       "text": "The meeting moved to Tuesday.\nI told them I would bring the notes.",
       "notes": [],
       "reply_to": null
@@ -1519,9 +1565,17 @@ digest 自己存储的 `day_boundary`** 扫描（响应的 `day_boundary` 与
 - `text` 是碎片的原文（note 区已剔除），`notes` 是解析出的 note 列表，`reply_to`
   按存储原样返回。`location` / `place` / `weather` 是碎片**存储的事实字段**，按
   存储原样返回（缺失为 `null`，绝不猜测）：解释仍由宿主 agent 在 digest 正文里
-  做。`snapshot.inputs` 仍然严格是 `{id, path, sha256}`，不含这些字段。
+  做。`attachments` 是该碎片存储的附件条目原样列表（无附件为 `[]`）：每条含
+  `filename` / `rel_path` / `description`，照片附件另带存储时的 `exif` 事实
+  （`capture_time`、`gps`、`camera`，与 `fragment add` 存入的
+  `attachment_exif` 同一份）——撰写日级地点提案时把它当作**该附件的客观拍摄
+  事实**，绝不升格为碎片自身的 `place`。`snapshot.inputs` 仍然严格是
+  `{id, path, sha256}`，不含这些字段。
 - `attribution.rule` ∈ `expressed_at | date_time | date_plus_time | date_only |
-  filename_date`；`attribution.folder_month` 是该碎片**物理所在**的目录键——按
+  filename_date`；显式归档 `date` 与 `expressed_at` 的日历日不同时（历史补录），
+  `date` 规则胜出（见 `docs/ARCHITECTURE.md` §4.10 规则 0）；同日时保持
+  `expressed_at` 规则不变。`attribution.folder_month` 是该碎片**物理所在**的目录
+  键——按
   journals 树内的完整相对路径计，只有 `Journals/YYYY/MM/<文件>` 给出 canonical
   `YYYY/MM`，其他任何深度给出完整父目录路径（`import/2026/04`、`2026/04/import`），
   用于看出“碎片文件夹与归属日的目录对不上”的情形（`pending` 的
@@ -2109,11 +2163,11 @@ inferred、指针或 hand 来源（存储语法见 ARCHITECTURE §4.1）。新�
 life-index attachment --info <path>
 life-index attachment --export <path>
 life-index attachment media <path> [--variant thumbnail|preview|original] [--max-px N] [--output PATH|-]
-life-index attachment inspect <path> [--json]
+life-index attachment inspect <path(s)> [--limit N] [--json]
 python -m tools attachment --info <path>
 python -m tools attachment --export <path>
 python -m tools attachment media <path> [--variant thumbnail|preview|original] [--max-px N] [--output PATH|-]
-python -m tools attachment inspect <path> [--json]
+python -m tools attachment inspect <path(s)> [--limit N] [--json]
 python -m tools.attachment media <path> [--variant thumbnail|preview|original] [--max-px N] [--output PATH|-]
 ```
 
@@ -2231,27 +2285,53 @@ HEIC/HEIF（`.heic` / `.heif`）是原生支持的图片附件（依赖 `pillow-
 
 ### Single-image EXIF probe（`attachment inspect`）
 
-`life-index attachment inspect <path> [--json]` 是严格只读的单图 EXIF / 元数据探针，
-同时适用于已归档附件与本地图片文件。它不写 journal、不复制文件、不写媒体衍生图缓存；
+`life-index attachment inspect <path(s)> [--limit N] [--json]` 是严格只读的
+EXIF / 元数据探针，同时适用于已归档附件、本地图片文件、**本地或归档目录**，
+以及一次调用里的**多个路径**。它不写 journal、不复制文件、不写媒体衍生图缓存；
 输出始终为 JSON（`--json` 作为兼容标志被接受，无额外效果）。
 
 ```bash
 life-index attachment inspect attachments/2026/09/photo.heic
 life-index attachment inspect ./photo.heic --json
 life-index attachment inspect /Users/me/Photos/IMG_0001.jpg
+life-index attachment inspect "F:\\新建文件夹"          # 照片目录直接探，无需先 Get-ChildItem
+life-index attachment inspect attachments/2026/09       # 归档月目录
+life-index attachment inspect a.jpg b.heic ./c.png --limit 20
 ```
+
+**两种模式**：
+
+- **单文件**（恰传一个路径且它解析为文件）：返回与旧版完全一致的
+  `schema_version = "m18.attachment-inspect.v1"` envelope（`data.file` /
+  `data.image` / `data.exif` / `conflicts` / `warnings`）。
+- **批量**（一个目录路径，或一次传多个路径）：返回
+  `schema_version = "m18.attachment-inspect-batch.v1"`：`data.mode = "batch"`，
+  目录做**非递归**、按文件名 casefold 排序的即时文件扫描（子目录跳过并计入
+  `summary.skipped_dirs`）；`--limit`（默认 `50`，正整数）限制实际检查的文件
+  数——候选更多时只检查前 `limit` 个并置 `truncated: true`、
+  `total_candidates` 记录候选总数。`items[]` 里每项是
+  `{path, ok: true, data: <同款单文件 data>}`，单个路径失败（批量调用中的
+  缺失路径、读不出的文件）记录为
+  `{path, ok: false, error: {code, message}}`，**绝不**让整批崩溃；
+  `summary` 汇总 `total`（items 数）、`inspected`、`images`、`with_exif`
+  （`has_exif`）、`with_gps`（含经纬度的 GPS）、`exif_stripped_suspected`、
+  `errors`、`skipped_dirs`，全部可由 `items[]` 复核。批量 envelope 自身
+  `success: true`（退出码 0）；**单个**路径不存在或非法时仍和旧版一样返回
+  顶层 `ATTACHMENT_NOT_FOUND` / `ATTACHMENT_PATH_INVALID` 错误 envelope。
 
 路径解析规则：
 
 - 空路径或包含 NUL 字节 → `ATTACHMENT_PATH_INVALID`；
 - 绝对路径（POSIX `/...`、UNC `//...`、Windows 盘符 `C:/...` 或 `C:\...`）→
-  `scope = "local"`、`rel_path = null`；文件不存在为 `ATTACHMENT_NOT_FOUND`，不是文件
-  为 `ATTACHMENT_NOT_FILE`；
+  `scope = "local"`、`rel_path = null`；文件不存在为 `ATTACHMENT_NOT_FOUND`，
+  目录进入批量扫描，既非文件也非目录为
+  `ATTACHMENT_NOT_FILE`；
 - 相对路径：先尝试在 Life Index `attachments/` 归档内查找（受限；除非是 frontmatter
-  规范形式 `../../../attachments/...`，否则拒绝逃逸归档的遍历）；找到已存在文件时
-  `scope = "archive"`、`rel_path = "attachments/..."`。否则回退到相对当前工作目录的本地
+  规范形式 `../../../attachments/...`，否则拒绝逃逸归档的遍历）；找到已存在文件或
+  目录时 `scope = "archive"`、`rel_path = "attachments/..."`（目录进入批量扫描）。
+  否则回退到相对当前工作目录的本地
   文件（如 `./photo.heic`、`photos/shot.jpg`），存在则 `scope = "local"`、
-  `rel_path = null`（目录为 `ATTACHMENT_NOT_FILE`）；两者都不存在返回
+  `rel_path = null`（目录进入批量扫描）；两者都不存在返回
   `ATTACHMENT_NOT_FOUND`。
 
 成功 envelope（`schema_version = "m18.attachment-inspect.v1"`）：
@@ -2376,7 +2456,9 @@ time 与 GPS 字段复用 `media.photo_timeline` 的 EXIF 权威规则（配对 
 `attachment --info` and `attachment --export` emit top-level
 `schema_version = "m16.attachment.v0"`. `attachment media` emits
 `schema_version = "m17.attachment-media.v1"`. `attachment inspect` emits
-`schema_version = "m18.attachment-inspect.v1"`. Top-level fields and `data`
+`schema_version = "m18.attachment-inspect.v1"` for a single file and
+`schema_version = "m18.attachment-inspect-batch.v1"` for a directory or
+multi-path batch. Top-level fields and `data`
 field names are stable; additive metadata fields may be added without a version
 bump. A version bump will accompany any backward-incompatible payload change.
 

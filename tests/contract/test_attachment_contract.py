@@ -321,11 +321,9 @@ def test_inspect_reports_missing_and_invalid_paths_as_json_errors(tmp_path: Path
     assert empty_payload["schema_version"] == "m18.attachment-inspect.v1"
     assert empty_payload["error"]["code"] == "ATTACHMENT_PATH_INVALID"
 
-    dir_result = _run_attachment(data_dir, "inspect", str(tmp_path))
-    assert dir_result.returncode != 0
-    dir_payload = json.loads(dir_result.stdout)
-    assert dir_payload["error"]["code"] == "ATTACHMENT_NOT_FILE"
-
+    # A single *existing* directory is no longer an error: it is the read-only
+    # batch scan (m18.attachment-inspect-batch.v1, pinned by the batch tests
+    # below). Missing and traversal paths still fail with top-level errors.
     traversal_result = _run_attachment(data_dir, "inspect", "../secret.txt")
     assert traversal_result.returncode != 0
     traversal_payload = json.loads(traversal_result.stdout)
@@ -346,3 +344,132 @@ def test_info_reports_heic_content_type(tmp_path: Path) -> None:
     assert result.returncode == 0, f"stdout: {result.stdout}\nstderr: {result.stderr}"
     data = json.loads(result.stdout)["data"]
     assert data["content_type"] == "image/heic"
+
+
+# ---------------------------------------------------------------------------
+# attachment inspect — directory / multi-path batch (m18.attachment-inspect-batch.v1)
+# ---------------------------------------------------------------------------
+
+
+def _inspect_json(data_dir: Path, *args: str) -> tuple[int, dict]:
+    result = _run_attachment(data_dir, "inspect", *args)
+    return result.returncode, json.loads(result.stdout)
+
+
+def test_inspect_local_directory_returns_sorted_non_recursive_batch(tmp_path: Path) -> None:
+    data_dir = tmp_path / "Life-Index"
+    folder = tmp_path / "photos"
+    folder.mkdir()
+    _make_probe_image(folder / "b.jpg", "JPEG")  # rich EXIF + GPS
+    _make_probe_image(folder / "a.jpg", "JPEG", stripped=True)
+    (folder / "sub").mkdir()
+    _make_probe_image(folder / "sub" / "inner.jpg", "JPEG")  # must be skipped
+    (folder / "c.txt").write_text("x", encoding="utf-8")
+
+    code, payload = _inspect_json(data_dir, str(folder))
+
+    assert code == 0
+    assert payload["success"] is True
+    assert payload["schema_version"] == "m18.attachment-inspect-batch.v1"
+    data = payload["data"]
+    assert data["mode"] == "batch"
+    names = [Path(item["path"]).name for item in data["items"]]
+    assert names == ["a.jpg", "b.jpg", "c.txt"]  # casefold-sorted, non-recursive
+    assert all(item["ok"] for item in data["items"])
+    rich = data["items"][1]["data"]
+    assert rich["file"]["scope"] == "local"
+    assert rich["file"]["filename"] == "b.jpg"
+    assert rich["exif"]["capture_time_iso"] == "2026-09-06T13:28:45"
+    assert data["summary"] == {
+        "total": 3,
+        "inspected": 3,
+        "images": 2,
+        "with_exif": 1,
+        "with_gps": 1,
+        "exif_stripped_suspected": 1,
+        "errors": 0,
+        "skipped_dirs": 1,
+    }
+    assert data["truncated"] is False
+    assert data["total_candidates"] == 3
+    assert data["limit"] == 50
+
+
+def test_inspect_directory_limit_truncates(tmp_path: Path) -> None:
+    data_dir = tmp_path / "Life-Index"
+    folder = tmp_path / "photos"
+    folder.mkdir()
+    _make_probe_image(folder / "b.jpg", "JPEG")
+    _make_probe_image(folder / "a.jpg", "JPEG")
+    _make_probe_image(folder / "c.jpg", "JPEG")
+
+    code, payload = _inspect_json(data_dir, str(folder), "--limit", "2")
+
+    assert code == 0
+    data = payload["data"]
+    assert [Path(item["path"]).name for item in data["items"]] == ["a.jpg", "b.jpg"]
+    assert data["truncated"] is True
+    assert data["total_candidates"] == 3
+    assert data["limit"] == 2
+    assert data["summary"]["inspected"] == 2
+
+
+def test_inspect_multi_path_mixed_valid_and_missing(tmp_path: Path) -> None:
+    data_dir = tmp_path / "Life-Index"
+    good = _make_probe_image(tmp_path / "a.jpg", "JPEG")
+    text = tmp_path / "c.txt"
+    text.write_text("x", encoding="utf-8")
+    missing = str(tmp_path / "missing.jpg")
+
+    code, payload = _inspect_json(data_dir, str(good), missing, str(text))
+
+    assert code == 0  # the batch answers; per-item failures stay inside items[]
+    assert payload["schema_version"] == "m18.attachment-inspect-batch.v1"
+    data = payload["data"]
+    assert len(data["items"]) == 3
+    assert data["items"][0]["ok"] is True
+    assert data["items"][0]["path"] == str(good)
+    assert data["items"][1]["ok"] is False
+    assert data["items"][1]["path"] == missing
+    assert data["items"][1]["error"]["code"] == "ATTACHMENT_NOT_FOUND"
+    assert data["items"][2]["ok"] is True
+    assert data["summary"]["errors"] == 1
+    assert data["summary"]["inspected"] == 2
+
+
+def test_inspect_archived_directory_batch(tmp_path: Path) -> None:
+    data_dir = tmp_path / "Life-Index"
+    local = _make_probe_image(tmp_path / "archived.jpg", "JPEG")
+    _seed_attachment(data_dir, "2026/09/archived.jpg", local.read_bytes())
+    _seed_attachment(data_dir, "2026/09/notes.txt", b"text")
+
+    code, payload = _inspect_json(data_dir, "attachments/2026/09")
+
+    assert code == 0
+    data = payload["data"]
+    assert [item["path"] for item in data["items"]] == [
+        "attachments/2026/09/archived.jpg",
+        "attachments/2026/09/notes.txt",
+    ]
+    assert data["items"][0]["data"]["file"]["scope"] == "archive"
+    assert data["items"][0]["data"]["file"]["rel_path"] == "attachments/2026/09/archived.jpg"
+
+
+def test_inspect_single_missing_path_in_multi_call_is_an_item_not_a_top_error(
+    tmp_path: Path,
+) -> None:
+    """One bad path among several never crashes the batch, unlike a lone path."""
+    data_dir = tmp_path / "Life-Index"
+    good = _make_probe_image(tmp_path / "ok.jpg", "JPEG")
+
+    lone_code, lone_payload = _inspect_json(data_dir, str(tmp_path / "missing.jpg"))
+    assert lone_code != 0
+    assert lone_payload["success"] is False
+    assert lone_payload["schema_version"] == "m18.attachment-inspect.v1"
+    assert lone_payload["error"]["code"] == "ATTACHMENT_NOT_FOUND"
+
+    batch_code, batch_payload = _inspect_json(data_dir, str(tmp_path / "missing.jpg"), str(good))
+    assert batch_code == 0
+    assert batch_payload["success"] is True
+    assert batch_payload["data"]["summary"]["errors"] == 1
+    assert batch_payload["data"]["summary"]["inspected"] == 1

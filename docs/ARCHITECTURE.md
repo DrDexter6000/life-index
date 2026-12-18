@@ -979,11 +979,21 @@ note 区损坏的文件：`fragment note` 拒绝在其后追加（E0209），原
 
   | # | `rule` | 来源字段 | 条件 | 归属日 |
   |---|---|---|---|---|
+  | 0 | `date_time` / `date_plus_time` / `date_only` | 显式 `date` | `date` 可解析（date-time 或纯日期）**且** `expressed_at` 也可解析，且 `date` 的日历日 **不等于** `expressed_at` 墙钟日历日（显式历史补录：归档日≠说话日） | 规则 2/3/4 的同款归属（date-time 减日界；纯日期不减） |
   | 1 | `expressed_at` | `expressed_at` | 可解析为 ISO 8601 日期时间（offset 可选，`Z`/`z` 视为 `+00:00`） | `(墙钟 − b).date()` |
   | 2 | `date_time` | `date` | `YYYY-MM-DD` + `T`/空格 + `HH:MM[:SS[.fff]]`（offset 可选） | `(墙钟 − b).date()` |
   | 3 | `date_plus_time` | `date`（纯日期）+ `time` | `time` 是 `HH:MM[:SS]` 字符串或整数（≤ 1439 为分钟，否则秒）；读取规则由 `tools/lib/legacy_time.py` 唯一实现，`aggregate` 与 digest 共用 | `(墙钟 − b).date()` |
   | 4 | `date_only` | `date` | 纯 `YYYY-MM-DD` 且没有可用的 `time` | 该日期，不减日界 |
   | 5 | `filename_date` | 文件名 | 没有任何可用日期字段 | 文件名日期（`journal_files.fragment_date_from_filename`），不减日界 |
+
+  规则 0 是**显式归档 `date` 与 `expressed_at` 分歧时的唯一例外**：`fragment add`
+  新增可选顶层 `date` 后，历史补录可以让 `date`（归档日）不同于 `expressed_at`
+  （真实说话时刻）——两者日历日不同时，归属日跟随显式 `date`（它的归属日是归属
+  日的月份目录，`prepare` / `write` 的单月窗口因此能读到它），`expressed_at` 仍
+  参与排序瞬间的计算（除非 `date` 自带 offset）。两者日历日**相同**时（既有全部碎
+  片与同日显式 `date`），规则 0 不触发，规则 1 原样生效（`rule="expressed_at"`、
+  `has_offset`、真实 UTC `instant` 与日界平移全部保留）。`date` 解析不了时不触发
+  规则 0，照旧落到规则 1–5。
 
 - **日内排序** = `(排序瞬间, rel_path)` 升序。排序瞬间：来源带 offset 时是真实
   UTC 瞬间（`instant_source: "offset"`）；否则把墙钟当作 UTC（`"wall_clock"`——

@@ -47,12 +47,12 @@ triggers:
 
 - **正交分流（形态 → 时间 → 批拆）**：
   - **形态**：用户原话 / 随口说 / 倾诉 → `fragment add`（一字不改、无标题、无确认）；明确点名“写日志 / 写日记 / 写复盘”、明确补记历史某天的日志，或一次性成品长文 → `write`；拿不准默认 `fragment add`，不必反问。
-  - **时间**：当下或历史只是日期参数（`expressed_at` / `date`），不改变形态。
+  - **时间**：当下或历史只是日期参数（`fragment add` 的 `expressed_at` 是真实说话时刻，补录历史月份另传显式 `date`；`write` 用 `date`），不改变形态。
   - **批拆**：多天成批、无逐张口述的原图/文件夹 → `import`（[Historical photo import review playbook](references/PHOTO_IMPORT_REVIEW_PLAYBOOK.md) 按 EXIF 自动分天，不再按 ≤3/4+ 张硬切）；单次事件多张照片有口述仍归一条碎片或日志。
 - **零废话快路径纪律**：
   - 单条 `fragment add`：Windows 下**绝不使用无防护 PowerShell 管道（`--data -`）传中文**（PowerShell 5.1 默认 ASCII 会把中文静默存成 `???` 且报成功）；写无 BOM 的 UTF-8 临时 JSON 文件并用 `--data-file <file>` 传入（不用 PowerShell 5.1 的 `Set-Content` / `Out-File` / `>`），返回 `success: true` 即落盘完成。
-  - 带本地照片/文件夹时：先用只读 `life-index attachment inspect "<path>" --json` 读 EXIF/GPS；照片 GPS 归该附件事实，不在碎片里瞎猜说话地点，留给 `write` / 晚间 `digest` 提案精细地点；**需要共情互动或写配图说明时照常看图，但多张图或大原图优先派子代理看图只回传纯文字摘要（或看缩略图），避免把多 MB 原图长期塞进主会话上下文**。
-  - 日常 `fragment add` 返回 `success: true` 即落盘完成，连续批录时**不必每条都跑全库 `verify --json`**（批完集中验一次即可；仅授权直改后强制跑 `index` + `verify`）；**不要**为单步记录建多步进度清单空转。
+  - 带本地照片/文件夹时：先用只读 `life-index attachment inspect "<path>" --json`（`<path>` 可直接给**文件夹**或多个路径，目录自动非递归批量、`--limit` 截断，无需先 Get-ChildItem）读 EXIF/GPS；照片 EXIF/GPS 在 `fragment add` 时自动存为 `attachments[].exif` 事实、并在 `digest prepare` 的 `fragments[].attachments[]` 回读，照片 GPS 归该附件事实，不在碎片里瞎猜说话地点，留给 `write` / 晚间 `digest` 提案精细地点；**需要共情互动或写配图说明时照常看图，但多张图或大原图优先派子代理看图只回传纯文字摘要（或看缩略图），避免把多 MB 原图长期塞进主会话上下文**。
+  - 日常 `fragment add` 返回 `success: true` 即落盘完成，连续批录时可带 `--compact`（精简回包含 `stored_text` 原文回显，错误/降级永远回全量诊断），**不必每条都跑全库 `verify --json`**（批完集中验一次即可；仅授权直改后强制跑 `index` + `verify`）；**不要**为单步记录建多步进度清单空转。
   - 落盘后只做自然确认，不做填表式元数据盘问；精确字段与示例以 `life-index fragment add --help` / `life-index write --help` 为准。
   - **低频长尾授权代操指针**：仅当现有 CLI 明确不支持且用户在本轮明示要求/确认直接修改文件时，先读 [授权代操 SOP](references/DIRECT_EDIT_SOP.md) 执行快照与强制 `verify` 体检。
 - 完整人格、相处模式、沉默期关怀、整理稿与边缘路由见 [Alfred role playbook](references/ALFRED_ROLE.md)；普通日常 `fragment add` 直接按本卡执行，无需先读该长文档。
@@ -191,7 +191,7 @@ life-index fragment add --data '{"text":"用户刚说的话，一字不改"}'
 ```
 
 1. **`text` 就是用户原话**：原样传入，不改写、不总结、不加标题；长度不构成理由，一长段口述仍是一条碎片。工具只统一换行符并去首尾空白；`title`/`topic`/`abstract` 等字段会被拒绝；payload 很长或 Windows 转义困难时改用 `--data-file <file>`。
-2. **`expressed_at` 是用户说这句话的真实时刻，拿不准就整个省略，不要编**（传时必须带时区 offset）。其余可选字段（`source`、`location`、`place`、`weather`、`occurred`、`reply_to`、`attachments` 仅本地文件）只在确实知道时才传；**绝不编造地点**——工具不施加默认地点、不查天气、不联网。
+2. **`expressed_at` 是用户说这句话的真实时刻，拿不准就整个省略，不要编**（传时必须带时区 offset）。**补录历史月份归档时另传显式 `date`**（纯 `YYYY-MM-DD` 或墙钟 date-time；`date` 决定归档月与文件名，`expressed_at` 保持真实说话时刻，去重窗口跟随 `date` 所在月）。其余可选字段（`source`、`location`、`place`、`weather`、`occurred`、`reply_to`、`attachments` 仅本地文件）只在确实知道时才传；**绝不编造地点**——工具不施加默认地点、不查天气、不联网。
 3. **`success: true` 即已落盘（正常情况下立即可被 `search` 检索）**：没有 `needs_confirmation`，无需填表确认地点或天气（对地点/天气顺其自然，既不刻意禁止提及也不刻意要求必问；亲密模式的主动引导与关怀见 L0 角色卡第 4 条与 [Alfred role playbook](references/ALFRED_ROLE.md)）。journal 文件落盘是 durable commit；`fts_row` / `mark_pending` 只是 best-effort write-through，降级不影响已落盘的 journal，可用 `life-index index --rebuild` 重建。
 4. **重试安全**：同一 `source.channel` + `source.message_id` 重发同一句话返回 `deduplicated: true`（零写入）；同键但 `text` 或 `reply_to` 不同返回 `E0206` 键冲突——不要重试，按 `details.existing` 处理（与 `life-index fragment add --help` 一致）。
 5. **用户后来更正**：先把更正原话照上面步骤记成一条碎片，再 `fragment note` 把更正记在原话旁边（`based_on` 指向那条更正碎片，`quote` 逐字取自其原文；先 `journal get` 抄原文，不凭记忆写）；原话永不编辑，润色、补写、解释不是更正。**分不清是碎片还是标题日志时：录碎片**，不要问用户。

@@ -122,6 +122,7 @@ def test_prepare_envelope_shape(isolated_data_dir: Path):
         "location": None,
         "place": None,
         "weather": None,
+        "attachments": [],
         "text": FRAGMENT_TEXT,
         "notes": [],
         "reply_to": None,
@@ -977,3 +978,53 @@ def test_replay_envelope_contract_is_unchanged_by_the_refresh(
     names = [item["name"] for item in replay["side_effects"]]
     assert names == ["revision_publish", "journal_commit", "search_index"]
     assert all(item["status"] == "skipped" for item in replay["side_effects"])
+
+
+def test_prepare_exposes_stored_attachments_with_exif(isolated_data_dir: Path):
+    """``fragments[].attachments`` carries the stored per-photo EXIF/GPS facts.
+
+    The facts are the fragment's stored attachment entries verbatim (missing
+    attachments = ``[]``); photo GPS reaches the digest as attachment evidence
+    and ``snapshot.inputs`` stays the strict ``{id, path, sha256}`` triple.
+    """
+    from tests.unit.digest_test_support import FRAGMENT_C_ID
+
+    fragment_id = FRAGMENT_C_ID
+    path = write_fragment(
+        isolated_data_dir,
+        wall_day=DAY,
+        seq=1,
+        content=(
+            "---\n"
+            "schema_version: 3\n"
+            'kind: "fragment"\n'
+            f'id: "{fragment_id}"\n'
+            f"date: {DAY}T09:15:00\n"
+            'expressed_at: "' + f"{DAY}T09:15:00+08:00" + '"\n'
+            "attachments: [{filename: p.jpg, rel_path: ../../../attachments/2026/03/p.jpg, "
+            'description: "", exif: {capture_time: "2026-03-07T09:00:00+08:00", '
+            "gps: {lat: 29.5625, lon: 106.553333}}}]\n"
+            "---\n"
+            "\n"
+            f"{FRAGMENT_TEXT}\n"
+        ),
+    )
+    prepared = prepare_day(DAY)
+    assert prepared["success"] is True, prepared
+    item = prepared["fragments"][0]
+    assert item["attachments"] == [
+        {
+            "filename": "p.jpg",
+            "rel_path": "../../../attachments/2026/03/p.jpg",
+            "description": "",
+            "exif": {
+                "capture_time": "2026-03-07T09:00:00+08:00",
+                "gps": {"lat": 29.5625, "lon": 106.553333},
+            },
+        }
+    ]
+    assert item["attachments"][0]["exif"]["gps"] == {"lat": 29.5625, "lon": 106.553333}
+    # snapshot.inputs stays the strict triple, unaffected by attachments.
+    assert prepared["snapshot"]["inputs"] == [
+        {"id": fragment_id, "path": rel_path(isolated_data_dir, path), "sha256": item["sha256"]}
+    ]

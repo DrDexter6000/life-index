@@ -36,6 +36,7 @@ from ..lib.metadata_cache import upsert_journal_cache_row
 from ..lib.path_contract import build_journal_path_fields
 from ..lib.paths import get_journals_dir
 from ..lib.pending_writes import mark_pending
+from ..lib.photo_exif import inspect_image_file
 from ..lib.search_index import upsert_fts_row
 from ..lib.staging import stage_bytes
 from ..lib.timing import Timer
@@ -115,6 +116,15 @@ FRAGMENT_ADD_FIELDS: Tuple[FieldHelp, ...] = (
         "string",
         "optional",
         "ISO 8601 date-time with a UTC offset (real calendar); " "default: now in the machine zone",
+    ),
+    FieldHelp(
+        "date",
+        "string",
+        "optional",
+        "explicit archive calendar date (YYYY-MM-DD) or wall-clock date-time "
+        "(YYYY-MM-DDTHH:MM[:SS], optional offset ignored for wall clock); "
+        "defaults to expressed_at's wall clock; controls Journals/YYYY/MM/ and "
+        "attachments/YYYY/MM/ filing",
     ),
     FieldHelp(
         "occurred",
@@ -280,6 +290,57 @@ def _parse_offset_datetime(value: Any, field: str) -> datetime:
             {"field": field, "value": value},
         )
     return parsed
+
+
+# 显式归档日期接受的形状：纯日历日期，或墙钟 date-time（可选 offset——只剥掉，
+# 绝不换算时区，也绝不校验 offset 的时区语义）。
+_ARCHIVE_DATE_SHAPES = re.compile(
+    r"^(?P<date>[0-9]{4}-[0-9]{2}-[0-9]{2})"
+    r"(?:[T ](?P<time>[0-9]{2}:[0-9]{2}(?::[0-9]{2})?)"
+    r"(?P<offset>[Zz]|[+-][0-9]{2}:[0-9]{2})?)?$"
+)
+
+
+def _validate_archive_date(value: Any) -> str:
+    """Validate the explicit archive ``date``; return the stored string.
+
+    A plain ``YYYY-MM-DD`` is stored verbatim. A date-time is stripped to its
+    naive wall clock ``YYYY-MM-DDTHH:MM:SS``: an offset is dropped, never
+    converted to the machine zone. An impossible calendar date (``2026-02-30``)
+    is refused by name.
+    """
+    if not isinstance(value, str):
+        raise _InvalidFragment(
+            "date must be a string: YYYY-MM-DD or a wall-clock date-time",
+            {"field": "date"},
+        )
+    text = value.strip()
+    match = _ARCHIVE_DATE_SHAPES.match(text)
+    if match is None:
+        raise _InvalidFragment(
+            "date must be a calendar date YYYY-MM-DD or a wall-clock date-time "
+            f"YYYY-MM-DDTHH:MM[:SS] with an optional offset: {value!r}",
+            {"field": "date", "value": value},
+        )
+    day_text = match.group("date")
+    try:
+        day = date.fromisoformat(day_text)
+    except ValueError as exc:
+        raise _InvalidFragment(
+            f"date is not a real calendar date: {value!r}",
+            {"field": "date", "value": value},
+        ) from exc
+    time_text = match.group("time")
+    if time_text is None:
+        return day.isoformat()
+    try:
+        wall_clock = datetime.fromisoformat(f"{day.isoformat()}T{time_text}")
+    except ValueError as exc:
+        raise _InvalidFragment(
+            f"date is not a real calendar date-time: {value!r}",
+            {"field": "date", "value": value},
+        ) from exc
+    return f"{day.isoformat()}T{wall_clock.strftime('%H:%M:%S')}"
 
 
 def _validate_nonempty_string(value: Any, field: str) -> str:
@@ -527,6 +588,8 @@ def _validate_input(data: Dict[str, Any]) -> Dict[str, Any]:
         # Default: now, machine local zone, with offset, seconds precision.
         expressed = datetime.now().astimezone()
     normalized["expressed_at"] = expressed
+    if data.get("date") is not None:
+        normalized["date"] = _validate_archive_date(data["date"])
     if data.get("occurred") is not None:
         normalized["occurred"] = _validate_occurred(data["occurred"])
     if data.get("source") is not None:
@@ -562,9 +625,11 @@ def _frontmatter_payload(
     payload: Dict[str, Any] = {
         "kind": "fragment",
         "id": fragment_id,
-        # date is expressed_at's own wall clock: the offset is removed, the
-        # machine zone is never applied.
-        "date": expressed.replace(tzinfo=None).isoformat(timespec="seconds"),
+        # The explicit archive ``date`` wins when the caller supplied one;
+        # otherwise date is expressed_at's own wall clock: the offset is
+        # removed, the machine zone is never applied.
+        "date": normalized.get("date")
+        or expressed.replace(tzinfo=None).isoformat(timespec="seconds"),
         "expressed_at": expressed.isoformat(timespec="seconds"),
         "ingested_at": ingested.isoformat(timespec="seconds"),
     }
@@ -691,9 +756,11 @@ def _candidate_matches(
                     "journal_path": str(path),
                     "expressed_at": str(metadata.get("expressed_at") or ""),
                     "ingested_at": str(metadata.get("ingested_at") or ""),
+                    "date": str(metadata.get("date") or ""),
                     "body": _normalize_text_form(body),
                     "reply_to": metadata.get("reply_to"),
                     "attachments": attachment_paths,
+                    "attachment_exif": _stored_attachment_exif(stored_attachments),
                 }
             )
     return matches, unreadable
@@ -734,6 +801,95 @@ def _conflict_error(matches: List[Dict[str, Any]], *, different: str = "text") -
 # ---------------------------------------------------------------------------
 
 
+def _attachment_exif_compact(probe: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The compact factual ``exif`` dict for one staged attachment, or ``None``.
+
+    Only readable EXIF with at least one of capture time / GPS produces an
+    entry. The offset is appended only when EXIF itself is its authority; a
+    naive capture time is stored naive — the timezone is never guessed. Photo
+    GPS stays an attachment fact: it is never promoted into the fragment's
+    ``place`` / ``location``.
+    """
+    exif = probe.get("exif")
+    if not isinstance(exif, dict) or not exif.get("exif_readable"):
+        return None
+    capture_time = exif.get("capture_time_iso")
+    gps = exif.get("gps")
+    has_gps = (
+        isinstance(gps, dict)
+        and gps.get("latitude") is not None
+        and gps.get("longitude") is not None
+    )
+    if not capture_time and not has_gps:
+        return None
+    compact: Dict[str, Any] = {}
+    if capture_time:
+        offset = exif.get("offset")
+        if exif.get("timezone_authority") == "exif_offset" and offset:
+            compact["capture_time"] = f"{capture_time}{offset}"
+        else:
+            compact["capture_time"] = capture_time
+    if has_gps and isinstance(gps, dict):
+        gps_entry: Dict[str, Any] = {
+            "lat": round(float(gps["latitude"]), 6),
+            "lon": round(float(gps["longitude"]), 6),
+        }
+        altitude = gps.get("altitude")
+        if isinstance(altitude, (int, float)) and not isinstance(altitude, bool):
+            gps_entry["altitude"] = round(float(altitude), 1)
+        compact["gps"] = gps_entry
+    camera_model = str(exif.get("camera_model") or "").strip()
+    camera_make = str(exif.get("camera_make") or "").strip()
+    camera = camera_model or camera_make
+    if camera:
+        compact["camera"] = camera
+    return compact
+
+
+def _collect_attachment_exif(
+    stored_attachments: List[Dict[str, Any]],
+    input_attachments: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Best-effort per-photo EXIF facts on the stored attachment entries.
+
+    Reads each attachment's own source file through the one read-only EXIF
+    probe (``tools.lib.photo_exif.inspect_image_file``); a non-image file, a
+    missing Pillow, or any probe failure leaves that attachment untouched and
+    never blocks or fails the fragment write. Returns the compact
+    ``{rel_path, exif}`` summary list for the success envelope.
+    """
+    collected: List[Dict[str, Any]] = []
+    for entry, source in zip(stored_attachments, input_attachments):
+        rel_path = entry.get("rel_path")
+        source_path = source.get("source_path")
+        if not isinstance(source_path, str) or not source_path:
+            continue
+        try:
+            probe = inspect_image_file(Path(source_path), rel_label=str(rel_path or source_path))
+        except Exception:  # noqa: BLE001 - an EXIF probe failure never fails the write
+            logger.debug("attachment EXIF probe failed: %s", source_path, exc_info=True)
+            continue
+        compact = _attachment_exif_compact(probe)
+        if compact is None:
+            continue
+        entry["exif"] = compact
+        collected.append({"rel_path": str(rel_path), "exif": compact})
+    return collected
+
+
+def _stored_attachment_exif(
+    stored_attachments: Any,
+) -> List[Dict[str, Any]]:
+    """The ``{rel_path, exif}`` summary of one stored fragment's attachments."""
+    if not isinstance(stored_attachments, list):
+        return []
+    return [
+        {"rel_path": str(entry.get("rel_path")), "exif": dict(entry["exif"])}
+        for entry in stored_attachments
+        if isinstance(entry, dict) and isinstance(entry.get("exif"), dict) and entry.get("rel_path")
+    ]
+
+
 def _init_result() -> Dict[str, Any]:
     return {
         "success": False,
@@ -742,9 +898,11 @@ def _init_result() -> Dict[str, Any]:
         "rel_path": None,
         "expressed_at": None,
         "ingested_at": None,
+        "date": None,
         "deduplicated": False,
         "dedupe_check": _DEDUPE_CHECK_NOT_REQUESTED,
         "attachments": [],
+        "attachment_exif": [],
         "side_effects": [],
         "error": None,
         "metrics": {},
@@ -1024,9 +1182,12 @@ def _deduplicated_envelope(
             "rel_path": match["rel_path"],
             "expressed_at": match["expressed_at"],
             "ingested_at": match["ingested_at"],
+            # The stored fragment's own archive date is the honest value.
+            "date": match["date"] or result.get("date"),
             "deduplicated": True,
             "dedupe_check": dedupe_check,
             "attachments": match["attachments"],
+            "attachment_exif": match["attachment_exif"],
             # journal_commit is "skipped" by design, so derive_write_statuses
             # cannot express this outcome; these statuses describe this
             # invocation: nothing was written and nothing needs repair.
@@ -1086,7 +1247,19 @@ def add_fragment(data: Dict[str, Any]) -> Dict[str, Any]:
         ingested = datetime.now().astimezone()
         result["expressed_at"] = expressed.isoformat(timespec="seconds")
         result["ingested_at"] = ingested.isoformat(timespec="seconds")
-        date_str = expressed.replace(tzinfo=None).isoformat(timespec="seconds")
+        # The archive date drives filing (Journals/YYYY/MM/, the filename date,
+        # attachments/YYYY/MM/ and the dedupe window). An explicit ``date``
+        # keeps ``expressed_at`` the honest speaking timestamp while historical
+        # fragments file under their own calendar day; without one this is the
+        # wall clock of expressed_at, exactly as before.
+        stored_date = normalized.get("date")
+        if stored_date is not None:
+            date_str = stored_date
+            archive_year, archive_month = int(stored_date[:4]), int(stored_date[5:7])
+        else:
+            date_str = expressed.replace(tzinfo=None).isoformat(timespec="seconds")
+            archive_year, archive_month = expressed.year, expressed.month
+        result["date"] = stored_date if stored_date is not None else date_str
         source: Dict[str, str] = dict(normalized.get("source") or {})
         channel = source.get("channel")
         message_id = source.get("message_id")
@@ -1096,7 +1269,7 @@ def add_fragment(data: Dict[str, Any]) -> Dict[str, Any]:
             if channel and message_id:
                 with timer.measure("dedupe_check"):
                     matches, unreadable = _candidate_matches(
-                        channel, message_id, expressed.year, expressed.month
+                        channel, message_id, archive_year, archive_month
                     )
                 if unreadable:
                     result["dedupe_check"] = _DEDUPE_CHECK_INCOMPLETE
@@ -1115,13 +1288,18 @@ def add_fragment(data: Dict[str, Any]) -> Dict[str, Any]:
             staging = _stage_fragment_attachments(result, attachments, date_str, timer)
             try:
                 stored_attachments = list(staging.processed) if staging is not None else []
+                # Best-effort per-photo EXIF facts on the stored entries, before
+                # the frontmatter payload is built; never blocks the write.
+                result["attachment_exif"] = _collect_attachment_exif(
+                    stored_attachments, attachments
+                )
                 # The one id rule for every newly created entry.
                 fragment_id = new_entry_id()
                 payload = _frontmatter_payload(
                     fragment_id, expressed, ingested, normalized, stored_attachments
                 )
                 content_bytes = _render_fragment_file(payload, text)
-                month_dir = get_journals_dir() / str(expressed.year) / f"{expressed.month:02d}"
+                month_dir = get_journals_dir() / str(archive_year) / f"{archive_month:02d}"
                 try:
                     with timer.measure("file_write"):
                         temp_path = _write_temp_bytes(month_dir, content_bytes)

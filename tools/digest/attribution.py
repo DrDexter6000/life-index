@@ -9,6 +9,17 @@ only implementation.
 Attribution precedence (first rule that parses wins; a value that does not
 parse falls through, it never refuses a digest):
 
+0. an explicit archive ``date`` on a **different calendar day** from
+   ``expressed_at``'s wall clock wins outright (historical backfill filed
+   under its own archive date): a ``date`` that parses as a date-time
+   attributes like rule 2 (``rule="date_time"``, boundary-shifted); a plain
+   ``date`` attributes like rules 3-4 (``"date_plus_time"`` with the legacy
+   ``time``, else ``"date_only"``, unshifted). When ``date`` parses and its
+   calendar day **equals** ``expressed_at``'s wall-clock day — every
+   ``fragment add`` written before explicit dates, and every same-day
+   explicit date — this rule is skipped and the order below applies
+   unchanged (``rule="expressed_at"``, its offset, instant and boundary
+   shift preserved).
 1. ``expressed_at`` — ISO 8601 date-time, offset optional.
 2. ``date`` — ``YYYY-MM-DD`` + ``T``/space + ``HH:MM[:SS[.fff]]``, offset
    optional.
@@ -18,7 +29,7 @@ parse falls through, it never refuses a digest):
 5. the filename date — no usable date field, no boundary subtraction.
 
 "Wall clock" is the expressed time with its UTC offset **dropped**, never
-converted. For rules 1-3 the attributed day is ``(wall_clock - boundary).date()``;
+converted. For rules 0-3 the attributed day is ``(wall_clock - boundary).date()``;
 rules 4-5 use the date itself.
 """
 
@@ -212,9 +223,49 @@ def attribute_fragment(path: Path, metadata: Mapping[str, Any], day_boundary: st
     file_date = fragment_date_from_filename(Path(path))
     folder_month = folder_month_of(Path(path))
 
+    expressed_reading = _parse_datetime_text(metadata.get("expressed_at"))
+    date_reading = _parse_datetime_text(metadata.get("date"))
+    plain_date = _parse_plain_date(metadata.get("date"))
+
+    # Rule 0: an explicit archive date moved to another calendar day wins the
+    # attribution outright; the same-day case (every pre-existing fragment)
+    # keeps the unchanged order below, expressed_at first.
+    if expressed_reading is not None and (date_reading is not None or plain_date is not None):
+        explicit_day = date_reading.wall_clock.date() if date_reading is not None else plain_date
+        if explicit_day != expressed_reading.wall_clock.date():
+            if date_reading is not None:
+                return Attribution(
+                    day=(date_reading.wall_clock - shift).date().isoformat(),
+                    rule="date_time",
+                    instant_source="offset" if date_reading.has_offset else "wall_clock",
+                    has_offset=date_reading.has_offset,
+                    instant=date_reading.instant,
+                    wall_clock=date_reading.wall_clock.isoformat(),
+                    file_date=file_date,
+                    folder_month=folder_month,
+                )
+            time_text = legacy_time_string(metadata.get("time", ""))
+            if time_text is not None and plain_date is not None:
+                wall_clock = datetime.combine(plain_date, datetime.min.time()) + _time_delta(
+                    time_text
+                )
+                return Attribution(
+                    day=(wall_clock - shift).date().isoformat(),
+                    rule="date_plus_time",
+                    instant_source="wall_clock",
+                    has_offset=False,
+                    instant=wall_clock,
+                    wall_clock=wall_clock.isoformat(),
+                    file_date=file_date,
+                    folder_month=folder_month,
+                )
+            if plain_date is not None:
+                return _date_only_attribution(
+                    plain_date, rule="date_only", file_date=file_date, folder_month=folder_month
+                )
+
     # Rules 1 and 2: a stored date-time in either field.
-    for rule, field in (("expressed_at", "expressed_at"), ("date_time", "date")):
-        reading = _parse_datetime_text(metadata.get(field))
+    for rule, reading in (("expressed_at", expressed_reading), ("date_time", date_reading)):
         if reading is not None:
             return Attribution(
                 day=(reading.wall_clock - shift).date().isoformat(),
@@ -227,7 +278,6 @@ def attribute_fragment(path: Path, metadata: Mapping[str, Any], day_boundary: st
                 folder_month=folder_month,
             )
 
-    plain_date = _parse_plain_date(metadata.get("date"))
     if plain_date is not None:
         # Rule 3: the legacy separate ``time`` field.
         time_text = legacy_time_string(metadata.get("time", ""))

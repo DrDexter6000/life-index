@@ -25,9 +25,11 @@ from tools.lib.photo_exif import (
 SCHEMA_VERSION = "m16.attachment.v0"
 MEDIA_SCHEMA_VERSION = "m17.attachment-media.v1"
 INSPECT_SCHEMA_VERSION = "m18.attachment-inspect.v1"
+INSPECT_BATCH_SCHEMA_VERSION = "m18.attachment-inspect-batch.v1"
 MEDIA_CACHE_VERSION = "v1"
 DEFAULT_THUMBNAIL_MAX_PX = 160
 DEFAULT_PREVIEW_MAX_PX = 1400
+DEFAULT_INSPECT_LIMIT = 50
 
 
 class AttachmentContractError(Exception):
@@ -86,10 +88,12 @@ def _media_json_error(code: str, message: str) -> dict[str, Any]:
     }
 
 
-def _inspect_json_success(data: dict[str, Any]) -> dict[str, Any]:
+def _inspect_json_success(
+    data: dict[str, Any], schema_version: str = INSPECT_SCHEMA_VERSION
+) -> dict[str, Any]:
     return {
         "success": True,
-        "schema_version": INSPECT_SCHEMA_VERSION,
+        "schema_version": schema_version,
         "data": data,
         "error": None,
     }
@@ -126,8 +130,11 @@ Media variants (thumbnail/preview are deterministic image derivatives):
     Run `life-index attachment media --help` for the full media option list
     and error codes.
 
-Single-image EXIF probe (read-only, local or archived path):
-    life-index attachment inspect <path> [--json]
+EXIF probe (read-only; a file, a directory, or several paths in one batch):
+    life-index attachment inspect "<dir-or-file>" [--json]
+
+    Run `life-index attachment inspect --help` for the full mode, --limit, and
+    error-code list.
         """,
     )
     action = parser.add_mutually_exclusive_group(required=True)
@@ -213,27 +220,55 @@ Error codes (error.code in the JSON envelope):
     return args
 
 
+def _positive_int(raw: str) -> int:
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"{raw!r} is not an integer") from exc
+    if value <= 0:
+        raise argparse.ArgumentTypeError("--limit must be a positive integer")
+    return value
+
+
 def _parse_inspect_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="life-index attachment inspect",
         description=(
-            "Read-only single-image EXIF/metadata probe for an archived attachment "
-            "or a local file path."
+            "Read-only EXIF/metadata probe for archived attachments, local image "
+            "files, local directories, or a mix of paths in one batch."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 The probe never writes to disk and never writes the attachment media cache.
 JSON output is always on stdout (--json is accepted as a no-op compatibility flag).
 
+Modes:
+    - one path that resolves to a single file returns the exact
+      m18.attachment-inspect.v1 envelope (data.file / data.image / data.exif);
+    - one directory path, or several paths in one call, returns a
+      m18.attachment-inspect-batch.v1 batch envelope: each directory is scanned
+      non-recursively (immediate files only, name-sorted, subdirectories
+      skipped and counted) and each path is inspected independently — one bad
+      path becomes an ok:false item instead of failing the batch;
+    - a single missing or invalid path still fails with a top-level error
+      envelope exactly as before;
+    - --limit bounds how many files a batch inspects (default 50).
+
 Path resolution:
-    - absolute local paths (POSIX, UNC, Windows drive) inspect that local file;
-    - relative paths first resolve inside the Life Index attachments/ archive;
-    - otherwise a locally-existing relative path inspects that local file.
+    - absolute local paths (POSIX, UNC, Windows drive) inspect that local
+      file or directory;
+    - relative paths first resolve inside the Life Index attachments/ archive
+      (file or directory);
+    - otherwise a locally-existing relative path inspects that local file or
+      directory.
 
 Examples:
     life-index attachment inspect attachments/2026/09/photo.heic
     life-index attachment inspect ./photo.heic --json
     life-index attachment inspect /Users/me/Photos/IMG_0001.jpg
+    life-index attachment inspect "F:\\新建文件夹"            # photo folder, no round-trip
+    life-index attachment inspect attachments/2026/09        # archived month folder
+    life-index attachment inspect a.jpg b.heic ./c.png --limit 20
 
 Error codes (error.code in the JSON envelope):
     ATTACHMENT_PATH_INVALID        empty, NUL byte, or archive traversal
@@ -244,8 +279,18 @@ Error codes (error.code in the JSON envelope):
         """,
     )
     parser.add_argument(
-        "path",
-        help="Archived attachment reference or local image path to inspect.",
+        "paths",
+        nargs="+",
+        help="Archived attachment reference(s), local file path(s), or local directory path(s).",
+    )
+    parser.add_argument(
+        "--limit",
+        type=_positive_int,
+        default=DEFAULT_INSPECT_LIMIT,
+        help=(
+            "Batch mode only: maximum number of files to inspect "
+            f"(default {DEFAULT_INSPECT_LIMIT}); extra candidates are counted, not inspected."
+        ),
     )
     parser.add_argument(
         "--json",
@@ -350,17 +395,18 @@ def _find_archive_file(normalized: str) -> tuple[Path, str] | None:
             "ATTACHMENT_PATH_INVALID",
             "Attachment path resolves outside the Life Index attachments directory.",
         ) from exc
-    if candidate.is_file():
+    if candidate.is_file() or candidate.is_dir():
         return candidate, "attachments/" + "/".join(parts)
     return None
 
 
-def _resolve_inspect_ref(raw_ref: str) -> tuple[Path, str, str | None]:
-    """Resolve an ``attachment inspect`` path to ``(path, scope, rel_path)``.
+def _resolve_inspect_target(raw_ref: str) -> tuple[Path, str, str | None, bool]:
+    """Resolve an inspect reference to ``(path, scope, rel_path, is_directory)``.
 
-    Absolute local paths inspect the local file directly. Relative paths first
-    attempt a confined archive lookup inside ``attachments/`` and fall back to a
-    locally-existing relative file. Purely read-only; never creates directories.
+    Absolute local paths inspect the local file or directory directly.
+    Relative paths first attempt a confined archive lookup inside
+    ``attachments/`` (file or directory) and fall back to a locally-existing
+    relative path. Purely read-only; never creates directories.
     """
     stripped = raw_ref.strip()
     if not stripped:
@@ -378,27 +424,31 @@ def _resolve_inspect_ref(raw_ref: str) -> tuple[Path, str, str | None]:
         local = Path(stripped)
         if not local.exists():
             raise AttachmentContractError("ATTACHMENT_NOT_FOUND", "File was not found.")
+        if local.is_dir():
+            return local, "local", None, True
         if not local.is_file():
             raise AttachmentContractError(
                 "ATTACHMENT_NOT_FILE",
                 "Path does not point to a file.",
             )
-        return local, "local", None
+        return local, "local", None, False
 
     normalized = stripped.replace("\\", "/")
     archive = _find_archive_file(normalized)
     if archive is not None:
         path, rel_path = archive
-        return path, "archive", rel_path
+        return path, "archive", rel_path, path.is_dir()
 
     local = Path(stripped)
     if local.exists():
+        if local.is_dir():
+            return local, "local", None, True
         if not local.is_file():
             raise AttachmentContractError(
                 "ATTACHMENT_NOT_FILE",
                 "Path does not point to a file.",
             )
-        return local, "local", None
+        return local, "local", None, False
     raise AttachmentContractError("ATTACHMENT_NOT_FOUND", "File was not found.")
 
 
@@ -881,9 +931,135 @@ def _run_media(args: argparse.Namespace) -> None:
         _print_json(payload)
 
 
+def _inspect_item_error(display: str, exc: AttachmentContractError) -> dict[str, Any]:
+    return {
+        "path": display,
+        "ok": False,
+        "error": {"code": exc.code, "message": exc.message},
+    }
+
+
+def _display_inspect_path(path: Path, scope: str, rel_path: str | None) -> str:
+    return rel_path if rel_path else str(path)
+
+
 def _run_inspect(args: argparse.Namespace) -> None:
-    source_path, scope, rel_path = _resolve_inspect_ref(args.path)
-    _print_json(_inspect_json_success(_inspect_payload(source_path, scope, rel_path)))
+    raw_paths = [str(raw) for raw in args.paths]
+    if len(raw_paths) == 1:
+        # Single file: the exact m18.attachment-inspect.v1 envelope, unchanged.
+        path, scope, rel_path, is_directory = _resolve_inspect_target(raw_paths[0])
+        if not is_directory:
+            _print_json(_inspect_json_success(_inspect_payload(path, scope, rel_path)))
+            return
+        raw_targets: list[str] = [raw_paths[0]]
+    else:
+        raw_targets = raw_paths
+
+    items: list[dict[str, Any]] = []
+    skipped_dirs = 0
+    errors = 0
+    total_candidates = 0
+    inspected = 0
+    images = 0
+    with_exif = 0
+    with_gps = 0
+    exif_stripped = 0
+
+    def record_item(path: Path, scope: str, rel_path: str | None) -> None:
+        nonlocal inspected, images, with_exif, with_gps, exif_stripped, errors
+        if inspected >= args.limit:
+            return
+        display = _display_inspect_path(path, scope, rel_path)
+        try:
+            data = _inspect_payload(path, scope, rel_path)
+        except AttachmentContractError as exc:
+            items.append(_inspect_item_error(display, exc))
+            errors += 1
+            return
+        except OSError as exc:
+            items.append(
+                _inspect_item_error(
+                    display, AttachmentContractError("ATTACHMENT_READ_FAILED", str(exc))
+                )
+            )
+            errors += 1
+            return
+        items.append({"path": display, "ok": True, "data": data})
+        inspected += 1
+        image = data.get("image")
+        exif = data.get("exif")
+        if isinstance(image, dict) and image.get("is_image"):
+            images += 1
+        if isinstance(exif, dict):
+            if exif.get("has_exif"):
+                with_exif += 1
+            gps = exif.get("gps")
+            if (
+                isinstance(gps, dict)
+                and gps.get("latitude") is not None
+                and gps.get("longitude") is not None
+            ):
+                with_gps += 1
+            if exif.get("exif_stripped_suspected"):
+                exif_stripped += 1
+
+    for raw in raw_targets:
+        try:
+            path, scope, rel_path, is_directory = _resolve_inspect_target(raw)
+        except AttachmentContractError as exc:
+            items.append(_inspect_item_error(raw, exc))
+            errors += 1
+            continue
+        if not is_directory:
+            total_candidates += 1
+            record_item(path, scope, rel_path)
+            continue
+        try:
+            entries = sorted(path.iterdir(), key=lambda entry: entry.name.casefold())
+        except OSError as exc:
+            items.append(
+                _inspect_item_error(
+                    _display_inspect_path(path, scope, rel_path),
+                    AttachmentContractError("ATTACHMENT_READ_FAILED", str(exc)),
+                )
+            )
+            errors += 1
+            continue
+        for entry in entries:
+            if entry.is_dir():
+                # Non-recursive: subdirectories are skipped and counted, never
+                # descended into.
+                skipped_dirs += 1
+                continue
+            if not entry.is_file():
+                continue
+            total_candidates += 1
+            entry_rel_path = None if rel_path is None else f"{rel_path}/{entry.name}"
+            record_item(entry, scope, entry_rel_path)
+
+    summary = {
+        "total": len(items),
+        "inspected": inspected,
+        "images": images,
+        "with_exif": with_exif,
+        "with_gps": with_gps,
+        "exif_stripped_suspected": exif_stripped,
+        "errors": errors,
+        "skipped_dirs": skipped_dirs,
+    }
+    _print_json(
+        _inspect_json_success(
+            {
+                "mode": "batch",
+                "items": items,
+                "summary": summary,
+                "truncated": total_candidates > inspected,
+                "total_candidates": total_candidates,
+                "limit": args.limit,
+            },
+            schema_version=INSPECT_BATCH_SCHEMA_VERSION,
+        )
+    )
 
 
 def _error_payload(mode: str, code: str, message: str) -> dict[str, Any]:
