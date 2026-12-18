@@ -518,6 +518,9 @@ def _collect_frontmatter_attachment_refs(
     text: str,
     data_dir: Path,
     refs: dict[str, list[dict[str, Any]]],
+    *,
+    entry_dir: Path | None = None,
+    source_path: str | None = None,
 ) -> None:
     """Add every frontmatter ``attachments`` entry to the data-relative refs.
 
@@ -529,20 +532,27 @@ def _collect_frontmatter_attachment_refs(
 
     metadata, _body = parse_frontmatter(text)
     entries = normalize_attachment_entries(metadata.get("attachments"), mode="stored_metadata")
-    source_path = _rel_path(data_dir, path)
+    effective_entry_dir = entry_dir if entry_dir is not None else path.parent
+    effective_source_path = source_path if source_path is not None else _rel_path(data_dir, path)
     for entry in entries:
         _add_attachment_refs(
             refs,
             str(entry.get("path") or ""),
-            entry_dir=path.parent,
+            entry_dir=effective_entry_dir,
             data_dir=data_dir,
-            source_path=source_path,
+            source_path=effective_source_path,
             location="frontmatter",
             line=None,
         )
 
 
-def _link_points_into_attachments(path: Path, raw_target: str, data_dir: Path) -> bool:
+def _link_points_into_attachments(
+    path: Path,
+    raw_target: str,
+    data_dir: Path,
+    *,
+    entry_dir: Path | None = None,
+) -> bool:
     """Whether a non-image Markdown link resolves into the attachments tree.
 
     The entry-relative and data-root-relative interpretations must stay under
@@ -552,8 +562,9 @@ def _link_points_into_attachments(path: Path, raw_target: str, data_dir: Path) -
     bare attachment name. A bare legacy filename whose archive candidate
     actually exists counts as an attachment link too.
     """
+    effective_entry_dir = entry_dir if entry_dir is not None else path.parent
     attachments_root = (data_dir / "attachments").resolve()
-    for base in (path.parent, data_dir):
+    for base in (effective_entry_dir, data_dir):
         try:
             (base / raw_target).resolve().relative_to(attachments_root)
         except ValueError:
@@ -561,7 +572,7 @@ def _link_points_into_attachments(path: Path, raw_target: str, data_dir: Path) -
         return True
     root = data_dir.resolve()
     for candidate in attachment_reference_paths(
-        raw_target, entry_dir=path.parent, data_dir=data_dir
+        raw_target, entry_dir=effective_entry_dir, data_dir=data_dir
     ):
         resolved = candidate.resolve()
         try:
@@ -573,34 +584,129 @@ def _link_points_into_attachments(path: Path, raw_target: str, data_dir: Path) -
     return False
 
 
+def _collect_markdown_attachment_refs(
+    path: Path,
+    text: str,
+    data_dir: Path,
+    refs: dict[str, list[dict[str, Any]]],
+    *,
+    entry_dir: Path | None = None,
+    source_path: str | None = None,
+) -> None:
+    """Collect frontmatter and body attachment references from one Markdown file."""
+    effective_entry_dir = entry_dir if entry_dir is not None else path.parent
+    effective_source_path = source_path if source_path is not None else _rel_path(data_dir, path)
+    _collect_frontmatter_attachment_refs(
+        path,
+        text,
+        data_dir,
+        refs,
+        entry_dir=effective_entry_dir,
+        source_path=effective_source_path,
+    )
+    body_text = _text_without_notes(text)
+    for match in _MARKDOWN_LINK_RE.finditer(body_text):
+        full = match.group(0)
+        target = _clean_link_target(match.group(1))
+        if not target or _is_external_link(target):
+            continue
+        if not full.startswith("!") and not _link_points_into_attachments(
+            path, target, data_dir, entry_dir=effective_entry_dir
+        ):
+            continue
+        line = body_text.count("\n", 0, match.start()) + 1
+        _add_attachment_refs(
+            refs,
+            target,
+            entry_dir=effective_entry_dir,
+            data_dir=data_dir,
+            source_path=effective_source_path,
+            location="body",
+            line=line,
+        )
+
+
+def _iter_revision_markdown(data_dir: Path) -> list[Path]:
+    """Historical Markdown snapshots under every ``.revisions/`` directory.
+
+    Both journal-local ``Journals/**/.revisions/`` snapshots and the data-root
+    ``.revisions/`` history are scanned by explicit directory traversal (never
+    by a catch-all ``*.md`` glob). Dot-prefixed staging temps are skipped.
+    """
+    candidates: set[Path] = set()
+    revisions_roots: list[Path] = []
+    data_revisions = data_dir / ".revisions"
+    if data_revisions.is_dir():
+        revisions_roots.append(data_revisions)
+    journals_root = data_dir / "Journals"
+    if journals_root.is_dir():
+        for candidate_dir in sorted(journals_root.rglob(".revisions")):
+            if candidate_dir.is_dir():
+                revisions_roots.append(candidate_dir)
+    for revisions_root in revisions_roots:
+        for path in sorted(revisions_root.rglob("*")):
+            if path.is_file() and path.name.endswith(".md") and not path.name.startswith("."):
+                candidates.add(path)
+    return sorted(candidates, key=lambda item: _rel_path(data_dir, item))
+
+
+def _revision_entry_dir(data_dir: Path, revision_path: Path) -> Path:
+    """The original entry directory a historical snapshot's paths are relative to.
+
+    A snapshot under ``Journals/YYYY/MM/.revisions/`` was copied from
+    ``Journals/YYYY/MM/`` and a snapshot under the data-root ``.revisions/``
+    from the data root, so references resolve against the directory holding
+    the ``.revisions/`` container.
+    """
+    try:
+        relative_parts = revision_path.relative_to(data_dir).parts
+    except ValueError:
+        return revision_path.parent
+    for index, part in enumerate(relative_parts):
+        if part == ".revisions":
+            if index == 0:
+                return data_dir
+            return data_dir.joinpath(*relative_parts[:index])
+    return revision_path.parent
+
+
+def _historical_revision_attachment_refs(data_dir: Path) -> dict[str, list[str]]:
+    """Map data-relative attachment paths to the ``.revisions/`` snapshots referencing them.
+
+    Read-only: scans historical Markdown snapshots under journal-local
+    ``.revisions/`` directories and the data-root ``.revisions/`` directory
+    for frontmatter attachment entries and body image/attachment links, using
+    the same shared resolution rule as live Markdown.
+    """
+    revision_refs: dict[str, list[str]] = {}
+    for revision_path in _iter_revision_markdown(data_dir):
+        text = _read_utf8(revision_path)
+        if text is None:
+            continue
+        source_path = _rel_path(data_dir, revision_path)
+        per_file: dict[str, list[dict[str, Any]]] = {}
+        _collect_markdown_attachment_refs(
+            revision_path,
+            text,
+            data_dir,
+            per_file,
+            entry_dir=_revision_entry_dir(data_dir, revision_path),
+            source_path=source_path,
+        )
+        for attachment_rel in per_file:
+            refs = revision_refs.setdefault(attachment_rel, [])
+            if source_path not in refs:
+                refs.append(source_path)
+    return {attachment: sorted(refs) for attachment, refs in sorted(revision_refs.items())}
+
+
 def _attachment_refs(data_dir: Path) -> dict[str, list[dict[str, Any]]]:
     refs: dict[str, list[dict[str, Any]]] = {}
     for path in _iter_live_markdown(data_dir):
         text = _read_utf8(path)
         if text is None:
             continue
-        _collect_frontmatter_attachment_refs(path, text, data_dir, refs)
-        source_path = _rel_path(data_dir, path)
-        body_text = _text_without_notes(text)
-        for match in _MARKDOWN_LINK_RE.finditer(body_text):
-            full = match.group(0)
-            target = _clean_link_target(match.group(1))
-            if not target or _is_external_link(target):
-                continue
-            if not full.startswith("!") and not _link_points_into_attachments(
-                path, target, data_dir
-            ):
-                continue
-            line = body_text.count("\n", 0, match.start()) + 1
-            _add_attachment_refs(
-                refs,
-                target,
-                entry_dir=path.parent,
-                data_dir=data_dir,
-                source_path=source_path,
-                location="body",
-                line=line,
-            )
+        _collect_markdown_attachment_refs(path, text, data_dir, refs)
     return refs
 
 
@@ -643,21 +749,25 @@ def _detect_attachments(data_dir: Path) -> list[Issue]:
             issues.append(issue)
     attachments_root = data_dir / "attachments"
     if attachments_root.exists():
+        historical_refs = _historical_revision_attachment_refs(data_dir)
         for path in sorted(p for p in attachments_root.rglob("*") if p.is_file()):
             rel = _rel_path(data_dir, path)
             if rel not in refs:
-                issues.append(
-                    _issue(
-                        domain="attachments",
-                        issue_type="orphan_attachment_candidate",
-                        evidence_path=rel,
-                        evidence_kind="orphan_candidate",
-                        message="Attachment is not referenced by Markdown fixtures.",
-                        risk="medium",
-                        repair_class="review",
-                        repairable=False,
-                    )
+                issue = _issue(
+                    domain="attachments",
+                    issue_type="orphan_attachment_candidate",
+                    evidence_path=rel,
+                    evidence_kind="orphan_candidate",
+                    message="Attachment is not referenced by Markdown fixtures.",
+                    risk="medium",
+                    repair_class="archive",
+                    repairable=True,
                 )
+                for revision_rel in historical_refs.get(rel, []):
+                    issue["evidence"].append(
+                        {"path": revision_rel, "kind": "historical_revision_reference"}
+                    )
+                issues.append(issue)
     return issues
 
 

@@ -5,10 +5,14 @@ Usage:
     life-index maintenance audit --json
     life-index maintenance plan --issue-id <id> --json
     life-index maintenance repair --issue-id <id> --dry-run --json
+    life-index maintenance repair --issue-id <id> --ack --apply --json
+    life-index maintenance restore --list --json
+    life-index maintenance restore --archive-path <rel> --dry-run --json
+    life-index maintenance restore --archive-path <rel> --apply --json
     life-index maintenance --dry-run
     life-index maintenance --dry-run --output=json
 
-The maintenance command exposes the m33 Data Doctor audit/plan/repair
+The maintenance command exposes the m33 Data Doctor audit/plan/repair/restore
 contracts and preserves the legacy m16 dry-run/report-only health cycle.
 """
 
@@ -24,6 +28,7 @@ from .core import run_maintenance, format_text_report, to_json
 from .plan import PLAN_SCHEMA_VERSION, build_plan
 from .proposal import validate_proposal
 from .repair import run_repair
+from .restore import RESTORE_SCHEMA_VERSION, run_restore, run_restore_list
 
 
 def _attach_provenance(result: dict) -> dict:
@@ -123,6 +128,11 @@ def _run_repair_command(argv: list[str]) -> None:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--dry-run", action="store_true", help="Preview repair only.")
     mode.add_argument("--apply", action="store_true", help="Apply repair if allowed.")
+    parser.add_argument(
+        "--ack",
+        action="store_true",
+        help="Explicitly confirm a guarded user-data archive repair (orphan attachment).",
+    )
     parser.add_argument("--json", action="store_true", help="Emit JSON output.")
     parser.add_argument(
         "--data-dir",
@@ -139,7 +149,90 @@ def _run_repair_command(argv: list[str]) -> None:
 
         os.environ["LIFE_INDEX_DATA_DIR"] = data_dir
 
-    result, exit_code = run_repair(data_dir=data_dir, issue_id=args.issue_id, apply=args.apply)
+    result, exit_code = run_repair(
+        data_dir=data_dir,
+        issue_id=args.issue_id,
+        apply=args.apply,
+        ack=args.ack,
+    )
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    sys.exit(exit_code)
+
+
+def _restore_error_payload(code: str, message: str) -> dict:
+    return {
+        "success": False,
+        "schema_version": RESTORE_SCHEMA_VERSION,
+        "command": "maintenance restore",
+        "dry_run": False,
+        "applied": False,
+        "error": {"code": code, "message": message},
+    }
+
+
+def _run_restore_command(argv: list[str]) -> None:
+    parser = argparse.ArgumentParser(
+        prog="life-index maintenance restore",
+        description="List or restore files archived under .trash/maintenance/.",
+    )
+    parser.add_argument(
+        "--list",
+        action="store_true",
+        help="List restorable archived files under .trash/maintenance/.",
+    )
+    parser.add_argument(
+        "--archive-path",
+        type=str,
+        default=None,
+        help="Data-relative archived file path under .trash/maintenance/.",
+    )
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true", help="Preview restore only.")
+    mode.add_argument("--apply", action="store_true", help="Restore the archived file.")
+    parser.add_argument("--json", action="store_true", help="Emit JSON output.")
+    parser.add_argument(
+        "--data-dir",
+        type=Path,
+        default=None,
+        help="Override data directory (sets LIFE_INDEX_DATA_DIR).",
+    )
+    args = parser.parse_args(argv)
+
+    data_dir: str | None = None
+    if args.data_dir:
+        data_dir = str(args.data_dir)
+        import os
+
+        os.environ["LIFE_INDEX_DATA_DIR"] = data_dir
+
+    if args.list:
+        if args.archive_path:
+            result = _restore_error_payload(
+                "MAINTENANCE_RESTORE_INVALID_ARGS",
+                "Choose either --list or --archive-path, not both.",
+            )
+            exit_code = 2
+        else:
+            result, exit_code = run_restore_list(data_dir=data_dir)
+    else:
+        if not args.archive_path:
+            result = _restore_error_payload(
+                "MAINTENANCE_RESTORE_INVALID_ARGS",
+                "Provide --list or --archive-path <rel_path>.",
+            )
+            exit_code = 2
+        elif not args.dry_run and not args.apply:
+            result = _restore_error_payload(
+                "MAINTENANCE_RESTORE_INVALID_ARGS",
+                "Provide --dry-run or --apply with --archive-path.",
+            )
+            exit_code = 2
+        else:
+            result, exit_code = run_restore(
+                data_dir=data_dir,
+                archive_path=args.archive_path,
+                apply=args.apply,
+            )
     print(json.dumps(result, ensure_ascii=False, indent=2))
     sys.exit(exit_code)
 
@@ -193,6 +286,9 @@ def main(argv: list[str] | None = None) -> None:
     if argv and argv[0] == "repair":
         _run_repair_command(argv[1:])
         return
+    if argv and argv[0] == "restore":
+        _run_restore_command(argv[1:])
+        return
     if argv and argv[0] == "proposal":
         _run_proposal_command(argv[1:])
         return
@@ -207,6 +303,10 @@ Data Doctor:
     life-index maintenance plan --issue-id <id> --json
     life-index maintenance repair --issue-id <id> --dry-run --json
     life-index maintenance repair --issue-id <id> --apply --json
+    life-index maintenance repair --issue-id <id> --ack --apply --json
+    life-index maintenance restore --list --json
+    life-index maintenance restore --archive-path <rel> --dry-run --json
+    life-index maintenance restore --archive-path <rel> --apply --json
     life-index maintenance proposal validate --file <path> --json
 
 Legacy maintenance cycle:

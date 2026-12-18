@@ -989,3 +989,77 @@ def test_user_profile_backup_and_recovery(isolated_data_dir, tmp_path):
     incremental = create_backup(str(dest))
     assert incremental["success"]
     assert (Path(incremental["backup_path"]) / "user_profile.md").read_bytes() == b"changed"
+
+
+def test_full_backup_and_restore_preserves_trash_maintenance_quarantine(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    root = tmp_path / "data"
+    root.mkdir()
+    archive_rel = ".trash/maintenance/orphan-attachments/attachments/2026/03/orphan.bin"
+    manifest_rel = f"{archive_rel}.manifest.json"
+    temp_rel = (
+        ".trash/maintenance/orphan-attachments/attachments/2026/03/" ".orphan.bin.manifest.json.tmp"
+    )
+    content = b"quarantined unique bytes\x00\xff"
+    manifest_payload = {
+        "schema_version": "m33.maintenance_archive_manifest.v0",
+        "status": "archived",
+        "issue_id": "attachments.orphan_attachment_candidate:attachments/2026/03/orphan.bin",
+        "category": "orphan-attachments",
+        "original_path": "attachments/2026/03/orphan.bin",
+        "archive_path": archive_rel,
+        "sha256": hashlib.sha256(content).hexdigest(),
+        "size": len(content),
+        "archived_at": "2026-03-07T00:00:00+00:00",
+        "historical_revision_refs": [],
+    }
+    for rel, data in (
+        (archive_rel, content),
+        (manifest_rel, json.dumps(manifest_payload, indent=2).encode("utf-8")),
+        (temp_rel, b"staging temp must be skipped"),
+    ):
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    monkeypatch.setattr("tools.backup.get_user_data_dir", lambda: root)
+    monkeypatch.setattr("tools.backup.get_journals_dir", lambda: root / "Journals")
+    monkeypatch.setattr("tools.backup.get_by_topic_dir", lambda: root / "by-topic")
+    monkeypatch.setattr("tools.backup.get_attachments_dir", lambda: root / "attachments")
+
+    backup_dest = tmp_path / "backups"
+    result = create_backup(str(backup_dest), full=True)
+    assert result["success"] is True, result["errors"]
+    assert result["files_backed_up"] == 2
+    assert result["files_excluded"] == 0
+    backup_root = Path(result["backup_path"])
+    assert (backup_root / archive_rel).read_bytes() == content
+    assert (backup_root / manifest_rel).read_bytes() == (root / manifest_rel).read_bytes()
+    assert not (backup_root / temp_rel).exists()
+
+    recovery_manifest = json.loads(
+        (backup_root / ".life-index-recovery-manifest.json").read_text(encoding="utf-8")
+    )
+    artifacts = {artifact["path"]: artifact for artifact in recovery_manifest["artifacts"]}
+    assert set(artifacts) == {archive_rel, manifest_rel}
+    for rel in (archive_rel, manifest_rel):
+        assert artifacts[rel]["classification"] == "canonical_source"
+        assert artifacts[rel]["included"] is True
+
+    refused = create_backup(
+        str(tmp_path / "refused-backups"),
+        full=True,
+        exclude_patterns=["orphan.bin"],
+    )
+    assert refused["success"] is False
+    assert any("Canonical source cannot be excluded" in error for error in refused["errors"])
+
+    restored = tmp_path / "restored"
+    restore_result = restore_backup(result["backup_path"], str(restored))
+    assert restore_result["success"] is True, restore_result["errors"]
+    assert restore_result["restore_mode"] == "manifest_verified"
+    assert restore_result["recovery_manifest_verified"] is True
+    assert restore_result["files_restored"] == 2
+    assert (restored / archive_rel).read_bytes() == content
+    assert (restored / manifest_rel).read_bytes() == (root / manifest_rel).read_bytes()
+    assert not (restored / temp_rel).exists()

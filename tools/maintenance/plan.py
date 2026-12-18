@@ -10,10 +10,16 @@ from .audit import run_audit
 PLAN_SCHEMA_VERSION = "m33.maintenance_plan.v0"
 
 
+_ADVISORY_EVIDENCE_KINDS = frozenset({"historical_revision_reference"})
+
+
 def _issue_paths(issue: dict[str, Any]) -> list[str]:
     paths: list[str] = []
     for evidence in issue.get("evidence", []) or []:
         if isinstance(evidence, dict):
+            if evidence.get("kind") in _ADVISORY_EVIDENCE_KINDS:
+                # Advisory revision provenance never becomes a repair-touched path.
+                continue
             value = evidence.get("path")
             if isinstance(value, str) and value:
                 paths.append(value)
@@ -76,6 +82,22 @@ def _plan_steps(issue: dict[str, Any]) -> list[dict[str, Any]]:
                 "write_class": "user_data_archive",
             }
         ]
+    if domain == "attachments" and issue_type == "orphan_attachment_candidate":
+        return [
+            {
+                "action": "archive_orphan_attachment",
+                "command": [
+                    "life-index",
+                    "maintenance",
+                    "repair",
+                    "--issue-id",
+                    "<issue-id>",
+                    "--ack",
+                    "--apply",
+                ],
+                "write_class": "user_data_archive",
+            }
+        ]
     return []
 
 
@@ -100,6 +122,21 @@ def build_plan(data_dir: str | Path | None, issue_id: str) -> tuple[dict[str, An
     repairable = bool(issue.get("repairable"))
     paths = _issue_paths(issue)
     plan_steps = _plan_steps(issue)
+    is_trash_archive_repair = (
+        (
+            (
+                issue.get("domain") == "revisions"
+                and issue.get("type")
+                in {"loose_timestamped_journal_copy", "entity_graph_backup_copy"}
+            )
+            or (
+                issue.get("domain") == "attachments"
+                and issue.get("type") == "orphan_attachment_candidate"
+            )
+        )
+        and repairable
+        and bool(plan_steps)
+    )
     payload: dict[str, Any] = {
         "success": True,
         "schema_version": PLAN_SCHEMA_VERSION,
@@ -119,12 +156,10 @@ def build_plan(data_dir: str | Path | None, issue_id: str) -> tuple[dict[str, An
         ],
         "post_check_command": _post_check_command(issue),
         "rollback_story": (
-            "Archived files are moved under .trash/maintenance inside LIFE_INDEX_DATA_DIR; "
-            "restore by moving the archived copy back to its original relative path."
-            if issue.get("domain") == "revisions"
-            and issue.get("type") in {"loose_timestamped_journal_copy", "entity_graph_backup_copy"}
-            and repairable
-            and plan_steps
+            "Archived files are moved under .trash/maintenance inside LIFE_INDEX_DATA_DIR "
+            "with a durable archive manifest; restore with "
+            "life-index maintenance restore --archive-path <archived_rel> --apply --json."
+            if is_trash_archive_repair
             else (
                 "Derived artifacts can be regenerated from Markdown truth; user source files "
                 "must remain unchanged."

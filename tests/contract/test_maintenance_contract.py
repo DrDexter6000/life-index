@@ -484,5 +484,42 @@ class TestBackupVerificationBackupCounts:
         assert null_elem_res["status"] == "fail"
 
 
+# ── Data Doctor CLI surface additions ───────────────────────────────
+
+
+def test_maintenance_repair_help_lists_ack_flag() -> None:
+    """maintenance repair exposes the --ack confirmation flag."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        proc = _run_maintenance(["repair", "--help"], LIFE_INDEX_DATA_DIR=tmpdir)
+        assert proc.returncode == 0, proc.stderr
+        assert "--ack" in proc.stdout
+
+
+def test_maintenance_restore_help_lists_list_and_archive_path() -> None:
+    """maintenance restore exposes --list and --archive-path modes."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        proc = _run_maintenance(["restore", "--help"], LIFE_INDEX_DATA_DIR=tmpdir)
+        assert proc.returncode == 0, proc.stderr
+        assert "--list" in proc.stdout
+        assert "--archive-path" in proc.stdout
+        assert "--dry-run" in proc.stdout
+        assert "--apply" in proc.stdout
+
+
+def test_maintenance_restore_list_empty_data_dir_is_read_only() -> None:
+    """restore --list on an empty data dir succeeds without creating files."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        data_dir = Path(tmpdir)
+        before = _file_hashes(data_dir)
+
+        proc = _run_maintenance(["restore", "--list", "--json"], LIFE_INDEX_DATA_DIR=tmpdir)
+        payload = _parse_json_output(proc)
+
+        assert payload["success"] is True
+        assert payload["schema_version"] == "m33.maintenance_restore.v0"
+        assert payload["archives"] == []
+        assert _file_hashes(data_dir) == before
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

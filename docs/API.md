@@ -5552,12 +5552,13 @@ read-only.
 > are delegated via subprocess. Default path is fully deterministic — zero LLM calls.
 > Output schema version: `m16.maintenance.v0`.
 >
-> **Data Doctor maintenance contract.** The `maintenance audit|plan|repair|proposal`
+> **Data Doctor maintenance contract.** The `maintenance audit|plan|repair|restore|proposal`
 > family adds stable `m33.maintenance_*.v0` JSON envelopes for user-data
 > maintenance. It coexists with the legacy `m16.maintenance.v0` dry-run cycle.
-> Audit, plan, repair dry-run, and proposal validation are read-only. Repair
-> apply is limited to low-risk rebuildable artifacts and explicitly confirmed
-> safe archive moves.
+> Audit, plan, repair dry-run, restore list/dry-run, and proposal validation are
+> read-only. Repair apply is limited to low-risk rebuildable artifacts and
+> explicitly confirmed safe archive moves; `maintenance restore` reverses those
+> archive moves byte-for-byte.
 
 ### 端点
 
@@ -5569,6 +5570,10 @@ life-index maintenance audit --json [--domain <domains>] [--data-dir <dir>]
 life-index maintenance plan --issue-id <id> --json [--data-dir <dir>]
 life-index maintenance repair --issue-id <id> --dry-run --json [--data-dir <dir>]
 life-index maintenance repair --issue-id <id> --apply --json [--data-dir <dir>]
+life-index maintenance repair --issue-id <id> --ack --apply --json [--data-dir <dir>]
+life-index maintenance restore --list --json [--data-dir <dir>]
+life-index maintenance restore --archive-path <rel> --dry-run --json [--data-dir <dir>]
+life-index maintenance restore --archive-path <rel> --apply --json [--data-dir <dir>]
 life-index maintenance proposal validate --file proposal.json --json [--data-dir <dir>]
 ```
 
@@ -5579,11 +5584,14 @@ life-index maintenance proposal validate --file proposal.json --json [--data-dir
 | dry-run | flag | (default) | Run maintenance in dry-run/report-only mode |
 | output | enum | `text` | Output format: `text` (human-readable) or `json` |
 | data-dir | path | — | Override data directory (sets `LIFE_INDEX_DATA_DIR`) |
-| json | flag | — | Emit JSON for `audit`, `plan`, `repair`, or `proposal validate` |
+| json | flag | — | Emit JSON for `audit`, `plan`, `repair`, `restore`, or `proposal validate` |
 | domain | CSV | all domains | Optional audit domain filter |
 | issue-id | string | — | Stable issue ID from `maintenance audit` |
 | file | path | — | Proposal JSON file for deterministic validation |
-| apply | flag | — | Apply an allowed low-risk repair |
+| apply | flag | — | Apply an allowed low-risk repair or restore |
+| ack | flag | false | Explicit confirmation required to archive an orphan attachment |
+| list | flag | false | List restorable files under `.trash/maintenance/` |
+| archive-path | path | — | Data-relative archived path under `.trash/maintenance/` |
 
 ### 六项检查
 
@@ -5663,10 +5671,15 @@ life-index maintenance proposal validate --file proposal.json --json [--data-dir
 - **Data Doctor repair boundary**: `maintenance repair --apply` can write only
   rebuildable derived artifacts such as generated Markdown indexes, `.index/`,
   `.cache/`, and `.life-index/cache/`, or archive recognized non-canonical
-  timestamped journal copies from `Journals/` and loose `entity_graph.yaml.backup_*`
-  files into `.trash/maintenance/` after the canonical source still exists. It
-  must not modify canonical journals, attachments, `entity_graph.yaml`, import
-  source files, config secrets, hand-curated Markdown, or migration state.
+  timestamped journal copies from `Journals/`, loose `entity_graph.yaml.backup_*`
+  files, and `--ack`-confirmed orphan attachments from `attachments/` into
+  `.trash/maintenance/`. Orphan-attachment archives are moved under the shared
+  journals lock only after re-verifying the file is still a regular file inside
+  `attachments/` with zero live Markdown references, with a durable sidecar
+  manifest recording sha256, size, original/archive paths, and historical
+  `.revisions/` references. Repair must not modify canonical journals,
+  `entity_graph.yaml`, import source files, config secrets, hand-curated
+  Markdown, or migration state, and never physically unlinks user bytes.
 
 ### Data Doctor Audit Envelope
 
@@ -5741,7 +5754,13 @@ resolves body image links and frontmatter `attachments` entries through the
 same candidate rule `verify` uses (a reference is present when any candidate
 exists), so a data-root-relative body image and an entry-file-relative
 frontmatter attachment both count as references and a frontmatter-only
-attachment is not an orphan candidate.
+attachment is not an orphan candidate. An unreferenced attachment under
+`attachments/` is reported as `attachments.orphan_attachment_candidate` with
+`repair_class: "archive"` and `repairable: true`; when historical `.revisions/`
+snapshots still reference it, advisory
+`{"kind": "historical_revision_reference"}` evidence items are appended after
+the primary `orphan_candidate` evidence without changing the issue ID or the
+plan's `touched_paths`.
 
 ### Data Doctor Plan Envelope
 
@@ -5770,10 +5789,52 @@ Schema: `m33.maintenance_repair.v0`
   `.trash/maintenance/entity-graph-backups/` only when the canonical
   `entity_graph.yaml` file still exists. The canonical graph is never modified
   by this repair.
+- unreferenced orphan attachments (`attachments.orphan_attachment_candidate`):
+  `--dry-run` previews `archive_destination` under
+  `.trash/maintenance/orphan-attachments/` with or without `--ack`; `--apply`
+  without `--ack` fails closed with `MAINTENANCE_REPAIR_ACK_REQUIRED` (exit 2,
+  zero disk changes); `--apply --ack` runs under the shared journals lock,
+  re-verifies the regular file inside `attachments/` and zero live references
+  (`MAINTENANCE_REPAIR_PRECONDITION_FAILED` on stale preconditions), persists a
+  durable sidecar manifest (`<archive>.manifest.json`,
+  `schema_version: "m33.maintenance_archive_manifest.v0"`), moves the bytes
+  with `replace` (never unlink), verifies byte equality, and reports
+  `archive_path` + `manifest_path`.
 
 Unsafe or non-repairable issue IDs return structured errors such as
-`MAINTENANCE_REPAIR_NOT_ALLOWED`, `MAINTENANCE_REPAIR_COMMAND_FAILED`, or
+`MAINTENANCE_REPAIR_NOT_ALLOWED`, `MAINTENANCE_REPAIR_ACK_REQUIRED`,
+`MAINTENANCE_REPAIR_PRECONDITION_FAILED`,
+`MAINTENANCE_REPAIR_COMMAND_FAILED`, or
 `MAINTENANCE_REPAIR_UNSAFE_CHANGED_PATH`.
+
+### Data Doctor Restore Envelope
+
+Schema: `m33.maintenance_restore.v0`
+
+`maintenance restore --list --json` lists restorable archived files under
+`.trash/maintenance/` (excluding `*.manifest.json` sidecars and dot-prefixed
+staging temps). It trusts a sidecar manifest's `original_path` and `sha256` when
+present, infers the original path by stripping the
+`.trash/maintenance/<category>/` prefix for legacy archives, and skips entries
+whose manifest status is `restored`.
+
+`maintenance restore --archive-path <rel> (--dry-run | --apply) --json` moves
+one archived file back to its original data-relative path:
+
+- `archive_path` must stay strictly inside `.trash/maintenance/`; escapes,
+  non-files, and manifest files fail with `MAINTENANCE_RESTORE_PATH_INVALID`
+  (exit 2).
+- A sidecar manifest's `original_path`, `archive_path`, and `sha256` are
+  verified against the archived bytes; mismatch fails with
+  `MAINTENANCE_RESTORE_HASH_MISMATCH` (exit 2).
+- Under the shared journals lock, an occupied original path fails closed with
+  `MAINTENANCE_RESTORE_TARGET_EXISTS` (exit 2, zero overwrite).
+- `--dry-run` returns `dry_run: true`, `applied: false`, `archive_path`,
+  `original_path`, `sha256`, and `historical_revision_refs`.
+- `--apply` creates parent directories, moves the archived bytes with `replace`
+  (never unlink), verifies byte-for-byte equality, updates the sidecar manifest
+  to `status: "restored"` with `restored_at` via atomic replace, and returns
+  `dry_run: false`, `applied: true`, `archive_path`, `original_path`, `sha256`.
 
 ### Data Doctor Proposal Validation
 
@@ -7096,11 +7157,15 @@ python -m tools.backup [options]
   `schema_version: "life-index.backup-manifest.v1"`、`hash_algorithm: "sha256"`
   和按相对路径排序的 `artifacts[]`。每项包含 `path`、`classification`、
   `included`、`sha256`、`size`。
-- journals、attachments 与 `entity_graph.yaml` 分类为 `canonical_source`；C8 常设
+- journals、attachments、`entity_graph.yaml` 与 `.trash/maintenance/` 下的可逆维护
+  归档（含 archived 文件与其 sidecar manifest）分类为 `canonical_source`；C8 常设
   文档（`alfred.md`、`user_profile.md`）与数据根 `.revisions/` 下的存储修订
   （`alfred.rev<N>.md`、`user_profile.rev<N>.md`）同样是 `canonical_source`。staging
   临时文件（`.` 开头）不进 canonical 清单也不进拷贝；B3 之前的 legacy 备份不可能含有
   C8 常设文档，legacy 恢复路径不扩宽。
+  `.trash/maintenance/` 在 `--full` 备份中进入 inventory 与 recovery manifest，
+  `backup --restore` 将其恢复到目标数据目录，quarantined 唯一字节不会在换机恢复中
+  丢失。
   已发现的 `.index/` 文件分类为 `rebuildable_derived` 且 `included: false`；
   restore 后用 `life-index index --rebuild` 重建，不把旧机器缓存恢复为真相源。
 - full backup 不允许 caller exclusion 移除任何 canonical source；这种

@@ -224,6 +224,41 @@ def _write_proposal_fixture(data_dir: Path) -> str:
     return "Journals/2026/06/life-index_2026-06-01_001.md"
 
 
+def _write_orphan_attachment_fixture(
+    data_dir: Path,
+    *,
+    orphan_rel: str = "attachments/2026/06/orphan.bin",
+    content: bytes = b"orphan attachment unique bytes",
+    revision_paths: tuple[str, ...] = (),
+) -> Path:
+    _write_minimal_fixture(data_dir)
+    orphan = data_dir / orphan_rel
+    orphan.parent.mkdir(parents=True, exist_ok=True)
+    orphan.write_bytes(content)
+    for revision_rel in revision_paths:
+        revision = data_dir / revision_rel
+        revision.parent.mkdir(parents=True, exist_ok=True)
+        if revision_rel.startswith(".revisions/"):
+            raw_ref = orphan_rel
+        else:
+            raw_ref = f"../../../{orphan_rel}"
+        revision.write_text(
+            "---\n"
+            "title: Historical Snapshot\n"
+            "date: 2026-06-01\n"
+            f'attachments: [{{"rel_path": "{raw_ref}", "filename": "orphan.bin"}}]\n'
+            "---\n"
+            "# Historical Snapshot\n\n"
+            f"![old]({raw_ref})\n",
+            encoding="utf-8",
+        )
+    return orphan
+
+
+def _orphan_issue_id(orphan_rel: str) -> str:
+    return f"attachments.orphan_attachment_candidate:{orphan_rel}"
+
+
 def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -1008,6 +1043,378 @@ class TestMaintenanceRepairContract:
             _run_maintenance(["audit", "--domain", "revisions", "--json"], tmp_path)
         )
         assert all(issue["type"] != "entity_graph_backup_copy" for issue in post_audit["issues"])
+
+
+class TestMaintenanceOrphanAttachmentQuarantineContract:
+    ORPHAN_REL = "attachments/2026/06/orphan.bin"
+    JOURNAL_REVISION_REL = (
+        "Journals/2026/06/.revisions/life-index_2026-06-01_001_20260602_101500_000000.md"
+    )
+    DATA_REVISION_REL = ".revisions/alfred.rev1.md"
+
+    def test_audit_plan_and_ack_gated_orphan_archive_contract(self, tmp_path: Path) -> None:
+        orphan = _write_orphan_attachment_fixture(tmp_path, orphan_rel=self.ORPHAN_REL)
+        content = orphan.read_bytes()
+        issue_id = _orphan_issue_id(self.ORPHAN_REL)
+
+        audit = _parse_json(
+            _run_maintenance(["audit", "--domain", "attachments", "--json"], tmp_path)
+        )
+        issues = [
+            issue for issue in audit["issues"] if issue["type"] == "orphan_attachment_candidate"
+        ]
+        assert len(issues) == 1
+        issue = issues[0]
+        assert issue["issue_id"] == issue_id
+        assert issue["repairable"] is True
+        assert issue["repair_class"] == "archive"
+        assert issue["risk"] == "medium"
+        assert issue["evidence"] == [{"path": self.ORPHAN_REL, "kind": "orphan_candidate"}]
+
+        plan = _parse_json(_run_maintenance(["plan", "--issue-id", issue_id, "--json"], tmp_path))
+        assert plan["success"] is True
+        assert plan["repairable"] is True
+        assert plan["requires_user_ack"] is True
+        assert plan["touched_paths"] == [self.ORPHAN_REL]
+        assert plan["plan_steps"] == [
+            {
+                "action": "archive_orphan_attachment",
+                "command": [
+                    "life-index",
+                    "maintenance",
+                    "repair",
+                    "--issue-id",
+                    "<issue-id>",
+                    "--ack",
+                    "--apply",
+                ],
+                "write_class": "user_data_archive",
+            }
+        ]
+        assert "life-index maintenance restore --archive-path" in plan["rollback_story"]
+
+        before = _file_hashes(tmp_path)
+        dry_run = _parse_json(
+            _run_maintenance(["repair", "--issue-id", issue_id, "--dry-run", "--json"], tmp_path)
+        )
+        assert _file_hashes(tmp_path) == before
+        assert dry_run["success"] is True
+        assert dry_run["dry_run"] is True
+        assert dry_run["applied"] is False
+        assert dry_run["planned_paths"] == [self.ORPHAN_REL]
+        assert dry_run["archive_destination"] == (
+            f".trash/maintenance/orphan-attachments/{self.ORPHAN_REL}"
+        )
+        assert dry_run["changed_paths"] == []
+
+        dry_run_ack = _parse_json(
+            _run_maintenance(
+                ["repair", "--issue-id", issue_id, "--dry-run", "--ack", "--json"], tmp_path
+            )
+        )
+        assert dry_run_ack["success"] is True
+        assert dry_run_ack["archive_destination"] == dry_run["archive_destination"]
+        assert _file_hashes(tmp_path) == before
+
+        unacked = _run_maintenance(
+            ["repair", "--issue-id", issue_id, "--apply", "--json"], tmp_path
+        )
+        assert unacked.returncode == 2
+        unacked_payload = json.loads(unacked.stdout)
+        assert unacked_payload["success"] is False
+        assert unacked_payload["error"]["code"] == "MAINTENANCE_REPAIR_ACK_REQUIRED"
+        assert _file_hashes(tmp_path) == before
+        assert orphan.read_bytes() == content
+
+        repaired = _parse_json(
+            _run_maintenance(
+                ["repair", "--issue-id", issue_id, "--apply", "--ack", "--json"], tmp_path
+            )
+        )
+        archive_rel = f".trash/maintenance/orphan-attachments/{self.ORPHAN_REL}"
+        manifest_rel = f"{archive_rel}.manifest.json"
+        assert repaired["success"] is True
+        assert repaired["applied"] is True
+        assert repaired["archive_path"] == archive_rel
+        assert repaired["manifest_path"] == manifest_rel
+        assert set(repaired["changed_paths"]) == {self.ORPHAN_REL, archive_rel, manifest_rel}
+        assert not orphan.exists()
+        archived = tmp_path / archive_rel
+        assert archived.is_file()
+        assert archived.read_bytes() == content
+        manifest = json.loads((tmp_path / manifest_rel).read_text(encoding="utf-8"))
+        assert manifest["schema_version"] == "m33.maintenance_archive_manifest.v0"
+        assert manifest["status"] == "archived"
+        assert manifest["issue_id"] == issue_id
+        assert manifest["category"] == "orphan-attachments"
+        assert manifest["original_path"] == self.ORPHAN_REL
+        assert manifest["archive_path"] == archive_rel
+        assert manifest["sha256"] == hashlib.sha256(content).hexdigest()
+        assert manifest["size"] == len(content)
+        assert isinstance(manifest["archived_at"], str) and manifest["archived_at"]
+        assert manifest["historical_revision_refs"] == []
+        assert list((tmp_path / ".trash").rglob(".*.tmp")) == []
+
+        post_audit = _parse_json(
+            _run_maintenance(["audit", "--domain", "attachments", "--json"], tmp_path)
+        )
+        assert all(issue["type"] != "orphan_attachment_candidate" for issue in post_audit["issues"])
+
+    def test_historical_revisions_record_advisory_evidence_and_manifest_refs(
+        self, tmp_path: Path
+    ) -> None:
+        _write_orphan_attachment_fixture(
+            tmp_path,
+            orphan_rel=self.ORPHAN_REL,
+            revision_paths=(self.JOURNAL_REVISION_REL, self.DATA_REVISION_REL),
+        )
+        issue_id = _orphan_issue_id(self.ORPHAN_REL)
+
+        audit = _parse_json(
+            _run_maintenance(["audit", "--domain", "attachments", "--json"], tmp_path)
+        )
+        issue = next(item for item in audit["issues"] if item["issue_id"] == issue_id)
+        evidence = issue["evidence"]
+        assert evidence[0] == {"path": self.ORPHAN_REL, "kind": "orphan_candidate"}
+        revision_evidence = [
+            item for item in evidence if item["kind"] == "historical_revision_reference"
+        ]
+        assert {item["path"] for item in revision_evidence} == {
+            self.JOURNAL_REVISION_REL,
+            self.DATA_REVISION_REL,
+        }
+        assert all(set(item) == {"path", "kind"} for item in revision_evidence)
+
+        plan = _parse_json(_run_maintenance(["plan", "--issue-id", issue_id, "--json"], tmp_path))
+        assert plan["repairable"] is True
+        assert plan["touched_paths"] == [self.ORPHAN_REL]
+
+        repaired = _parse_json(
+            _run_maintenance(
+                ["repair", "--issue-id", issue_id, "--apply", "--ack", "--json"], tmp_path
+            )
+        )
+        assert repaired["success"] is True
+        manifest = json.loads((tmp_path / repaired["manifest_path"]).read_text(encoding="utf-8"))
+        assert manifest["historical_revision_refs"] == sorted(
+            [self.JOURNAL_REVISION_REL, self.DATA_REVISION_REL]
+        )
+
+    def test_stale_live_reference_precondition_refuses_without_changes(
+        self, tmp_path: Path
+    ) -> None:
+        orphan = _write_orphan_attachment_fixture(tmp_path, orphan_rel=self.ORPHAN_REL)
+        issue_id = _orphan_issue_id(self.ORPHAN_REL)
+        journal = tmp_path / "Journals" / "2026" / "06" / "life-index_2026-06-01_001.md"
+        journal.write_text(
+            journal.read_text(encoding="utf-8") + f"\n![now live](../../../{self.ORPHAN_REL})\n",
+            encoding="utf-8",
+        )
+        before = _file_hashes(tmp_path)
+
+        proc = _run_maintenance(
+            ["repair", "--issue-id", issue_id, "--apply", "--ack", "--json"], tmp_path
+        )
+
+        assert proc.returncode == 2
+        payload = json.loads(proc.stdout)
+        assert payload["success"] is False
+        assert payload["error"]["code"] == "MAINTENANCE_REPAIR_PRECONDITION_FAILED"
+        assert _file_hashes(tmp_path) == before
+        assert orphan.read_bytes() == b"orphan attachment unique bytes"
+
+    def test_missing_orphan_file_precondition_refuses_without_changes(self, tmp_path: Path) -> None:
+        orphan = _write_orphan_attachment_fixture(tmp_path, orphan_rel=self.ORPHAN_REL)
+        issue_id = _orphan_issue_id(self.ORPHAN_REL)
+        orphan.unlink()
+        before = _file_hashes(tmp_path)
+
+        proc = _run_maintenance(
+            ["repair", "--issue-id", issue_id, "--apply", "--ack", "--json"], tmp_path
+        )
+
+        assert proc.returncode == 2
+        payload = json.loads(proc.stdout)
+        assert payload["success"] is False
+        assert payload["error"]["code"] == "MAINTENANCE_REPAIR_PRECONDITION_FAILED"
+        assert _file_hashes(tmp_path) == before
+
+
+class TestMaintenanceRestoreContract:
+    ORPHAN_REL = "attachments/2026/06/orphan.bin"
+    REVISION_REL = "Journals/2026/06/.revisions/life-index_2026-06-01_001_20260602_101500_000000.md"
+    CONTENT = b"restorable orphan bytes\x00\xff"
+
+    def _archive_orphan(self, tmp_path: Path) -> tuple[str, str]:
+        _write_orphan_attachment_fixture(
+            tmp_path,
+            orphan_rel=self.ORPHAN_REL,
+            content=self.CONTENT,
+            revision_paths=(self.REVISION_REL,),
+        )
+        repaired = _parse_json(
+            _run_maintenance(
+                [
+                    "repair",
+                    "--issue-id",
+                    _orphan_issue_id(self.ORPHAN_REL),
+                    "--apply",
+                    "--ack",
+                    "--json",
+                ],
+                tmp_path,
+            )
+        )
+        return repaired["archive_path"], repaired["manifest_path"]
+
+    def test_restore_list_dry_run_and_apply_round_trip(self, tmp_path: Path) -> None:
+        archive_rel, manifest_rel = self._archive_orphan(tmp_path)
+        staging_temp = (
+            tmp_path
+            / ".trash"
+            / "maintenance"
+            / "orphan-attachments"
+            / "attachments"
+            / "2026"
+            / "06"
+            / ".orphan.bin.manifest.json.tmp"
+        )
+        staging_temp.write_text("partial", encoding="utf-8")
+
+        listed = _parse_json(_run_maintenance(["restore", "--list", "--json"], tmp_path))
+        assert listed["success"] is True
+        archives = listed["archives"]
+        assert listed["items"] == archives
+        assert all(not entry["archive_path"].endswith(".manifest.json") for entry in archives)
+        assert all(not entry["archive_path"].endswith(".tmp") for entry in archives)
+        entry = next(item for item in archives if item["archive_path"] == archive_rel)
+        assert entry["original_path"] == self.ORPHAN_REL
+        assert entry["sha256"] == hashlib.sha256(self.CONTENT).hexdigest()
+        assert entry["size"] == len(self.CONTENT)
+        assert entry["status"] == "archived"
+        assert entry["manifest_path"] == manifest_rel
+        assert entry["historical_revision_refs"] == [self.REVISION_REL]
+
+        before = _file_hashes(tmp_path)
+        dry_run = _parse_json(
+            _run_maintenance(
+                ["restore", "--archive-path", archive_rel, "--dry-run", "--json"], tmp_path
+            )
+        )
+        assert _file_hashes(tmp_path) == before
+        assert dry_run["success"] is True
+        assert dry_run["dry_run"] is True
+        assert dry_run["applied"] is False
+        assert dry_run["archive_path"] == archive_rel
+        assert dry_run["original_path"] == self.ORPHAN_REL
+        assert dry_run["sha256"] == hashlib.sha256(self.CONTENT).hexdigest()
+        assert dry_run["historical_revision_refs"] == [self.REVISION_REL]
+        assert not (tmp_path / self.ORPHAN_REL).exists()
+
+        applied = _parse_json(
+            _run_maintenance(
+                ["restore", "--archive-path", archive_rel, "--apply", "--json"], tmp_path
+            )
+        )
+        assert applied["success"] is True
+        assert applied["dry_run"] is False
+        assert applied["applied"] is True
+        assert applied["archive_path"] == archive_rel
+        assert applied["original_path"] == self.ORPHAN_REL
+        assert applied["sha256"] == hashlib.sha256(self.CONTENT).hexdigest()
+        assert (tmp_path / self.ORPHAN_REL).read_bytes() == self.CONTENT
+        assert not (tmp_path / archive_rel).exists()
+        manifest = json.loads((tmp_path / manifest_rel).read_text(encoding="utf-8"))
+        assert manifest["status"] == "restored"
+        assert isinstance(manifest["restored_at"], str) and manifest["restored_at"]
+
+        listed_after = _parse_json(_run_maintenance(["restore", "--list", "--json"], tmp_path))
+        assert all(item["archive_path"] != archive_rel for item in listed_after["archives"])
+
+    def test_restore_refuses_occupied_target_path(self, tmp_path: Path) -> None:
+        archive_rel, _manifest_rel = self._archive_orphan(tmp_path)
+        target = tmp_path / self.ORPHAN_REL
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"occupied bytes")
+        before = _file_hashes(tmp_path)
+
+        proc = _run_maintenance(
+            ["restore", "--archive-path", archive_rel, "--apply", "--json"], tmp_path
+        )
+
+        assert proc.returncode == 2
+        payload = json.loads(proc.stdout)
+        assert payload["success"] is False
+        assert payload["error"]["code"] == "MAINTENANCE_RESTORE_TARGET_EXISTS"
+        assert _file_hashes(tmp_path) == before
+        assert (tmp_path / archive_rel).read_bytes() == self.CONTENT
+        assert target.read_bytes() == b"occupied bytes"
+
+    def test_restore_refuses_tampered_archive_hash_mismatch(self, tmp_path: Path) -> None:
+        archive_rel, _manifest_rel = self._archive_orphan(tmp_path)
+        archived = tmp_path / archive_rel
+        archived.write_bytes(archived.read_bytes() + b"tampered")
+        before = _file_hashes(tmp_path)
+
+        proc = _run_maintenance(
+            ["restore", "--archive-path", archive_rel, "--apply", "--json"], tmp_path
+        )
+
+        assert proc.returncode == 2
+        payload = json.loads(proc.stdout)
+        assert payload["success"] is False
+        assert payload["error"]["code"] == "MAINTENANCE_RESTORE_HASH_MISMATCH"
+        assert _file_hashes(tmp_path) == before
+        assert not (tmp_path / self.ORPHAN_REL).exists()
+
+    def test_restore_rejects_escape_and_manifest_archive_paths(self, tmp_path: Path) -> None:
+        _write_orphan_attachment_fixture(tmp_path, orphan_rel=self.ORPHAN_REL, content=self.CONTENT)
+        for bad_path in (
+            "../escape.bin",
+            ".trash/maintenance/orphan-attachments/../../escape.bin",
+            ".trash/maintenance/orphan-attachments/orphan.bin.manifest.json",
+        ):
+            proc = _run_maintenance(
+                ["restore", "--archive-path", bad_path, "--apply", "--json"], tmp_path
+            )
+            assert proc.returncode == 2
+            payload = json.loads(proc.stdout)
+            assert payload["success"] is False
+            assert payload["error"]["code"] == "MAINTENANCE_RESTORE_PATH_INVALID"
+
+    def test_legacy_archive_without_manifest_infers_original_path(self, tmp_path: Path) -> None:
+        _write_minimal_fixture(tmp_path)
+        legacy_rel = ".trash/maintenance/entity-graph-backups/entity_graph.yaml.backup_legacy"
+        legacy = tmp_path / legacy_rel
+        legacy.parent.mkdir(parents=True, exist_ok=True)
+        legacy.write_bytes(b"legacy backup bytes")
+
+        listed = _parse_json(_run_maintenance(["restore", "--list", "--json"], tmp_path))
+        entry = next(item for item in listed["archives"] if item["archive_path"] == legacy_rel)
+        assert entry["original_path"] == "entity_graph.yaml.backup_legacy"
+        assert entry["manifest_path"] is None
+        assert entry["sha256"] == hashlib.sha256(b"legacy backup bytes").hexdigest()
+
+        before = _file_hashes(tmp_path)
+        dry_run = _parse_json(
+            _run_maintenance(
+                ["restore", "--archive-path", legacy_rel, "--dry-run", "--json"], tmp_path
+            )
+        )
+        assert _file_hashes(tmp_path) == before
+        assert dry_run["success"] is True
+        assert dry_run["applied"] is False
+
+        applied = _parse_json(
+            _run_maintenance(
+                ["restore", "--archive-path", legacy_rel, "--apply", "--json"], tmp_path
+            )
+        )
+        assert applied["success"] is True
+        assert applied["applied"] is True
+        assert (tmp_path / "entity_graph.yaml.backup_legacy").read_bytes() == (
+            b"legacy backup bytes"
+        )
 
 
 class TestMaintenanceProposalValidation:

@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from fnmatch import fnmatch
 from pathlib import Path, PurePosixPath
-from typing import Any, Dict, List, Optional, cast
+from typing import Any, Callable, Dict, List, Optional, cast
 
 from ..lib.c8_documents import C8_DOCUMENTS
 from ..lib.paths import get_journals_dir, get_by_topic_dir, get_attachments_dir, get_user_data_dir
@@ -354,6 +354,11 @@ def _artifact_path_policy(raw_path: Any) -> ArtifactPathPolicy:
         return ArtifactPathPolicy(path, CANONICAL_SOURCE, True, True)
     if first == ".revisions" and len(parts) > 1:
         return ArtifactPathPolicy(path, CANONICAL_SOURCE, True, True)
+    if len(parts) > 2 and parts[0] == ".trash" and parts[1] == "maintenance":
+        # Reversible maintenance quarantine (archived orphans, manifests and
+        # legacy maintenance archives) holds unique user bytes; it is canonical
+        # source for full backups so machine restore never loses them.
+        return ArtifactPathPolicy(path, CANONICAL_SOURCE, True, True)
     if first == "attachments" and len(parts) > 1:
         return ArtifactPathPolicy(path, CANONICAL_SOURCE, True, True)
     if first == "Journals" and len(parts) > 1:
@@ -462,6 +467,11 @@ def _validate_recovery_artifact(artifact: Any) -> ArtifactPathPolicy:
     return policy
 
 
+def _is_dot_prefixed_relative_path(relative_path: Path) -> bool:
+    """Whether any component is a dot-prefixed staging temp (skipped everywhere)."""
+    return any(part.startswith(".") for part in relative_path.parts)
+
+
 def _canonical_source_inventory(data_root: Path) -> Dict[str, Path]:
     inventory: Dict[str, Path] = {}
     journals = data_root / "Journals"
@@ -496,7 +506,45 @@ def _canonical_source_inventory(data_root: Path) -> Dict[str, Path]:
                 relative = file_path.relative_to(data_root).as_posix()
                 if _artifact_path_policy(relative).canonical_required:
                     inventory[relative] = file_path
+    maintenance_root = data_root / ".trash" / "maintenance"
+    if maintenance_root.is_dir():
+        # Quarantined bytes are canonical source: archive files and their
+        # sidecar manifests are included, dot-prefixed staging temps skipped
+        # here and in the copy walk so the full-backup inventory-equality
+        # check stays exact.
+        for file_path in sorted(maintenance_root.rglob("*")):
+            if not file_path.is_file():
+                continue
+            if _is_dot_prefixed_relative_path(file_path.relative_to(maintenance_root)):
+                continue
+            relative = file_path.relative_to(data_root).as_posix()
+            if _artifact_path_policy(relative).canonical_required:
+                inventory[relative] = file_path
     return dict(sorted(inventory.items()))
+
+
+def _iter_backup_source_files(src_dir: Path, *, skip_dot_prefixed: bool) -> List[Path]:
+    """Regular source files under one backup root, optionally skipping dot temps."""
+    files: List[Path] = []
+    for file_path in src_dir.rglob("*"):
+        if not file_path.is_file():
+            continue
+        if skip_dot_prefixed and _is_dot_prefixed_relative_path(file_path.relative_to(src_dir)):
+            continue
+        files.append(file_path)
+    return files
+
+
+def _backup_maintenance_archive(
+    data_root: Path,
+    backup_directory: Callable[..., None],
+) -> None:
+    """Copy ``.trash/maintenance/`` into the backup when present."""
+    maintenance_dir = data_root / ".trash" / "maintenance"
+    if not maintenance_dir.is_dir():
+        return
+    logger.info("备份维护归档文件...")
+    backup_directory(maintenance_dir, ".trash/maintenance", skip_dot_prefixed=True)
 
 
 def _relative_path_matches_pattern(relative_path: Path, pattern: str) -> bool:
@@ -537,6 +585,8 @@ def _canonical_relative_path_views(relative_path: str) -> List[Path]:
     views = [Path(*parts)]
     if len(parts) > 1 and parts[0] in {"Journals", "attachments"}:
         views.append(Path(*parts[1:]))
+    if len(parts) > 2 and parts[0] == ".trash" and parts[1] == "maintenance":
+        views.append(Path(*parts[2:]))
     return views
 
 
@@ -816,6 +866,8 @@ def create_backup(
         def backup_directory(
             src_dir: Path,
             dest_subdir: str,
+            *,
+            skip_dot_prefixed: bool = False,
         ) -> None:
             """备份单个目录"""
             if not src_dir.exists():
@@ -826,9 +878,9 @@ def create_backup(
             if not dry_run:
                 backup_dest.mkdir(parents=True, exist_ok=True)
 
-            for file_path in src_dir.rglob("*"):
-                if not file_path.is_file():
-                    continue
+            for file_path in _iter_backup_source_files(
+                src_dir, skip_dot_prefixed=skip_dot_prefixed
+            ):
                 # 计算相对路径；排除规则只看相对路径，不看绝对位置
                 rel_path = file_path.relative_to(src_dir)
                 if _is_excluded_relative_path(rel_path, caller_exclude_patterns):
@@ -884,6 +936,8 @@ def create_backup(
 
         logger.info("备份附件文件...")
         backup_directory(get_attachments_dir(), "attachments")
+
+        _backup_maintenance_archive(data_root, backup_directory)
 
         entity_graph = get_user_data_dir() / "entity_graph.yaml"
         if entity_graph.is_file():
@@ -1108,7 +1162,7 @@ def restore_backup(
         else:
             result["restore_mode"] = "legacy_unverified"
             cast(List[str], result["warnings"]).append(LEGACY_RESTORE_WARNING)
-            for subdir in ["Journals", "by-topic", "attachments"]:
+            for subdir in ["Journals", "by-topic", "attachments", ".trash/maintenance"]:
                 src = backup / subdir
                 if src.exists():
                     if not src.is_dir() or _is_reparse_point(src):
