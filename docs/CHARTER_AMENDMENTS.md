@@ -5,7 +5,7 @@
 
 ---
 
-## 一、修订总览（修订 1–19）
+## 一、修订总览（修订 1–20）
 
 *本宪章首次批准于 Round 17 · Task 1*
 *修订 1：Round 17 Phase 6-B — §4.5 搜索性能 SLO（2026-05-01）*
@@ -27,6 +27,7 @@
 *修订 17：2026-12-13 — Owner 批准将 `CHARTER.md` 收束为现行不变量核心（v1.16.0 → v1.17.0）：将历次 §5.2 审批档案与修订流水逐字迁入本登记册；将重复或操作性内容收归各自权威文档（`docs/API.md`、`docs/CI_HARD_CHECKS.md`、`AGENTS.md`）；将固定季度评审日期改为按项目开发节奏触发（见 §5.1）。§5.3 保护条款一字未弱化*
 *修订 18：2026-12-14 — Owner 批准将 `user_profile.md` 列入 §1.10 C8 用户拥有的常设文档清单（`docs/ARCHITECTURE.md` §4.1，标记“已批准，待实现”），定位为带参考条目上限与运行时双向指针感知的独立用户画像文档；不修改任何 §5.3 保护条款，也不在本修订中落实现*
 *修订 19：2026-12-15 — Owner 批准增补 §1.10 C1 / C3 范围说明：允许日整理稿（day digest）携带可选的、由宿主撰写并署名的日级描述元数据（含 `written_by` 下的 `mood` 提议），并允许 C3 将现役有效日稿确定性投影进可重建的 Index B 导航树（含 `entry_count` / `digest_count` / `day_count`）与人类月/年索引（独立计数、独立指针），同时严格维持 FTS5、`content_term`、实体候选/邻居、C8 原话与 `journal get/batch-get` 的零进入隔离；不弱化任何 §5.3 保护条款，本修订仅落条文，待 M3 实施*
+*修订 20：2026-12-18 — Owner 批准在 §1.3 / §1.5 / §2.2 / §4.1 增设严格受限的 Delegated Human Edit（Break-Glass Direct-Edit SOP）例外：仅现有 CLI 明确未覆盖的低频长尾 L1 数据修复/批改且经用户当轮明确点名或确认授权时，宿主 Agent 可充当用户双手机械直改，受前置 `.trash/direct-edit/<timestamp>/` 快照、黑名单文件禁改、零物理删除、改后强制 `life-index index` + `life-index verify --json` 与新增异常字节级回滚约束；日常读写、CLI 报错与常规路径严禁借道，不弱化任何 §5.3 保护条款*
 
 ---
 
@@ -366,3 +367,104 @@ This ratification lands D0 Charter authority only. It does not implement #163,
   (D3), and post-commit non-blocking refresh for both monthly/yearly indexes
   and Index B (D4) in writing on 2026-12-15. The decision is the Owner's own;
   only the transcription was done by the agent.
+
+### 修订 20 · 受控用户授权代操例外（Delegated Human Edit / Break-Glass Direct-Edit SOP）（2026-12-18）
+
+**Substantive-gate ratification record (bounded Delegated Human Edit / Break-Glass Direct-Edit SOP)**:
+
+- **Current rule**: `CHARTER.md` §1.3, §1.5, §2.2, and §4.1 state a blanket
+  boundary: every read/write of user data must go through the L2 CLI, L3 must
+  access data only through L2 and must never read or write L1 files directly,
+  and any L3/L4 direct L1 path is a constitutional anti-pattern. No bounded
+  exception exists for low-frequency long-tail L1 repairs that the CLI
+  deliberately does not cover.
+- **Target rule**: Preserve the blanket rule for all routine and high-frequency
+  reads/writes, all CLI-error paths, and all existing CLI-covered operations —
+  L3 still must not create convenience bypasses or parallel write paths. Add
+  one strictly bounded **Delegated Human Edit (Break-Glass Direct-Edit SOP)**
+  exception under §1.3 / §1.5 / §2.2 / §4.1: only for low-frequency long-tail
+  L1 data repairs that the current CLI explicitly does not cover (for example
+  backfilling captions on historical fragment attachments, cleaning legacy
+  string attachment references, repairing damaged frontmatter, or moving
+  mis-filed months), and only when the user explicitly names or confirms
+  authorization in that conversation turn, the Host Agent may act as the
+  user's hands and mechanically follow `references/DIRECT_EDIT_SOP.md`:
+  take a full byte snapshot of each target file under
+  `<DATA_DIR>/.trash/direct-edit/<timestamp>/` before editing; never
+  physically delete (`rm` / `unlink` / `Remove-Item`) — even on a user
+  deletion request, only atomically move the file into that snapshot directory;
+  never directly edit blacklisted files (`alfred.md` → `steward write`,
+  `user_profile.md` → `user-profile write`, `.index/` and
+  `.life-index/index-b/` → rebuildable derived indexes only via `index` /
+  `generate-index`); make only the minimal authorized change and never rewrite
+  original fragment words unless explicitly named; and after editing mandatorily
+  run `life-index index` (plus `life-index generate-index` when dates,
+  directories, or titles changed) and `life-index verify --json`, rolling back
+  byte-for-byte from the snapshot immediately if `verify` reports any new
+  anomaly. CLI errors and ordinary routine writes are strictly forbidden from
+  using this route. This exception grants no parallel write path, no new CLI
+  authority, and no L3 ownership of long-term data truth.
+- **Triggering real scenario and evidence**: The CLI has grown toward 34
+  commands and the governance direction is to stop infinite long-tail CLI tool
+  bloat while keeping routine paths 100% deterministic. Real long-tail repair
+  cases — a malformed OSS XML attachment reference, legacy string attachment
+  cleanup, and deferred backfill of photo captions on historical fragments —
+  otherwise forced the user to hand-edit YAML in Notepad or forced endless
+  one-off micro-commands for one-time repairs. Those hand edits bypassed
+  snapshotting, blacklist protection, zero-physical-deletion, and post-edit
+  verification entirely, while micro-commands would add permanent CLI surface
+  for rare migrations.
+- **Executed deterministic verification**: `tests/contract` in full,
+  `tests/unit/test_onboarding_docs_safety.py`, `tests/unit/test_command_help_contract.py`,
+  `tests/unit/test_main_cli.py`, `python scripts/sync_skill_artifacts.py --check`,
+  and `.github/scripts/check_doc_sync.py` verify this governance commit;
+  `tests/contract/test_platform_ssot_absorption.py` pins the amended header,
+  the Amendment 20 gate record, the bounded exception clauses, and the
+  unchanged §5.3-protected clauses.
+- **Rationale**: Routine recording, editing, indexing, and retrieval must stay
+  100% deterministic through the CLI. Yet a 50-year personal archive will
+  always accumulate rare one-off L1 repairs that do not justify permanent CLI
+  surface. Upgrading the absolute ban into a strictly bounded, mechanically
+  audited Dual-Track exception stops CLI bloat, prevents unsafe ad-hoc
+  Notepad edits, and preserves data safety through pre-edit snapshots,
+  blacklists, zero physical deletion, and mandatory post-edit reconciliation.
+- **Opposition addressed**: (1) "Convenience Bypass / weak-model slippery
+  slope — once a direct-edit exception exists, weak host models will use it
+  for ordinary changes and every CLI error." Addressed by the dual gate (the
+  current CLI must explicitly lack the capability AND the user must explicitly
+  name or confirm authorization in the current turn), explicit prohibition of
+  routine writes and CLI-error workarounds (`E0202` / `E0505` must stop and
+  report), a hard blacklist that even user authorization cannot override, and
+  the no-precedent rule: this exception never justifies new CLI bloat or
+  parallel paths. (2) "Derived index/hash/schema corruption — raw edits break
+  FTS5 / metadata cache / Index B, and editing a fragment referenced by
+  `digest` or `alfred.md` changes its `sha256`." Addressed by mandatory
+  post-edit `life-index index` (plus `generate-index` for date/directory/title
+  moves) and `life-index verify --json`; any new anomaly triggers immediate
+  byte-level rollback from the pre-edit snapshot. Minimal-change rules forbid
+  rewriting original fragment words or hand-editing referring hashes; a
+  fragment's `sha256` honestly shows `input_modified` / `changed` as normal
+  mechanism. (3) "Irreversible deletion risk — a direct edit may delete data
+  or attachments." Addressed by the pre-edit snapshot of every target file
+  under `.trash/direct-edit/<timestamp>/` preserving relative paths, and the
+  zero-physical-deletion rule: even when the user asks to remove something it
+  is only atomically moved into that snapshot directory; `rm` / `unlink` /
+  `Remove-Item` are forbidden.
+- **Impact**: `CHARTER.md` (v1.19.0 → v1.20.0, revision 20; bounded exception
+  notes added only under §1.3 / §1.5 / §2.2 / §4.1; §1.1, §1.2, §1.6, §1.11,
+  and §5.3 untouched), `docs/CHARTER_AMENDMENTS.md`, `docs/ARCHITECTURE.md`
+  §1.5 write-boundary note, new `references/DIRECT_EDIT_SOP.md` and packaged
+  mirror, `SKILL.md` / `references/ALFRED_ROLE.md` /
+  `references/FRAGMENT_PLAYBOOK.md` pointers and mirrors, `docs/API.md` help
+  surface note, tiered `life-index --help` / `--help-all`, and the matching
+  contract/unit tests. No runtime data migration and no change to canonical
+  journal formats.
+- **Rollback**: `git revert` of this governance commit restores `CHARTER.md`
+  v1.19.0 and the prior Skill/help text with zero data impact; any data edit
+  performed under the SOP remains individually recoverable from its
+  `.trash/direct-edit/<timestamp>/` snapshot.
+- **Human Owner ack**: COMPLETE — 2026-12-18; the Human Owner explicitly
+  approved upgrading the blanket "L3 must never touch L1 files" rule to this
+  strictly bounded Dual-Track model (Delegated Human Edit / Break-Glass
+  Direct-Edit SOP) in writing during the conversation on 2026-12-18. The
+  decision is the Owner's own; only the transcription was done by the agent.

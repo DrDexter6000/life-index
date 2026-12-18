@@ -31,9 +31,9 @@ RATIFIED_CORE_DOMAINS = (
     ("C8", "User-owned standing documents"),
 )
 EXPECTED_CHARTER_METADATA = {
-    "版本": "v1.19.0",
-    "批准日期": "2026-12-15",
-    "修订次数": "19",
+    "版本": "v1.20.0",
+    "批准日期": "2026-12-18",
+    "修订次数": "20",
 }
 EXPECTED_CHARTER_DATA_SOVEREIGNTY_RULE_BLOCK = "\n".join(
     (
@@ -575,8 +575,9 @@ def test_charter_header_records_latest_owner_ratification() -> None:
     assert "31-route" not in charter
 
     latest_revision = _charter_metadata_value(charter, "最近修订")
-    assert latest_revision.startswith("2026-12-15")
-    assert "day-digest" in latest_revision
+    assert latest_revision.startswith("2026-12-18")
+    assert "Delegated Human Edit" in latest_revision
+    assert "Direct-Edit SOP" in latest_revision
     assert "docs/CHARTER_AMENDMENTS.md" in latest_revision
     assert "owner" in latest_revision.casefold()
 
@@ -645,6 +646,8 @@ def test_charter_records_structured_input_authority_and_substantive_gate() -> No
         "*修订 16：2026-12-11",
         "*修订 17：2026-12-13",
         "*修订 18：2026-12-14",
+        "*修订 19：2026-12-15",
+        "*修订 20：2026-12-18",
     ):
         assert rev in amendments
 
@@ -757,6 +760,67 @@ def test_admission_block_records_single_source_pointers_gate_record() -> None:
     ):
         assert gate_record in rev19_record
 
+    # Revision 20 approves the bounded Delegated Human Edit (Break-Glass SOP) exception.
+    rev20_heading = (
+        "**Substantive-gate ratification record "
+        "(bounded Delegated Human Edit / Break-Glass Direct-Edit SOP)**:"
+    )
+    assert amendments.count(rev20_heading) == 1
+    rev20_record = amendments[amendments.index(rev20_heading) + len(rev20_heading) :]
+    for gate_record in (
+        "**Current rule**:",
+        "**Target rule**:",
+        "**Triggering real scenario and evidence**:",
+        "**Executed deterministic verification**:",
+        "**Rationale**:",
+        "**Opposition addressed**:",
+        "**Impact**:",
+        "**Rollback**:",
+        "**Human Owner ack**: COMPLETE — 2026-12-18",
+    ):
+        assert gate_record in rev20_record
+    rev20_flat = " ".join(rev20_record.split())
+    for objection in (
+        "Convenience Bypass / weak-model slippery slope",
+        "Derived index/hash/schema corruption",
+        "Irreversible deletion risk",
+    ):
+        assert objection in rev20_flat
+
+
+def test_charter_records_bounded_delegated_human_edit_exception() -> None:
+    """Amendment 20 is a narrow bounded note in §1.3 / §1.5 / §2.2 / §4.1."""
+    charter = AUTHORITY_PATHS["charter"].read_text(encoding="utf-8")
+    sections = (
+        _charter_section(
+            charter,
+            "### §1.3 CLI 作为 SSOT（Single Source of Truth）",
+            "### §1.4 层级隔离（Layer Isolation）",
+        ),
+        _charter_section(
+            charter,
+            "### §1.5 确定性与智能的边界（The Deterministic/Intelligent Divide）",
+            "### §1.6 向下兼容（Backward Compatibility）",
+        ),
+        _charter_section(
+            charter,
+            "### §2.2 L3 · Intelligence Layer（Agent 编排 / LLM 调用）",
+            "### §2.3 L2 · CLI Core Layer（确定性原子操作）",
+        ),
+        _charter_section(charter, "### §4.1 架构违宪", "### §4.2 数据违宪"),
+    )
+    for section in sections:
+        assert "Delegated Human Edit / Break-Glass SOP" in section
+        assert "`references/DIRECT_EDIT_SOP.md`" in section
+        assert "`.trash/direct-edit/<timestamp>/`" in section
+        assert "`alfred.md`" in section
+        assert "`user_profile.md`" in section
+        assert "`.index/`" in section
+        assert "`.life-index/index-b/`" in section
+        assert "`life-index index`" in section
+        assert "`life-index verify --json`" in section
+        assert "回滚" in section
+
 
 def test_charter_protected_clauses_and_amendment_register_are_verbatim_and_ordered() -> None:
     """Pin §5.3-protected clauses in CHARTER.md and append-only register history."""
@@ -839,6 +903,7 @@ def test_charter_protected_clauses_and_amendment_register_are_verbatim_and_order
         "*修订 17：2026-12-13 —",
         "*修订 18：2026-12-14 —",
         "*修订 19：2026-12-15 —",
+        "*修订 20：2026-12-18 —",
         "**触发场景与起源**：v1.2.0 cycle2 absorption 跑出 eval baseline 后",
         "### 修订 10 · C1–C7 闭合 Core 准入域（2026-07-10）",
         "- **Human Owner ack**: COMPLETE — on 2026-07-10 the Human Owner substantively",
@@ -848,6 +913,8 @@ def test_charter_protected_clauses_and_amendment_register_are_verbatim_and_order
         "### 修订 17 · 宪章瘦身与历史修订登记册分离（2026-12-13）",
         "### 修订 18 · C8 增补 user_profile.md（2026-12-14）",
         "### 修订 19 · C1/C3 日整理稿元数据与导航投影范围说明（2026-12-15）",
+        "### 修订 20 · 受控用户授权代操例外"
+        "（Delegated Human Edit / Break-Glass Direct-Edit SOP）（2026-12-18）",
     )
     cursor = -1
     for marker in ordered_markers:

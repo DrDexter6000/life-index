@@ -152,8 +152,10 @@ _ADD_EPILOG = (
     "\n"
     "Examples:\n"
     f"    {ADD_EXAMPLE}\n"
-    "    life-index fragment add --data - < fragment.json   # payload as UTF-8 on stdin\n"
-    "    life-index fragment add --data-file fragment.json\n"
+    "    life-index fragment add --data-file fragment.json"
+    "   # recommended on Windows (UTF-8 file)\n"
+    "    life-index fragment add --data -"
+    "                   # read UTF-8 JSON from stdin (ensure UTF-8 pipe)\n"
     "\n"
     "Refusals (exit 1, one JSON envelope, error.code says which; success exits 0):\n"
     "    E0001  the payload is not JSON / not UTF-8, or a field is broken as named\n"
@@ -222,7 +224,7 @@ def main() -> None:
 Examples:
     life-index fragment add --data '{"text":"用户刚说的话","expressed_at":"2026-11-12T15:02:10+01:00"}'
     life-index fragment add --data-file fragment.json
-    life-index fragment add --data - < fragment.json
+    life-index fragment add --data -  # read UTF-8 JSON from stdin (ensure UTF-8 pipe)
     life-index fragment note --data @note.json
         """,
     )

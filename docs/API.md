@@ -45,7 +45,7 @@ Life Index CLI 向 L3/L4 模块提供**确定性、稳定、可组合的基础�
 python -m tools.{tool_name} --data '{json_data}'
 ```
 
-CLI flags/默认值的实时权威：`life-index <cmd> --help`；分组命令（`fragment`/`digest`/`steward`/`import`/`entity`）用 `life-index <cmd> <subcommand> --help`。
+CLI flags/默认值的实时权威：`life-index <cmd> --help`；分组命令（`fragment`/`digest`/`steward`/`import`/`entity`）用 `life-index <cmd> <subcommand> --help`。顶层命令菜单：`life-index --help`（`-h` / `help`）只列核心日常、分析与完整性命令；`life-index --help-all`（或 `help --all`）列出全部命令，包含 onboarding、维护、兼容别名与 eval 命令。
 本文档拥有 JSON payload 契约、错误码、恢复策略、副作用与兼容性承诺。
 
 ### 验证模式数据目录守卫

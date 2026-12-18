@@ -9,8 +9,14 @@ Do not use `write` unless the user explicitly asks for a titled journal entry.
 
 ```
 life-index fragment add --data '{"text":"用户的话，一字不改"}'
-life-index fragment add --data-file fragment.json   # Windows 大 payload 用文件
+life-index fragment add --data-file fragment.json   # Windows 推荐：UTF-8 文件
 ```
+
+**传 payload 的 Windows 安全规则（机械执行）**：
+
+- **绝不用裸 PowerShell 管道（`--data -`）传中文等非 ASCII 文本**：Windows PowerShell 5.1 默认按 ASCII / 控制台代码页把管道文本交给子进程，会把中文静默存成 `???`，命令却仍返回 `success: true`。
+- 优先把 JSON 写成 UTF-8 文件再传 `--data-file fragment.json`（用 PowerShell 7 也必须确认 `$OutputEncoding` 为 UTF-8 并抽验落盘中文完好）。
+- **不要依赖 `< fragment.json` 重定向**：它在 Windows PowerShell 5.1 与 7.6 均不支持；需要 stdin 时确保是已验证的 UTF-8 字节流，任何 `E0001`（非合法 UTF-8）都按失败处理，不把乱码当成功。
 
 规则（机械执行）：
 
@@ -77,3 +83,7 @@ life-index fragment note --data '{"path":"<目标 rel_path>","expect_id":"<目�
 ## 记录后的行为边界（指针）
 
 碎片落盘后的确认、轻访谈与连发收拢行为见 [Alfred role playbook](ALFRED_ROLE.md)；点选选项卡片（没有用户自由原话）时**严禁合成假碎片**塞进 `fragment add`，存证规则见 [Onboarding playbook](ONBOARDING_PLAYBOOK.md)。
+
+## 事后补图注与低频长尾修复（指针）
+
+历史碎片的附件图注补填、旧格式附件引用清理、损坏 frontmatter 修复等现有 CLI 明确未覆盖的低频长尾数据修复，**仅在用户当轮明确点名或确认授权**时，按 [Direct edit SOP](DIRECT_EDIT_SOP.md) 先快照备份，再用强制 `life-index index` + `life-index verify --json` 体检收口；日常记录与常规 `edit` 严禁走该通道。

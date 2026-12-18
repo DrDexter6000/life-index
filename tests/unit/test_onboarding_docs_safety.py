@@ -708,8 +708,10 @@ def test_skill_keeps_l0_role_card_with_all_safety_brakes() -> None:
     assert "`相处模式：保守`" in numbered[1]
 
     assert "`fragment add`" in numbered[2]
-    assert "必须先读 [ALFRED_ROLE.md](references/ALFRED_ROLE.md) 第 3 节唯一判尺" in numbered[2]
+    assert "高频记录热路径卡" in numbered[2]
+    assert "[ALFRED_ROLE.md](references/ALFRED_ROLE.md)" in numbered[2]
     assert "既不刻意禁止聊起或询问，也不刻意要求必问" in numbered[2]
+    assert "必须先读 [ALFRED_ROLE.md](references/ALFRED_ROLE.md) 第 3 节唯一判尺" not in skill
 
     assert "`相处模式：亲密`" in numbered[3]
     assert "原则上不主动终结话题" in numbered[3]
@@ -758,6 +760,72 @@ def test_skill_keeps_l0_role_card_with_all_safety_brakes() -> None:
     assert "references/ONBOARDING_PLAYBOOK.md" in skill
     assert (REPO_ROOT / "references" / "ALFRED_ROLE.md").is_file()
     assert (REPO_ROOT / "references" / "ONBOARDING_PLAYBOOK.md").is_file()
+
+
+def test_skill_hot_path_card_is_self_contained_with_orthogonal_routing() -> None:
+    """The hot-path card lets routine capture skip the two-hop playbook read."""
+    skill = _read("SKILL.md")
+    card = _skill_section(skill, "## 高频记录热路径卡（默认必读，免二次跳读）")
+
+    assert "正交分流" in card
+    # Orthogonal form / time / batch-split routing.
+    assert "用户原话" in card and "`fragment add`" in card
+    assert "写日志 / 写日记 / 写复盘" in card and "`write`" in card
+    assert "拿不准默认 `fragment add`" in card
+    assert "日期参数" in card
+    assert "多天成批" in card and "`import`" in card
+    assert "不再按 ≤3/4+ 张硬切" in card
+    # Windows UTF-8 payload discipline.
+    assert "PowerShell 管道（`--data -`）传中文" in card
+    assert "`--data-file <file>`" in card
+    assert "`success: true`" in card
+    # Photo EXIF/GPS discipline and no gratuitous raw-image reads.
+    assert 'life-index attachment inspect "<path>" --json' in card
+    assert "照片 GPS 归该附件事实" in card
+    assert "`read_file`" in card
+    # Routine capture must not run repo-wide verify or busywork checklists.
+    assert "不要**顺手跑全库 `verify --json`" in card
+    assert "不要**为单步记录建多步进度清单空转" in card
+    # Direct-edit pointer stays a one-line pointer in the hot path.
+    assert "[授权代操 SOP](references/DIRECT_EDIT_SOP.md)" in card
+    assert "仅当现有 CLI 明确不支持" in card
+    assert "先读 [授权代操 SOP](references/DIRECT_EDIT_SOP.md)" in card
+    assert "references/ALFRED_ROLE.md" in card
+    # Triggers no longer force a mandatory pre-tool two-hop read for normal capture.
+    assert "必须先按 [ALFRED_ROLE.md](references/ALFRED_ROLE.md) 第 3 节唯一判尺分流" not in skill
+    assert "references/DIRECT_EDIT_SOP.md" in skill
+    assert (REPO_ROOT / "references" / "DIRECT_EDIT_SOP.md").is_file()
+    assert skill.count("[Direct edit SOP](references/DIRECT_EDIT_SOP.md)") == 1
+
+
+def test_direct_edit_sop_codifies_five_iron_rules_and_mirror() -> None:
+    """Break-Glass direct-edit SOP is bundled, mirrored, and repo-doc free."""
+    sop = _read("references/DIRECT_EDIT_SOP.md")
+    mirror = REPO_ROOT / "tools" / "_skill_artifacts" / "references" / "DIRECT_EDIT_SOP.md"
+    assert mirror.read_bytes() == sop.encode("utf-8")
+
+    assert 55 <= len(sop.splitlines()) <= 80
+    assert "docs/" not in sop
+    for marker in (
+        "双门槛触发（缺一不可）",
+        "文件黑名单（即使授权也不直改）",
+        ".trash/direct-edit/<YYYYMMDD-HHMMSS>/",
+        "严禁任何物理删除（`rm` / `unlink` / `Remove-Item`）",
+        "最小改动与原文红线",
+        "`input_modified` / `changed`",
+        "`life-index index`",
+        "`life-index verify --json`",
+        "字节级还原",
+        "alfred.md",
+        "`steward write`",
+        "user_profile.md",
+        "`user-profile write`",
+        ".index/",
+        ".life-index/index-b/",
+        "`E0202` / `E0505`",
+        "如实告知用户无法执行本 SOP",
+    ):
+        assert marker in sop, f"DIRECT_EDIT_SOP.md missing marker: {marker}"
 
 
 def test_alfred_role_playbook_is_the_sole_behavioral_ssot() -> None:
@@ -863,6 +931,21 @@ def test_alfred_role_playbook_is_the_sole_behavioral_ssot() -> None:
     assert "三档地点提案与按需天气" in alfred
     assert "先主动落盘" in alfred
     assert "公文汇报体" in alfred
+
+    # Orthogonal routing (form / time / batch split), photo GPS decoupling,
+    # description-on-request, batch preferences in alfred.md rules, and the
+    # narrow direct-edit SOP pointer.
+    assert "三维正交判尺" in alfred
+    assert "**形态（决定 `fragment add` 还是 `write`）**" in alfred
+    assert "**时间**" in alfred
+    assert "**批拆**" in alfred
+    assert "不再按 ≤3/4+ 张硬切" in alfred
+    assert "照片 GPS 与地点解耦" in alfred
+    assert "不**自动升格为碎片说话地点" in alfred
+    assert "未要求时不主动读原图占上下文" in alfred
+    assert "存入 `alfred.md` 的 `rules`" in alfred
+    assert "[Direct edit SOP](DIRECT_EDIT_SOP.md)" in alfred
+    assert "所有读写必须走 `life-index` CLI" in alfred
 
     # Host degradation table.
     for token in ("无定时调度能力", "无结构化选项卡片", "宁可静音"):

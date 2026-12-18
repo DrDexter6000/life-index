@@ -2,6 +2,7 @@
 """Unit tests for tools.__main__ CLI helpers."""
 
 import json
+import re
 import subprocess
 import sys
 import types
@@ -441,6 +442,110 @@ class TestMainCli:
         output = capsys.readouterr().out
         assert exc_info.value.code == 1
         assert "Unknown command: serve" in output
+
+
+def _has_command_line(stdout: str, command: str) -> bool:
+    return re.search(rf"^  {re.escape(command)}\b", stdout, re.MULTILINE) is not None
+
+
+class TestTieredUsage:
+    CORE_COMMANDS = (
+        "fragment",
+        "write",
+        "edit",
+        "digest",
+        "steward",
+        "user-profile",
+        "search",
+        "smart-search",
+        "journal",
+        "index-tree",
+        "entity",
+        "attachment",
+        "import",
+        "weather",
+        "aggregate",
+        "trajectory",
+        "on-this-day",
+        "index",
+        "generate-index",
+        "verify",
+        "backup",
+        "health",
+    )
+    SECONDARY_COMMANDS = (
+        "bootstrap",
+        "sync-skill",
+        "upgrade",
+        "migrate",
+        "maintenance",
+        "version",
+        "confirm",
+        "abstract",
+        "analyze",
+        "recall",
+        "timeline",
+        "eval",
+        "entity-graph-eval",
+    )
+
+    def test_default_print_usage_is_focused_core_menu(self, capsys) -> None:
+        from tools import __main__ as main_cli
+
+        main_cli.print_usage()
+
+        out = capsys.readouterr().out
+        for cmd in self.CORE_COMMANDS:
+            assert _has_command_line(out, cmd), f"core command missing: {cmd}"
+        for cmd in self.SECONDARY_COMMANDS:
+            assert not _has_command_line(out, cmd), f"secondary command leaked: {cmd}"
+        assert "smart-search  Deterministic evidence scaffold for host agents" in out
+        assert "  steward   " in out
+        assert "Run 'life-index --help-all'" in out
+        assert "Developer mode:" in out
+
+    def test_show_all_print_usage_lists_secondary_commands(self, capsys) -> None:
+        from tools import __main__ as main_cli
+
+        main_cli.print_usage(show_all=True)
+
+        out = capsys.readouterr().out
+        for cmd in self.CORE_COMMANDS + self.SECONDARY_COMMANDS:
+            assert _has_command_line(out, cmd), f"full command missing: {cmd}"
+        assert "recall    Deprecated compatibility wrapper over search" in out
+        assert "Run 'life-index --help-all'" not in out
+
+    def test_help_all_flag_prints_full_usage(self, monkeypatch, capsys) -> None:
+        from tools import __main__ as main_cli
+
+        monkeypatch.setattr(main_cli.sys, "argv", ["life-index", "--help-all"])
+        main_cli.main()
+
+        out = capsys.readouterr().out
+        assert "recall    Deprecated compatibility wrapper over search" in out
+        assert _has_command_line(out, "bootstrap")
+        assert _has_command_line(out, "eval")
+
+    def test_help_subcommand_all_prints_full_usage(self, monkeypatch, capsys) -> None:
+        from tools import __main__ as main_cli
+
+        monkeypatch.setattr(main_cli.sys, "argv", ["life-index", "help", "--all"])
+        main_cli.main()
+
+        out = capsys.readouterr().out
+        assert _has_command_line(out, "sync-skill")
+        assert _has_command_line(out, "entity-graph-eval")
+
+    def test_plain_help_prints_focused_usage_only(self, monkeypatch, capsys) -> None:
+        from tools import __main__ as main_cli
+
+        monkeypatch.setattr(main_cli.sys, "argv", ["life-index", "help"])
+        main_cli.main()
+
+        out = capsys.readouterr().out
+        assert _has_command_line(out, "fragment")
+        assert not _has_command_line(out, "eval")
+        assert not _has_command_line(out, "recall")
 
 
 class TestHealthCheckIndexTree:

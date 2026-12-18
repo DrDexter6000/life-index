@@ -2,35 +2,90 @@
 """Contract test: unified main CLI help and unknown-command surface.
 
 Verifies:
-- `python -m tools --help` exits 0 and prints stable command names
-- `python -m tools -h` exits 0 and prints stable command names
-- `python -m tools help` exits 0 and prints stable command names
+- `python -m tools --help` exits 0 and prints the focused core command menu
+- `python -m tools -h` exits 0 and prints the focused core command menu
+- `python -m tools help` exits 0 and prints the focused core command menu
+- Default help hides eval/dev and deprecated compatibility commands and points
+  to `--help-all`
+- `--help-all` and `help --all` exit 0 and print the full command list
 - Unknown command exits non-zero, prints "Unknown command: ...", and prints usage
 
 All invocations use subprocess to test the real CLI surface, not internal
 functions.  No user data is read or written.
 """
 
+import os
+import re
 import subprocess
 import sys
 
-# Stable representative subset - not the exhaustive command list.
+# Focused default `--help` menu: core daily, analysis, and integrity commands.
 STABLE_COMMANDS = {
+    "fragment",
     "write",
+    "edit",
+    "digest",
+    "steward",
+    "user-profile",
     "search",
     "smart-search",
-    "aggregate",
-    "analyze",
     "journal",
-    "bootstrap",
-    "import",
     "index-tree",
-    "health",
-    "version",
+    "entity",
+    "attachment",
+    "import",
+    "weather",
+    "aggregate",
+    "trajectory",
     "on-this-day",
+    "index",
+    "generate-index",
+    "verify",
+    "backup",
+    "health",
+}
+
+# Secondary section printed only by `--help-all` / `help --all`.
+FULL_HELP_ONLY_COMMANDS = {
+    "bootstrap",
     "sync-skill",
     "upgrade",
+    "migrate",
+    "maintenance",
+    "version",
+    "confirm",
+    "abstract",
+    "analyze",
+    "recall",
+    "timeline",
+    "eval",
+    "entity-graph-eval",
 }
+
+# Eval/dev and deprecated compatibility noise kept out of the default menu.
+NOISE_COMMANDS = {
+    "eval",
+    "entity-graph-eval",
+    "recall",
+    "abstract",
+    "analyze",
+    "confirm",
+}
+
+HELP_ALL_HINT = (
+    "Run 'life-index --help-all' to list onboarding, maintenance, "
+    "compatibility aliases, and eval commands."
+)
+
+
+def _has_command_line(stdout: str, command: str) -> bool:
+    return re.search(rf"^  {re.escape(command)}\b", stdout, re.MULTILINE) is not None
+
+
+def _utf8_env() -> dict[str, str]:
+    # Child CLI output is decoded as UTF-8 below; make the child emit UTF-8
+    # regardless of the host console code page (e.g. GBK on Windows).
+    return {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
 
 
 def _invoke(*extra_args: str) -> subprocess.CompletedProcess:
@@ -40,6 +95,7 @@ def _invoke(*extra_args: str) -> subprocess.CompletedProcess:
         text=True,
         timeout=30,
         encoding="utf-8",
+        env=_utf8_env(),
     )
 
 
@@ -50,6 +106,7 @@ def _invoke_entity(*extra_args: str) -> subprocess.CompletedProcess:
         text=True,
         timeout=30,
         encoding="utf-8",
+        env=_utf8_env(),
     )
 
 
@@ -137,10 +194,58 @@ class TestHelpSurface:
         result = _invoke("help")
         assert "Developer mode:" in result.stdout
 
-    def test_help_marks_recall_as_compatibility_wrapper(self):
+    def test_default_help_hides_eval_and_deprecated_compatibility_noise(self):
         result = _invoke("--help")
+        assert result.returncode == 0
+        for cmd in NOISE_COMMANDS:
+            assert not _has_command_line(
+                result.stdout, cmd
+            ), f"Command '{cmd}' must not appear in default --help output"
+        assert HELP_ALL_HINT in result.stdout
+
+    def test_help_all_exits_0_and_lists_full_command_set(self):
+        result = _invoke("--help-all")
+        assert result.returncode == 0, (
+            f"Expected exit code 0, got {result.returncode}\n"
+            f"stdout: {result.stdout}\nstderr: {result.stderr}"
+        )
+        stdout = result.stdout
+        for cmd in STABLE_COMMANDS | FULL_HELP_ONLY_COMMANDS:
+            assert _has_command_line(stdout, cmd), f"Command '{cmd}' not found in --help-all"
+        for cmd in (
+            "bootstrap",
+            "sync-skill",
+            "upgrade",
+            "version",
+            "recall",
+            "eval",
+            "entity-graph-eval",
+            "analyze",
+            "abstract",
+            "confirm",
+        ):
+            assert _has_command_line(stdout, cmd), f"Secondary command '{cmd}' missing"
+        assert "recall    Deprecated compatibility wrapper over search" in stdout
+        assert "Recall search with mode selection" not in stdout
+
+    def test_help_subcommand_all_alias_lists_full_command_set(self):
+        result = _invoke("help", "--all")
+        assert result.returncode == 0, (
+            f"Expected exit code 0, got {result.returncode}\n"
+            f"stdout: {result.stdout}\nstderr: {result.stderr}"
+        )
+        for cmd in FULL_HELP_ONLY_COMMANDS:
+            assert _has_command_line(result.stdout, cmd), f"Command '{cmd}' missing from help --all"
         assert "recall    Deprecated compatibility wrapper over search" in result.stdout
-        assert "Recall search with mode selection" not in result.stdout
+
+    def test_default_help_still_lists_core_menu_and_recommended_details_hint(self):
+        result = _invoke("--help")
+        assert result.returncode == 0
+        stdout = result.stdout
+        for cmd in STABLE_COMMANDS:
+            assert _has_command_line(stdout, cmd), f"Core command '{cmd}' missing from --help"
+        assert "Run 'life-index <command> --help' for details on a specific command." in stdout
+        assert "--help-all" in stdout
 
     def test_help_describes_smart_search_as_host_agent_scaffold(self):
         result = _invoke("--help")
@@ -224,7 +329,8 @@ class TestNoArgsSurface:
         result = _invoke()
         stdout = result.stdout
         for cmd in STABLE_COMMANDS:
-            assert cmd in stdout, f"Command '{cmd}' not found in no-args output"
+            assert _has_command_line(stdout, cmd), f"Command '{cmd}' not found in no-args output"
+        assert HELP_ALL_HINT in stdout
 
     def test_no_args_prints_developer_mode(self):
         result = _invoke()
@@ -251,4 +357,6 @@ class TestUnknownCommandSurface:
         result = _invoke("not-a-life-index-command")
         stdout = result.stdout
         for cmd in STABLE_COMMANDS:
-            assert cmd in stdout, f"Command '{cmd}' not found in unknown-command output"
+            assert _has_command_line(
+                stdout, cmd
+            ), f"Command '{cmd}' not found in unknown-command output"

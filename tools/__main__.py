@@ -117,12 +117,24 @@ def _restore_import_stdout() -> None:
         _IMPORT_STDOUT_ORIGINAL = None
 
 
+def _wants_help_all(argv: list[str]) -> bool:
+    """Whether argv asks for the full (tiered) command listing."""
+    if len(argv) < 2:
+        return False
+    if argv[1] == "--help-all":
+        return True
+    return argv[1] in ("--help", "-h", "help") and "--all" in argv[2:]
+
+
 def main() -> None:
     """Unified CLI entry point"""
     _restore_import_stdout()
     if len(sys.argv) < 2:
         print_usage()
         sys.exit(1)
+    if _wants_help_all(sys.argv):
+        print_usage(show_all=True)
+        return
 
     subcmd = sys.argv[1]
     if subcmd == "health" and any(arg in ("--help", "-h", "help") for arg in sys.argv[2:]):
@@ -214,53 +226,70 @@ def main() -> None:
         sys.exit(1)
 
 
-def print_usage() -> None:
-    """Print usage information"""
+def print_usage(show_all: bool = False) -> None:
+    """Print usage information.
+
+    The default listing is the focused host-agent menu (core daily, analysis,
+    and integrity commands). ``show_all=True`` (``--help-all`` / ``help --all``)
+    adds onboarding, maintenance, compatibility aliases, and eval commands.
+    """
     print("Usage: life-index <command> [options]")
     print("       python -m tools <command> [options]")
     print()
-    print("Commands:")
-    print("  write     Write a journal entry")
-    print("  confirm   Apply write confirmation updates")
+    print("Core daily:")
     print("  fragment  Store the user's own words as a fragment")
-    print("  search    Search journals")
+    print("  write     Write a journal entry")
     print("  edit      Edit a journal entry")
-    print("  journal   Read journals through stable get/list contracts")
-    print("  attachment  Read/export/stream archived attachments")
-    print("  entity    Manage entity graph")
-    print("  weather   Query weather information")
-    print("  index     Build/rebuild search index")
-    print("  generate-index  Generate index tree and entity profile docs")
-    print("  abstract        Alias for generate-index")
-    print("  backup    Backup journal data")
-    print("  verify    Verify data integrity")
-    print("  timeline  Output chronological summary stream")
-    print("  on-this-day  Find prior-year entries on same month/day")
-    print("  recall    Deprecated compatibility wrapper over search")
-    print("  trajectory  Typed observations (weight/sleep/mood/location/project)")
-    print("  migrate   Schema migration tool")
-    print("  eval      Run search evaluation gate")
-    print("  entity-graph-eval  Run graph ablation evaluation")
-    print("  maintenance  Run maintenance cycle (dry-run health checks)")
-    print("  bootstrap  Detect install/data state and route onboarding (read-only)")
-    print("  sync-skill  Synchronize SKILL.md and references into host skill directory")
-    print("  upgrade   Plan/apply deterministic host-agent CLI upgrade steps")
-    print("  smart-search  Deterministic evidence scaffold for host agents")
-    print("  aggregate  Deterministic counts, buckets, and claim envelopes")
-    print("  analyze   Alias for deterministic aggregate counts")
-    print("  health    Check installation health")
-    print("            --data-audit  Summarize Data Doctor audit and next steps")
-    print("            --cache-audit  Read-only cache version audit (JSON)")
-    print("  import    Import provider (plan, run, status, rollback)")
-    print("  index-tree  Index Tree Evidence Navigation")
     print("  digest    Day digests: pending / prepare / write / show")
+    print("  steward   User-owned standing document alfred.md: show / write")
     print(
         "  user-profile  Standing facts about the user (entity profile shows graph relationships)"
     )
-    print("  steward   User-owned standing document alfred.md: show / write")
-    print("  version   Show package and bootstrap manifest version info")
+    print("  search    Search journals")
+    print("  smart-search  Deterministic evidence scaffold for host agents")
+    print("  journal   Read journals through stable get/list contracts")
+    print("  index-tree  Index Tree Evidence Navigation")
+    print("  entity    Manage entity graph")
+    print("  attachment  Read/export/stream archived attachments")
+    print("  import    Import provider (plan, run, status, rollback)")
+    print("  weather   Query weather information")
     print()
-    print("Run 'life-index <command> --help' for command-specific options.")
+    print("Analysis:")
+    print("  aggregate  Deterministic counts, buckets, and claim envelopes")
+    print("  trajectory  Typed observations (weight/sleep/mood/location/project)")
+    print("  on-this-day  Find prior-year entries on same month/day")
+    print()
+    print("Integrity & index:")
+    print("  index     Build/rebuild search index")
+    print("  generate-index  Generate index tree and entity profile docs")
+    print("  verify    Verify data integrity")
+    print("  backup    Backup journal data")
+    print("  health    Check installation health")
+    print("            --data-audit  Summarize Data Doctor audit and next steps")
+    print("            --cache-audit  Read-only cache version audit (JSON)")
+    print()
+    print("Run 'life-index <command> --help' for details on a specific command.")
+    if show_all:
+        print()
+        print("Onboarding, maintenance, compatibility aliases, and eval:")
+        print("  bootstrap  Detect install/data state and route onboarding (read-only)")
+        print("  sync-skill  Synchronize SKILL.md and references into host skill directory")
+        print("  upgrade   Plan/apply deterministic host-agent CLI upgrade steps")
+        print("  migrate   Schema migration tool")
+        print("  maintenance  Run maintenance cycle (dry-run health checks)")
+        print("  version   Show package and bootstrap manifest version info")
+        print("  confirm   Apply write confirmation updates")
+        print("  abstract        Alias for generate-index")
+        print("  analyze   Alias for deterministic aggregate counts")
+        print("  recall    Deprecated compatibility wrapper over search")
+        print("  timeline  Output chronological summary stream")
+        print("  eval      Run search evaluation gate")
+        print("  entity-graph-eval  Run graph ablation evaluation")
+    else:
+        print(
+            "Run 'life-index --help-all' to list onboarding, maintenance, "
+            "compatibility aliases, and eval commands."
+        )
     print()
     print("Developer mode:")
     print("  python -m tools.write_journal --data '{...}'")

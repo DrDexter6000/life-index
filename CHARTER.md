@@ -1,12 +1,12 @@
 # Life Index Charter | 生命索引宪章
 
-> **版本**：v1.19.0
-> **批准日期**：2026-12-15
+> **版本**：v1.20.0
+> **批准日期**：2026-12-18
 > **批准人**：Life Index Developer
 > **下次评审**：随项目开发节奏触发（见 §5.1）
-> **修订次数**：19
-> **最近修订**：2026-12-15 — Owner approved C1/C3 scope notes for optional Host-Agent-authored day-digest descriptive fields (including proposed `mood` under `written_by`) and deterministic rebuildable digest projection into Index B and monthly/yearly indexes (pending M3 implementation); see `docs/CHARTER_AMENDMENTS.md`
-> **历史修订**：完整修订 1–19 流水与历次 §5.2 审批档案见 [docs/CHARTER_AMENDMENTS.md](./docs/CHARTER_AMENDMENTS.md)
+> **修订次数**：20
+> **最近修订**：2026-12-18 — Owner approved bounded Delegated Human Edit (Break-Glass Direct-Edit SOP) exception under §1.3/§1.5/§2.2/§4.1 for low-frequency long-tail L1 data repairs explicitly authorized by the user, gated by pre-edit .trash snapshot, blacklist protection, zero physical deletion, and mandatory post-edit index + verify reconciliation with rollback; see docs/CHARTER_AMENDMENTS.md
+> **历史修订**：完整修订 1–20 流水与历次 §5.2 审批档案见 [docs/CHARTER_AMENDMENTS.md](./docs/CHARTER_AMENDMENTS.md)
 
 ---
 
@@ -111,6 +111,8 @@ Life Index 不是一个 side project。它承载着**一位父亲写给女儿的
 - ❌ 在 Agent 编排层引入绕过 CLI 的"捷径"
 - ❌ 为 MCP 或其他协议创建与 CLI 契约不一致的并行接口
 
+**受控用户授权代操例外（Delegated Human Edit / Break-Glass SOP）**：所有日常、高频读写仍**必须**走 L2 CLI，不得创建便利旁路或并行写入路径。仅现有 CLI 明确未覆盖的低频长尾数据修复/批改（如补填历史碎片附件图注、清理旧格式附件引用、修复损坏 frontmatter、错月迁移），且用户在当次对话中明确点名或确认授权时，宿主 Agent 方可充当用户双手，按 `references/DIRECT_EDIT_SOP.md` 机械执行：先全量快照备份至 `.trash/direct-edit/<timestamp>/`（严禁任何物理删除 `rm`/`unlink`）、严禁直改黑名单文件（`alfred.md`、`user_profile.md`、`.index/`、`.life-index/index-b/`）、改后**强制**运行 `life-index index` 与 `life-index verify --json`（出现任何新增异常立即从快照字节级回滚）。遇到 CLI 报错或日常常规写入时**严禁**借此绕路。
+
 ### §1.4 层级隔离（Layer Isolation）
 
 Life Index 有且仅有**四层**，自上而下：
@@ -160,6 +162,7 @@ Life Index 对"何时用确定性代码、何时用 LLM"有**明确不可混淆�
 - **L2（CLI Core）内部不得调用 LLM**。所有 LLM 调用必须发生在 L3（Intelligence Layer）。
 - L4 可以直通 L2（例如 GUI 时间线浏览 → CLI search），**绕过 L3**。这是为了保证日常高频操作的延迟与离线可用。
 - L3 必须通过 L2 访问数据，**不得直接读写 L1 文件**。
+- **受控用户授权代操例外（Delegated Human Edit / Break-Glass SOP）**：上述规则对全部日常与高频读写保持绝对有效；仅当现有 CLI 明确未覆盖的低频长尾 L1 数据修复/批改（如补填历史碎片附件图注、清理旧格式附件引用、修复损坏 frontmatter、错月迁移），且用户在当次对话中明确点名或确认授权时，宿主 Agent 方可充当用户双手按 `references/DIRECT_EDIT_SOP.md` 机械直改 L1 文件，并遵守：先全量快照备份至 `.trash/direct-edit/<timestamp>/`（严禁任何物理删除 `rm`/`unlink`）、严禁直改黑名单文件（`alfred.md`、`user_profile.md`、`.index/`、`.life-index/index-b/`）、改后强制运行 `life-index index` 与 `life-index verify --json`（出现任何新增异常立即从快照字节级回滚）。遇到 CLI 报错或日常常规写入时严禁借本例外绕路。
 
 ### §1.6 向下兼容（Backward Compatibility）
 
@@ -481,6 +484,8 @@ Life Index 是 agent 生态的基元层；它与 agent runtime、宿主平台的
 - ❌ 在此层维护**长期用户数据真相源**（L3 不得替代 L1/L2 的数据职责；见 §1.10 对「数据状态 vs 过程状态」的区分）
 - ❌ 创建不通过 L2 暴露的"独立能力"
 
+**受控用户授权代操例外（Delegated Human Edit / Break-Glass SOP）**：日常、高频读写与一切 CLI 报错场景仍严禁绕过 L2；仅现有 CLI 明确未覆盖的低频长尾 L1 数据修复/批改（如补填历史碎片附件图注、清理旧格式附件引用、修复损坏 frontmatter、错月迁移），且用户在当次对话中明确点名或确认授权时，宿主 Agent 方可充当用户双手按 `references/DIRECT_EDIT_SOP.md` 机械执行：先全量快照备份至 `.trash/direct-edit/<timestamp>/`（严禁任何物理删除 `rm`/`unlink`）、严禁直改黑名单文件（`alfred.md`、`user_profile.md`、`.index/`、`.life-index/index-b/`）、改后强制运行 `life-index index` 与 `life-index verify --json`（出现任何新增异常立即从快照字节级回滚）。本例外不授权 L3 持有长期真相源或新增并行写入路径。
+
 **调用对象**：L2（通过 CLI JSON 接口或 Python import）
 
 ### §2.3 L2 · CLI Core Layer（确定性原子操作）
@@ -610,6 +615,8 @@ Presentation（呈现层）：按调用方需求截断、格式化
 - ❌ 把某 runtime 私有端点 / 字段形状当通用假设硬编码，破坏跨 runtime 可移植性（违反 §1.12）
 - ❌ 将平台特异路径（WSL `/home`、`/mnt`、Windows 盘符等）写进代码而非配置（违反 §1.12）
 
+> **受控例外（Delegated Human Edit / Break-Glass SOP）**：上述反模式对日常/高频读写与一切 CLI 报错保持有效；仅现有 CLI 明确未覆盖的低频长尾 L1 数据修复/批改（如补填历史碎片附件图注、清理旧格式附件引用、修复损坏 frontmatter、错月迁移），且用户在当次对话中明确点名或确认授权时，宿主 Agent 方可充当用户双手按 `references/DIRECT_EDIT_SOP.md` 机械执行：先全量快照备份至 `.trash/direct-edit/<timestamp>/`（严禁任何物理删除 `rm`/`unlink`）、严禁直改黑名单文件（`alfred.md`、`user_profile.md`、`.index/`、`.life-index/index-b/`）、改后强制运行 `life-index index` 与 `life-index verify --json`（出现任何新增异常立即从快照字节级回滚）。该受控例外不视为违宪，也不构成任何便利旁路或并行写入路径的先例。
+
 ### §4.2 数据违宪
 
 - ❌ 用户日志内容以非 Markdown 格式存储
@@ -714,4 +721,4 @@ Presentation（呈现层）：按调用方需求截断、格式化
 
 ---
 
-*本宪章首次批准于 2026-04-23；完整修订 1–19 流水与历次 §5.2 审批档案见 [docs/CHARTER_AMENDMENTS.md](./docs/CHARTER_AMENDMENTS.md)。*
+*本宪章首次批准于 2026-04-23；完整修订 1–20 流水与历次 §5.2 审批档案见 [docs/CHARTER_AMENDMENTS.md](./docs/CHARTER_AMENDMENTS.md)。*

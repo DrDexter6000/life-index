@@ -454,6 +454,12 @@ class TestHelpContractMarkers:
 
 
 class TestHelpRegressions:
+    def test_fragment_add_help_avoids_broken_powershell_stdin_redirection(self) -> None:
+        result = _run_cli("fragment", "add", "--help")
+        assert result.returncode == 0, result.stderr
+        assert "< fragment.json" not in result.stdout
+        assert "--data-file fragment.json" in result.stdout
+
     def test_fragment_note_help_quotes_the_basis_not_the_target(self) -> None:
         result = _run_cli("fragment", "note", "--help")
         assert result.returncode == 0, result.stderr
