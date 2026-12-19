@@ -268,6 +268,30 @@ class TestEntryKindProjection:
         assert kinds["Journals/2026/03/life-index_2026-03-04_001.md"] == "journal"
         assert kinds[self.NEW_FORM_REL] == "fragment"
 
+    def test_l2_cached_search_reports_entry_kind_without_disk_reads(
+        self, mixed_archive: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from tools.lib.metadata_cache import ensure_cache_version_current
+        from tools.search_journals.l2_metadata import search_l2_metadata
+
+        ensure_cache_version_current()
+
+        reads: list[str] = []
+        orig_read_text = Path.read_text
+
+        def _spy_read_text(path: Path, *args, **kwargs):
+            if "Journals" in path.parts:
+                reads.append(str(path))
+            return orig_read_text(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", _spy_read_text)
+        response = search_l2_metadata(use_cache=True)
+
+        assert reads == []
+        kinds = self._entry_kind_by_rel_path(response["results"])
+        assert kinds["Journals/2026/03/life-index_2026-03-04_001.md"] == "journal"
+        assert kinds[self.NEW_FORM_REL] == "fragment"
+
     def test_timeline_reports_entry_kind(self, mixed_archive: Path) -> None:
         from tools.timeline.core import run_timeline
 

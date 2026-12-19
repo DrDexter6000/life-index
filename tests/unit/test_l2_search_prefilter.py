@@ -60,18 +60,20 @@ def _pre_sql_search_with_cache(
         path_fields = build_journal_path_fields(
             file_path, journals_dir=get_journals_dir(), user_data_dir=get_user_data_dir()
         )
-        results.append(
-            {
-                "date": entry["date"],
-                "title": entry.get("title", ""),
-                "kind": classify_journal_path(file_path).value,
-                "display_label": entry.get("display_label") or file_path.stem,
-                **path_fields,
-                "metadata": entry["metadata"],
-                "word_count": entry.get("word_count", 0),
-                "source": "metadata_cache",
-            }
-        )
+        item = {
+            "date": entry["date"],
+            "title": entry.get("title", ""),
+            "kind": classify_journal_path(file_path).value,
+            "display_label": entry.get("display_label") or file_path.stem,
+            **path_fields,
+            "metadata": entry["metadata"],
+            "word_count": entry.get("word_count", 0),
+            "source": "metadata_cache",
+        }
+        entry_kind = entry.get("entry_kind")
+        if entry_kind is not None:
+            item["entry_kind"] = entry_kind
+        results.append(item)
     return results
 
 

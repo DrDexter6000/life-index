@@ -160,13 +160,24 @@ def _attach_matched_in(result: dict, query: str | None) -> None:
 
 
 def _attach_entry_kind(result: dict) -> None:
-    """Attach content-aware ``entry_kind`` to returned window items (L2/L3/merged)."""
+    """Attach content-aware ``entry_kind`` to returned window items (L2/L3/merged).
+
+    Prefers the read-only metadata cache lookup (zero journal file reads); falls
+    back to parsing frontmatter only for items missing from the cache.
+    """
     from pathlib import Path
 
     from ..lib.frontmatter import parse_frontmatter
     from ..lib.journal_files import classify_entry_kind
+    from ..lib.metadata_cache import get_entry_kinds_for_keys
+    from ..lib.path_contract import build_journal_path_fields
+    from ..lib.paths import get_journals_dir, get_user_data_dir
 
-    cache: dict[str, str | None] = {}
+    pending_items: list[tuple[dict, str, str]] = []
+    cache_keys: list[str] = []
+    journals_dir = get_journals_dir()
+    user_data_dir = get_user_data_dir()
+
     for key in ("l2_results", "l3_results", "merged_results"):
         items = result.get(key)
         if not isinstance(items, list):
@@ -177,17 +188,33 @@ def _attach_entry_kind(result: dict) -> None:
             raw_path = item.get("path")
             if not isinstance(raw_path, str) or not raw_path:
                 continue
-            if raw_path not in cache:
+            norm_key = build_journal_path_fields(
+                Path(raw_path),
+                journals_dir=journals_dir,
+                user_data_dir=user_data_dir,
+            )["path"]
+            pending_items.append((item, raw_path, norm_key))
+            cache_keys.append(norm_key)
+
+    if not pending_items:
+        return
+
+    cached_kinds = get_entry_kinds_for_keys(cache_keys)
+    disk_cache: dict[str, str | None] = {}
+    for item, raw_path, norm_key in pending_items:
+        entry_kind = cached_kinds.get(norm_key)
+        if entry_kind is None:
+            if raw_path not in disk_cache:
                 file_path = Path(raw_path)
                 try:
                     content = file_path.read_text(encoding="utf-8")
                     metadata, _ = parse_frontmatter(content)
-                    cache[raw_path] = classify_entry_kind(file_path, metadata)
+                    disk_cache[raw_path] = classify_entry_kind(file_path, metadata)
                 except (OSError, UnicodeDecodeError):
-                    cache[raw_path] = None
-            entry_kind = cache[raw_path]
-            if entry_kind is not None:
-                item["entry_kind"] = entry_kind
+                    disk_cache[raw_path] = None
+            entry_kind = disk_cache[raw_path]
+        if entry_kind is not None:
+            item["entry_kind"] = entry_kind
 
 
 def _apply_presentation_layer(result: dict, *, limit: int | None, offset: int = 0) -> None:
