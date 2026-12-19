@@ -8,8 +8,10 @@ from typing import Any
 
 from .registry import (
     CAPABILITY_REGISTRY,
+    AttachmentInspectParams,
     CapabilityDefinition,
     CapabilityParams,
+    FragmentAddParams,
     HealthParams,
     JournalGetParams,
     SearchParams,
@@ -24,9 +26,20 @@ class InvalidParameters(ValueError):
     """Raised before Core execution for malformed typed channel parameters."""
 
 
+def validate_params(
+    method_id: str,
+    params: CapabilityParams | Mapping[str, Any],
+) -> CapabilityParams:
+    """Validate one registered method's typed parameters without running Core."""
+    capability = CAPABILITY_REGISTRY.get(method_id)
+    if capability is None:
+        raise MethodNotAllowed(f"Method not allowed: {method_id}")
+    return _coerce_params(capability, params)
+
+
 def dispatch(
     method_id: str,
-    params: CapabilityParams | dict[str, Any],
+    params: CapabilityParams | Mapping[str, Any],
     *,
     emit_validation_trace: bool = True,
 ) -> dict[str, Any]:
@@ -60,7 +73,7 @@ def _emit_validation_trace(capability: CapabilityDefinition, result: dict[str, A
 
 def _coerce_params(
     capability: CapabilityDefinition,
-    params: CapabilityParams | dict[str, Any],
+    params: CapabilityParams | Mapping[str, Any],
 ) -> CapabilityParams:
     """Validate a mapping into the one registered typed parameter object."""
     expected_type = capability.params_type
@@ -69,6 +82,8 @@ def _coerce_params(
     else:
         if not isinstance(params, Mapping):
             raise InvalidParameters(f"{capability.method_id} parameters must be an object.")
+        if any(not isinstance(key, str) for key in params):
+            raise InvalidParameters(f"{capability.method_id} parameter names must be strings.")
         allowed = {field.name for field in fields(expected_type)}
         unknown = sorted(set(params) - allowed)
         if unknown:
@@ -87,6 +102,11 @@ def _coerce_params(
         return typed
     if isinstance(typed, SearchParams):
         _validate_search(typed)
+        return typed
+    if isinstance(typed, AttachmentInspectParams):
+        return _validate_attachment_inspect(typed)
+    if isinstance(typed, FragmentAddParams):
+        _validate_fragment_add(typed)
         return typed
     raise InvalidParameters(f"Unsupported typed parameters for {capability.method_id}.")
 
@@ -144,6 +164,71 @@ def _validate_search(params: SearchParams) -> None:
             raise InvalidParameters(f"search {field_name} must be a number.")
 
 
+def _validate_attachment_inspect(
+    params: AttachmentInspectParams,
+) -> AttachmentInspectParams:
+    if not isinstance(params.paths, (list, tuple)) or not params.paths:
+        raise InvalidParameters("attachment.inspect paths must be a non-empty array of strings.")
+    if any(not isinstance(item, str) for item in params.paths):
+        raise InvalidParameters("attachment.inspect paths must be an array of strings.")
+    if isinstance(params.limit, bool) or not isinstance(params.limit, int) or params.limit <= 0:
+        raise InvalidParameters("attachment.inspect limit must be a positive integer.")
+    return AttachmentInspectParams(paths=tuple(params.paths), limit=params.limit)
+
+
+def _validate_fragment_add(params: FragmentAddParams) -> None:
+    if not isinstance(params.text, str):
+        raise InvalidParameters("fragment.add text must be a string.")
+    for field_name in ("expressed_at", "date", "location", "weather"):
+        value = getattr(params, field_name)
+        if value is not None and not isinstance(value, str):
+            raise InvalidParameters(f"fragment.add {field_name} must be a string or null.")
+    for field_name in ("occurred", "source", "place"):
+        value = getattr(params, field_name)
+        if value is None:
+            continue
+        if not isinstance(value, dict):
+            raise InvalidParameters(f"fragment.add {field_name} must be an object or null.")
+        if any(not isinstance(key, str) for key in value):
+            raise InvalidParameters(f"fragment.add {field_name} must use string keys.")
+    for field_name in ("reply_to", "attachments"):
+        value = getattr(params, field_name)
+        if value is not None and (
+            not isinstance(value, (list, tuple))
+            or any(not isinstance(item, dict) for item in value)
+        ):
+            raise InvalidParameters(
+                f"fragment.add {field_name} must be an array of objects or null."
+            )
+        if value is not None and any(
+            not isinstance(key, str) for item in value for key in item
+        ):
+            raise InvalidParameters(f"fragment.add {field_name} items must use string keys.")
+    if not isinstance(params.compact, bool):
+        raise InvalidParameters("fragment.add compact must be a boolean.")
+
+
+def _fragment_add_payload(params: FragmentAddParams) -> dict[str, Any]:
+    payload: dict[str, Any] = {"text": params.text}
+    for field_name in (
+        "expressed_at",
+        "date",
+        "occurred",
+        "source",
+        "location",
+        "place",
+        "weather",
+    ):
+        value = getattr(params, field_name)
+        if value is not None:
+            payload[field_name] = value
+    for field_name in ("reply_to", "attachments"):
+        value = getattr(params, field_name)
+        if value is not None:
+            payload[field_name] = [dict(item) for item in value]
+    return payload
+
+
 def _dispatch_registered(
     capability: CapabilityDefinition,
     params: CapabilityParams,
@@ -187,4 +272,14 @@ def _dispatch_registered(
             offset=params.offset,
             source_safe=True,
         )
+    if capability.method_id == "attachment.inspect":
+        from tools.attachment.__main__ import run_attachment_inspect
+
+        assert isinstance(params, AttachmentInspectParams)
+        return run_attachment_inspect(params.paths, limit=params.limit)
+    if capability.method_id == "fragment.add":
+        from tools.fragment.__main__ import run_fragment_add
+
+        assert isinstance(params, FragmentAddParams)
+        return run_fragment_add(_fragment_add_payload(params), compact=params.compact)
     raise MethodNotAllowed(f"Method not allowed: {capability.method_id}")

@@ -95,9 +95,52 @@ def _compact_add_payload(result: Dict[str, Any], stored_text: str) -> Dict[str, 
     return compact
 
 
+def _is_compact_eligible(result: Dict[str, Any]) -> bool:
+    """Healthy commit or clean dedupe is eligible for the lean envelope."""
+    return (
+        result.get("success") is True
+        and result.get("write_outcome") == "success"
+        and result.get("dedupe_check") != "incomplete"
+    )
+
+
+def run_fragment_add(
+    payload: Dict[str, Any],
+    *,
+    compact: bool = False,
+) -> Dict[str, Any]:
+    """Run the canonical fragment add operation without CLI formatting.
+
+    Shared application seam for the direct CLI and transport projections.
+    Calls ``ensure_dirs()`` and ``add_fragment(payload)`` and preserves the
+    full result envelope. When ``compact`` is true and the write committed
+    healthily, returns the lean confirmation envelope with the exact stored
+    text echo; errors, degraded writes, and incomplete dedupe checks always
+    keep the full diagnostic envelope.
+    """
+    from .core import _normalize_text_form, add_fragment
+
+    try:
+        ensure_dirs()
+    except OSError as exc:
+        return create_error_response(
+            ErrorCode.WRITE_FAILED,
+            str(exc),
+            suggestion=(
+                "resolve the filesystem error, then retry fragment add; "
+                "existing files were not modified"
+            ),
+        )
+    result = add_fragment(payload)
+    if compact and _is_compact_eligible(result):
+        raw_text = payload.get("text") if isinstance(payload, dict) else None
+        stored_text = _normalize_text_form(raw_text) if isinstance(raw_text, str) else ""
+        return _compact_add_payload(result, stored_text)
+    return result
+
+
 def _cmd_add(args: argparse.Namespace) -> int:
     """Execute fragment add."""
-    ensure_dirs()
     try:
         data = _load_payload(args)
     except json.JSONDecodeError as exc:
@@ -122,22 +165,13 @@ def _cmd_add(args: argparse.Namespace) -> int:
         )
         return 1
 
-    from .core import _normalize_text_form, add_fragment
-
-    result = add_fragment(data)
-    if (
-        getattr(args, "compact", False)
-        and result.get("success") is True
-        and result.get("write_outcome") == "success"
-        and result.get("dedupe_check") != "incomplete"
-    ):
-        # Healthy commit or clean dedupe: the lean confirmation. The stored
-        # text is echoed exactly as stored, so the host can immediately
-        # confirm e.g. Chinese text was not mangled. A clean dedupe stores
-        # nothing and only succeeds when the stored body equals this text.
-        raw_text = data.get("text") if isinstance(data, dict) else None
-        stored_text = _normalize_text_form(raw_text) if isinstance(raw_text, str) else ""
-        _print_payload(_compact_add_payload(result, stored_text))
+    compact = getattr(args, "compact", False)
+    result = run_fragment_add(data, compact=compact)
+    if compact and _is_compact_eligible(result):
+        # Healthy commit or clean dedupe: the lean confirmation without
+        # hitchhiking events. The stored text is echoed exactly as stored, so
+        # the host can immediately confirm e.g. Chinese text was not mangled.
+        _print_payload(result)
     else:
         # Errors and degraded writes always carry the full diagnostics.
         _emit_json(result)

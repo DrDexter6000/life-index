@@ -31,7 +31,8 @@
 ### Platform runtime status
 
 Direct CLI/Core is the canonical public route. An optional, lazily loaded
-generic MCP projection exposes exactly `health`, `journal.get`, and `search`;
+generic MCP projection exposes exactly `health`, `journal.get`, `search`,
+`attachment.inspect`, and `fragment.add`;
 it is generated from the closed registry, remains removable and
 non-authoritative, and never replaces the direct CLI/Core route. The current
 bridge is non-Core and GUI-owned.
@@ -430,7 +431,7 @@ ADR-004 禁止的是“把 MCP 当作新的产品接口或并行数据路径来�
 4. It adds **zero new write path**: writes must pass through the same CLI command, lock, validation, audit, and data-boundary logic as direct CLI use.
 5. **CLI remains the authority**: MCP may describe or invoke CLI tools, but must not become the contract owner for schemas, behavior, or persistence.
 
-Therefore the existing `tools/mcp_discovery` discovery stub remains constitutional: it is static, read-only, and does not touch user data. It is separate from the implemented optional `tools.mcp_projection` stdio transport. That generic projection derives its exact `health`, `journal.get`, and `search` surface from `CAPABILITY_REGISTRY`, calls the canonical Core application functions, and has no independent schema or semantic authority. `search` is read authority with only the rebuildable `.index` derived-state allowance. No D5 hand-written newline JSON-RPC server is present; the optional official SDK owns stdio lifecycle. Any MCP implementation that diverges from CLI behavior, owns schemas independently, directly reads/writes the journal data directory, or adds in-tool reasoning/orchestration falls under CHARTER §4.1 “parallel interface” risk.
+Therefore the existing `tools/mcp_discovery` discovery stub remains constitutional: it is static, read-only, and does not touch user data. It is separate from the implemented optional `tools.mcp_projection` stdio transport. That generic projection derives its exact `health`, `journal.get`, `search`, `attachment.inspect`, and `fragment.add` surface from `CAPABILITY_REGISTRY`, calls the canonical Core application functions, and has no independent schema or semantic authority. `search` is read authority with only the rebuildable `.index` derived-state allowance. `attachment.inspect` is physically read-only EXIF/metadata probing with no derived-state write. `fragment.add` passes through the canonical fragment write/lock/staging/index path, including create-only publication and best-effort `.index` write-through, with zero parallel write semantics. No D5 hand-written newline JSON-RPC server is present; the optional official SDK owns stdio lifecycle. Any MCP implementation that diverges from CLI behavior, owns schemas independently, directly reads/writes the journal data directory, or adds in-tool reasoning/orchestration falls under CHARTER §4.1 “parallel interface” risk.
 
 ### ADR-005: AGPL-3.0-only distribution
 

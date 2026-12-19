@@ -10,13 +10,14 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from types import MappingProxyType
-from typing import Literal, TypeAlias
+from typing import Any, Literal, TypeAlias
 
 
 class OperationClass(str, Enum):
-    """The only operation class admitted for this initial channel."""
+    """The operation classes admitted for this closed channel."""
 
     READ = "read"
+    WRITE = "write"
 
 
 class DerivedStateEffect(str, Enum):
@@ -115,7 +116,137 @@ class SearchParams:
     offset: int = field(default=0, metadata={"description": "Zero-based result offset."})
 
 
-CapabilityParams: TypeAlias = HealthParams | JournalGetParams | SearchParams
+@dataclass(frozen=True)
+class AttachmentInspectParams:
+    """Typed read-only inputs accepted by the channel attachment.inspect method."""
+
+    paths: tuple[str, ...] = field(
+        metadata={
+            "description": (
+                "One or more archived attachment refs (attachments/...), local "
+                "file paths, or local directory paths inspected non-recursively."
+            )
+        },
+    )
+    limit: int = field(
+        default=50,
+        metadata={
+            "description": (
+                "Batch-mode cap: maximum number of files to inspect (positive "
+                "integer, default 50); extra candidates are counted, not inspected."
+            )
+        },
+    )
+
+
+@dataclass(frozen=True)
+class FragmentAddParams:
+    """Typed inputs accepted by the channel fragment.add method.
+
+    Mirrors the canonical ``fragment add`` payload fields one-for-one plus the
+    transport-neutral ``compact`` envelope switch.
+    """
+
+    text: str = field(
+        metadata={
+            "description": (
+                "The user's own words; LF endings, boundary whitespace trimmed, "
+                "nothing else changed; empty after trimming is refused."
+            )
+        }
+    )
+    expressed_at: str | None = field(
+        default=None,
+        metadata={
+            "description": (
+                "ISO 8601 date-time with a UTC offset (real calendar); "
+                "default: now in the machine zone."
+            )
+        },
+    )
+    date: str | None = field(
+        default=None,
+        metadata={
+            "description": (
+                "Explicit archive calendar date (YYYY-MM-DD) or wall-clock "
+                "date-time (YYYY-MM-DDTHH:MM[:SS], optional offset ignored for "
+                "wall clock); defaults to expressed_at's wall clock; controls "
+                "Journals/YYYY/MM/ and attachments/YYYY/MM/ filing."
+            )
+        },
+    )
+    occurred: dict[str, Any] | None = field(
+        default=None,
+        metadata={
+            "description": (
+                "The real-world time the words refer to: {from, to, precision} "
+                "with precision one of year|month|day|time."
+            )
+        },
+    )
+    source: dict[str, Any] | None = field(
+        default=None,
+        metadata={
+            "description": (
+                "Where the words came from (channel, input, persona, message_id); "
+                "channel + message_id turn on dedupe."
+            )
+        },
+    )
+    location: str | None = field(
+        default=None,
+        metadata={"description": "One line of location text; never defaulted."},
+    )
+    place: dict[str, Any] | None = field(
+        default=None,
+        metadata={
+            "description": (
+                "Coordinates of the moment: {lat, lon, from, observed_at?, "
+                "carried_from?} with from one of device|stated|carried."
+            )
+        },
+    )
+    weather: str | None = field(
+        default=None,
+        metadata={"description": "One line of weather text; never looked up."},
+    )
+    reply_to: tuple[dict[str, Any], ...] | None = field(
+        default=None,
+        metadata={
+            "description": (
+                "What these words answer; each entry is exactly one of the id "
+                "form {id, version?, quote?} or the prompt form {prompt, by?}."
+            )
+        },
+    )
+    attachments: tuple[dict[str, Any], ...] | None = field(
+        default=None,
+        metadata={
+            "description": (
+                "Local files to copy in: {source_path, description?}; a "
+                "source_url entry is refused (never any network)."
+            )
+        },
+    )
+    compact: bool = field(
+        default=False,
+        metadata={
+            "description": (
+                "Lean success envelope: only the confirmation fields plus the "
+                "exact stored text (stored_text); errors and degraded writes "
+                "always return the full diagnostic envelope."
+            )
+        },
+    )
+
+
+CapabilityParams: TypeAlias = (
+    HealthParams
+    | JournalGetParams
+    | SearchParams
+    | AttachmentInspectParams
+    | FragmentAddParams
+)
 
 
 @dataclass(frozen=True)
@@ -183,6 +314,36 @@ CAPABILITY_REGISTRY: Mapping[str, CapabilityDefinition] = MappingProxyType(
             derived_state_paths=(".index",),
             derived_state_rebuildable=True,
             idempotent=False,
+        ),
+        "attachment.inspect": CapabilityDefinition(
+            method_id="attachment.inspect",
+            description=(
+                "Probe EXIF/metadata for archived attachments, local image files, or "
+                "local directories (non-recursive batch). Logical read over archived "
+                "and local paths; it is physically read-only and performs no "
+                "derived-state write."
+            ),
+            params_type=AttachmentInspectParams,
+            operation_class=OperationClass.READ,
+            derived_state_effect=DerivedStateEffect.NONE,
+        ),
+        "fragment.add": CapabilityDefinition(
+            method_id="fragment.add",
+            description=(
+                "Commit the user's own words as a canonical create-only fragment under "
+                "`Journals/` (plus optional staged local `attachments/`), with "
+                "best-effort write-through to rebuildable `.index` derived state, "
+                "identical to `life-index fragment add`. It never overwrites or deletes "
+                "existing files, uses no network or LLM, and owns no intelligence."
+            ),
+            params_type=FragmentAddParams,
+            operation_class=OperationClass.WRITE,
+            derived_state_effect=DerivedStateEffect.INDEX_REFRESH,
+            derived_state_paths=(".index",),
+            derived_state_rebuildable=True,
+            destructive=False,
+            idempotent=False,
+            open_world=False,
         ),
     }
 )

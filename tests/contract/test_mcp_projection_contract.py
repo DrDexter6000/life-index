@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import json
 from dataclasses import fields
 from hashlib import sha256
 from importlib.metadata import PackageNotFoundError, version
@@ -45,6 +46,60 @@ def _seed_journal(data_dir: Path) -> str:
         encoding="utf-8",
     )
     return journal_path.relative_to(data_dir).as_posix()
+
+
+def _make_probe_photo(path: Path) -> Path:
+    from PIL import Image
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    exif = Image.Exif()
+    exif[271] = "Apple"
+    exif[272] = "iPhone 15 Pro"
+    exif.get_ifd(0x8769)[36867] = "2026:09:08 18:45:00"
+    exif.get_ifd(0x8769)[0x9011] = "+08:00"
+    gps_ifd = exif.get_ifd(0x8825)
+    gps_ifd[1] = "N"
+    gps_ifd[2] = (29.0, 33.0, 45.0)
+    gps_ifd[3] = "E"
+    gps_ifd[4] = (106.0, 33.0, 12.0)
+    Image.new("RGB", (24, 32), (10, 20, 30)).save(path, format="JPEG", exif=exif.tobytes())
+    return path
+
+
+def _call_tool_json(server: Any, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    result = asyncio.run(server.call_tool(name, arguments))
+    if isinstance(result, tuple):
+        result = result[0]
+    assert isinstance(result, list) and result
+    text = result[0].text
+    assert isinstance(text, str)
+    return json.loads(text)
+
+
+def _roundtrip_call_tool(server: Any, name: str, arguments: dict[str, Any]) -> Any:
+    from mcp.shared.memory import create_connected_server_and_client_session
+
+    async def call() -> Any:
+        async with create_connected_server_and_client_session(server) as client:
+            return await client.call_tool(name, arguments)
+
+    return asyncio.run(call())
+
+
+def _call_tool_result_json(result: Any) -> dict[str, Any]:
+    assert result.isError is False
+    content = result.content
+    assert content
+    text = content[0].text
+    assert isinstance(text, str)
+    return json.loads(text)
+
+
+def _fragment_files(data_dir: Path) -> list[Path]:
+    journals = data_dir / "Journals"
+    if not journals.exists():
+        return []
+    return sorted(journals.rglob("life-index_*.md"))
 
 
 def _snapshot(root: Path) -> dict[str, str]:
@@ -92,9 +147,27 @@ def test_projection_exposes_only_registry_tools_with_registry_owned_metadata() -
             "idempotentHint": CAPABILITY_REGISTRY["search"].idempotent,
             "openWorldHint": False,
         },
+        "attachment.inspect": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": CAPABILITY_REGISTRY["attachment.inspect"].idempotent,
+            "openWorldHint": False,
+        },
+        "fragment.add": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": CAPABILITY_REGISTRY["fragment.add"].idempotent,
+            "openWorldHint": False,
+        },
     }
 
-    assert set(tools) == {"health", "journal.get", "search"}
+    assert set(tools) == {
+        "health",
+        "journal.get",
+        "search",
+        "attachment.inspect",
+        "fragment.add",
+    }
     for method_id, capability in CAPABILITY_REGISTRY.items():
         tool = tools[method_id]
         assert tool.description == capability.description
@@ -110,6 +183,45 @@ def test_projection_exposes_only_registry_tools_with_registry_owned_metadata() -
     search = CAPABILITY_REGISTRY["search"]
     assert tools["search"].description == search.description
     assert "may refresh only rebuildable `.index` derived state" in search.description
+
+    inspect_schema = tools["attachment.inspect"].inputSchema
+    assert inspect_schema["required"] == ["paths"]
+    inspect_properties = inspect_schema["properties"]
+    assert inspect_properties["paths"]["type"] == "array"
+    assert inspect_properties["paths"]["items"]["type"] == "string"
+    assert inspect_properties["limit"]["type"] == "integer"
+    assert inspect_properties["limit"]["default"] == 50
+    assert "limit" not in inspect_schema["required"]
+
+    fragment_schema = tools["fragment.add"].inputSchema
+    assert fragment_schema["required"] == ["text"]
+    fragment_properties = fragment_schema["properties"]
+    assert fragment_properties["text"]["type"] == "string"
+    assert fragment_properties["compact"]["type"] == "boolean"
+    assert fragment_properties["compact"]["default"] is False
+    for field_name in ("occurred", "source", "place"):
+        schema_types = {
+            option.get("type")
+            for option in fragment_properties[field_name].get("anyOf", [])
+        }
+        assert {"object", "null"} <= schema_types
+    for field_name in ("reply_to", "attachments"):
+        options = fragment_properties[field_name].get("anyOf", [])
+        array_options = [option for option in options if option.get("type") == "array"]
+        assert array_options and array_options[0]["items"]["type"] == "object"
+    for optional_field in (
+        "expressed_at",
+        "date",
+        "occurred",
+        "source",
+        "location",
+        "place",
+        "weather",
+        "reply_to",
+        "attachments",
+        "compact",
+    ):
+        assert optional_field not in fragment_schema["required"]
 
 
 @pytest.mark.usefixtures("optional_mcp_sdk")
@@ -171,6 +283,210 @@ def test_mcp_search_can_refresh_only_index_and_never_validation_trace(
 
 
 @pytest.mark.usefixtures("optional_mcp_sdk")
+def test_mcp_attachment_inspect_single_and_batch_never_writes(
+    isolated_data_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tools.mcp_projection.server import create_mcp_server
+
+    photo = _make_probe_photo(tmp_path / "local-photos" / "a.jpg")
+    folder = photo.parent
+    _make_probe_photo(folder / "b.jpg")
+    archived = isolated_data_dir / "attachments" / "2026" / "09" / "archived.jpg"
+    archived.parent.mkdir(parents=True)
+    archived.write_bytes(photo.read_bytes())
+    trace_path = tmp_path / "external-trace" / "tool-calls.jsonl"
+    monkeypatch.setenv("LIFE_INDEX_VALIDATION_MODE", "1")
+    monkeypatch.setenv("LIFE_INDEX_TOOL_CALL_LOG", str(trace_path))
+    before = _snapshot(isolated_data_dir)
+    server = create_mcp_server()
+
+    single = _call_tool_json(
+        server,
+        "attachment.inspect",
+        {"paths": ["attachments/2026/09/archived.jpg"]},
+    )
+    assert single["success"] is True
+    assert single["schema_version"] == "m18.attachment-inspect.v1"
+    assert single["data"]["exif"]["capture_time_iso"] == "2026-09-08T18:45:00"
+
+    batch = _call_tool_json(server, "attachment.inspect", {"paths": [str(folder)]})
+    assert batch["success"] is True
+    assert batch["schema_version"] == "m18.attachment-inspect-batch.v1"
+    assert [Path(item["path"]).name for item in batch["data"]["items"]] == ["a.jpg", "b.jpg"]
+    assert _snapshot(isolated_data_dir) == before
+    assert not trace_path.exists()
+
+
+@pytest.mark.usefixtures("optional_mcp_sdk")
+def test_mcp_fragment_add_compact_commits_verbatim_chinese_with_attachment_exif(
+    isolated_data_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tools.lib.frontmatter import parse_frontmatter
+    from tools.mcp_projection.server import create_mcp_server
+
+    photo = _make_probe_photo(tmp_path / "photos" / "kangding.jpg")
+    trace_path = tmp_path / "external-trace" / "tool-calls.jsonl"
+    monkeypatch.setenv("LIFE_INDEX_VALIDATION_MODE", "1")
+    monkeypatch.setenv("LIFE_INDEX_TOOL_CALL_LOG", str(trace_path))
+    server = create_mcp_server()
+    text = '她说："今天康定下雨了"'
+
+    result = _call_tool_json(
+        server,
+        "fragment.add",
+        {
+            "text": text,
+            "date": "2026-09-08",
+            "expressed_at": "2026-09-08T18:50:00+08:00",
+            "attachments": [{"source_path": str(photo)}],
+            "compact": True,
+        },
+    )
+
+    assert result["success"] is True
+    assert result["write_outcome"] == "success"
+    assert result["deduplicated"] is False
+    assert result["date"] == "2026-09-08"
+    assert result["stored_text"] == text
+    assert len(result["attachments"]) == 1
+    assert result["attachment_exif"][0]["exif"]["capture_time"] == "2026-09-08T18:45:00+08:00"
+    journal_path = isolated_data_dir / result["rel_path"]
+    assert journal_path.is_file()
+    metadata, body = parse_frontmatter(journal_path.read_text(encoding="utf-8"))
+    assert body == text
+    assert metadata["kind"] == "fragment"
+    assert metadata["attachments"][0]["exif"]["capture_time"] == "2026-09-08T18:45:00+08:00"
+    staged = isolated_data_dir / "attachments" / "2026" / "09" / "kangding.jpg"
+    assert staged.is_file()
+    assert staged.read_bytes() == photo.read_bytes()
+    assert not trace_path.exists()
+
+
+@pytest.mark.parametrize(
+    ("method_id", "arguments", "expected_fragment"),
+    [
+        (
+            "fragment.add",
+            {"text": "should not commit", "content": "extra"},
+            "unsupported parameter",
+        ),
+        (
+            "fragment.add",
+            {"text": "should not commit", "compact": "false"},
+            "compact must be a boolean",
+        ),
+        (
+            "fragment.add",
+            {"text": "should not commit", "compact": None},
+            "compact must be a boolean",
+        ),
+        (
+            "attachment.inspect",
+            {"paths": '["a.jpg"]'},
+            "non-empty array of strings",
+        ),
+        (
+            "attachment.inspect",
+            {"paths": ["a.jpg"], "limit": True},
+            "positive integer",
+        ),
+    ],
+)
+@pytest.mark.usefixtures("optional_mcp_sdk")
+def test_mcp_strict_validation_rejects_before_coercion_and_writes_nothing(
+    isolated_data_dir: Path,
+    method_id: str,
+    arguments: dict[str, Any],
+    expected_fragment: str,
+) -> None:
+    from mcp.server.fastmcp.exceptions import ToolError
+    from tools.mcp_projection.server import create_mcp_server
+
+    server = create_mcp_server()
+
+    with pytest.raises(ToolError) as exc_info:
+        asyncio.run(server.call_tool(method_id, arguments))
+    assert expected_fragment in str(exc_info.value)
+
+    roundtrip = _roundtrip_call_tool(server, method_id, arguments)
+    assert roundtrip.isError is True
+    assert roundtrip.content
+    assert expected_fragment in roundtrip.content[0].text
+
+    assert _fragment_files(isolated_data_dir) == []
+
+
+@pytest.mark.usefixtures("optional_mcp_sdk")
+def test_mcp_fragment_add_preserves_json_looking_strings_verbatim(
+    isolated_data_dir: Path,
+) -> None:
+    from tools.lib.frontmatter import parse_frontmatter
+    from tools.mcp_projection.server import create_mcp_server
+
+    server = create_mcp_server()
+    base_payload = {
+        "date": "2026-05-15",
+        "expressed_at": "2026-05-15T09:30:00+08:00",
+        "location": "{}",
+        "weather": '["sunny"]',
+    }
+    direct = _call_tool_json(
+        server,
+        "fragment.add",
+        {
+            **base_payload,
+            "text": "direct literal strings",
+            "source": {"channel": "mcp", "message_id": "literal-1"},
+        },
+    )
+    roundtrip = _call_tool_result_json(
+        _roundtrip_call_tool(
+            server,
+            "fragment.add",
+            {
+                **base_payload,
+                "text": "roundtrip literal strings",
+                "source": {"channel": "mcp", "message_id": "literal-2"},
+            },
+        )
+    )
+    for result in (direct, roundtrip):
+        assert result["success"] is True
+        metadata, _body = parse_frontmatter(
+            (isolated_data_dir / result["rel_path"]).read_text(encoding="utf-8")
+        )
+        assert metadata["location"] == "{}"
+        assert metadata["weather"] == '["sunny"]'
+
+
+@pytest.mark.usefixtures("optional_mcp_sdk")
+def test_mcp_attachment_inspect_enforces_validation_mode_data_dir_on_absolute_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tools.mcp_projection.server import create_mcp_server
+
+    photo = _make_probe_photo(tmp_path / "absolute-photo.jpg")
+    monkeypatch.setenv("LIFE_INDEX_VALIDATION_MODE", "1")
+    monkeypatch.delenv("LIFE_INDEX_DATA_DIR", raising=False)
+    server = create_mcp_server()
+
+    direct = _call_tool_json(server, "attachment.inspect", {"paths": [str(photo)]})
+    assert direct["success"] is False
+    assert direct["error"]["code"] == "ATTACHMENT_DATA_DIR_INVALID"
+
+    roundtrip = _call_tool_result_json(
+        _roundtrip_call_tool(server, "attachment.inspect", {"paths": [str(photo)]})
+    )
+    assert roundtrip["success"] is False
+    assert roundtrip["error"]["code"] == "ATTACHMENT_DATA_DIR_INVALID"
+
+
+@pytest.mark.usefixtures("optional_mcp_sdk")
 def test_projection_has_no_resources_or_prompts() -> None:
     from tools.mcp_projection.server import create_mcp_server
 
@@ -209,9 +525,10 @@ def test_projection_rejects_a_forbidden_tool_before_dispatch(monkeypatch) -> Non
     import tools.mcp_projection.server as projection
 
     def fail_if_called(*_args, **_kwargs):
-        raise AssertionError("forbidden MCP tool reached dispatcher")
+        raise AssertionError("forbidden MCP tool reached validation or dispatcher")
 
     monkeypatch.setattr(projection, "dispatch", fail_if_called)
+    monkeypatch.setattr(projection, "validate_params", fail_if_called)
     server = projection.create_mcp_server()
 
     with pytest.raises(Exception, match="Unknown tool"):

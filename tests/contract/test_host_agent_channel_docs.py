@@ -12,9 +12,10 @@ def test_public_docs_describe_the_closed_generic_projection() -> None:
     architecture = (REPO_ROOT / "docs" / "ARCHITECTURE.md").read_text(encoding="utf-8")
     skill = (REPO_ROOT / "SKILL.md").read_text(encoding="utf-8")
 
-    for method_id in ("health", "journal.get", "search"):
+    for method_id in ("health", "journal.get", "search", "attachment.inspect", "fragment.add"):
         assert method_id in api
         assert method_id in architecture
+        assert method_id in skill
     assert "CAPABILITY_REGISTRY" in api
     assert "mcp==1.27.2" in api
     assert "python -m tools.mcp_projection" in api
@@ -23,9 +24,16 @@ def test_public_docs_describe_the_closed_generic_projection() -> None:
     assert "readOnlyHint" in api
     assert "destructiveHint" in api
     assert "openWorldHint" in api
+    assert "| `attachment.inspect` | `read` | `true` |" in api
+    assert "| `fragment.add` | `write` | `false` |" in api
     assert "`health` and `journal.get` declare `readOnlyHint=true`" in api
+    assert "`attachment.inspect` also declares `readOnlyHint=true`" in api
     assert "`search` remains a logical `read`, but its MCP `readOnlyHint=false`" in api
+    assert "`fragment.add` remains a logical `write` with MCP `readOnlyHint=false`" in api
     assert "only allowed effect is a refresh of rebuildable `.index` derived state" in api
+    assert "`attachment.inspect` is physically read-only and performs no derived-state" in api
+    assert "`fragment.add` is a canonical create-only fragment commit" in api
+    assert "zero parallel write semantics" in api
     assert "Every method declares `destructiveHint=false` and `openWorldHint=false`" in api
     assert "validation-only tool-call trace" in api
     assert "not an MCP capability effect" in api
@@ -34,6 +42,25 @@ def test_public_docs_describe_the_closed_generic_projection() -> None:
     assert "overlaps the data directory is rejected before it can create source state" in api
     assert "Codex is the first consumer" in skill
     assert "not yet implemented" not in skill
+    assert (
+        "Its closed `CAPABILITY_REGISTRY` exposes `health`, `journal.get`, `search`, "
+        "`attachment.inspect`, and `fragment.add`" in skill
+    )
+    assert "`attachment.inspect` is physically read-only" in skill
+    assert "`fragment.add` passes through the same canonical fragment write path as direct CLI" in (
+        skill
+    )
+    assert "直接调用 MCP `fragment.add`（批量带 `compact: true`）和 `attachment.inspect`" in skill
+    assert "零 shell 引号或临时文件" in skill
+    assert "本地文件/目录路径请传绝对路径" in skill
+    assert "相对本地路径按 MCP 服务工作目录解析" in skill
+    assert "归档 `attachments/...` 引用仍按已配置数据目录解析" in skill
+    assert "否则用直接 CLI 加 UTF-8 `--data-file`" in skill
     assert "tools.mcp_projection" in architecture
     assert "CAPABILITY_REGISTRY" in architecture
+    assert "`attachment.inspect` is physically read-only EXIF/metadata probing" in architecture
+    assert "`fragment.add` passes through the canonical fragment write/lock/staging/index path" in (
+        architecture
+    )
+    assert "zero parallel write semantics" in architecture
     assert "No D5 hand-written newline JSON-RPC server" in architecture

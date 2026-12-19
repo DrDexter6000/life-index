@@ -201,7 +201,8 @@ EXPECTED_CURRENT_TARGET_STATUS = """
 ### Platform runtime status
 
 Direct CLI/Core is the canonical public route. An optional, lazily loaded
-generic MCP projection exposes exactly `health`, `journal.get`, and `search`;
+generic MCP projection exposes exactly `health`, `journal.get`, `search`,
+`attachment.inspect`, and `fragment.add`;
 it is generated from the closed registry, remains removable and
 non-authoritative, and never replaces the direct CLI/Core route. The current
 bridge is non-Core and GUI-owned.
@@ -457,7 +458,7 @@ EXPECTED_HOST_AGENT_ROUTING = "\n".join(
         "- For journal writes, the Host Agent translates natural-language intent into structured CLI arguments before calling Core.",  # noqa: E501
         "- Core calls remain deterministic; Core does not plan, reason, orchestrate, interpret, or synthesize.",  # noqa: E501
         "- Non-empty trimmed structured `location` and `weather` are authoritative. Core uses defaults only for corresponding blank/missing fields and never parses body marker lines (`地点` / `位置` / `location` / `天气` / `weather`) as metadata; those lines remain verbatim ordinary content.",  # noqa: E501
-        "- Gateway is an optional implemented generic typed 1:1 projection under #164. Its closed `CAPABILITY_REGISTRY` exposes only read `health`, `journal.get`, and `search`; `search` may refresh only rebuildable `.index` state. It is not a second semantic API and owns no intelligence.",  # noqa: E501
+        "- Gateway is an optional implemented generic typed 1:1 projection under #164. Its closed `CAPABILITY_REGISTRY` exposes `health`, `journal.get`, `search`, `attachment.inspect`, and `fragment.add`; `search` may refresh only rebuildable `.index` state, `attachment.inspect` is physically read-only, and `fragment.add` passes through the same canonical fragment write path as direct CLI. It is not a second semantic API and owns no intelligence.",  # noqa: E501
         "- Codex is the first consumer, not a source of Codex-specific semantics. The optional MCP projection is removable, uses the existing data-directory boundary, and never replaces the direct CLI core route.",  # noqa: E501
     )
 )
@@ -958,7 +959,10 @@ def test_authority_surfaces_distinguish_current_behavior_from_ratified_target() 
     )
     current_target_flat = " ".join(current_target_block.split())
     assert "Direct CLI/Core is the canonical public route." in current_target_flat
-    assert "exposes exactly `health`, `journal.get`, and `search`" in current_target_flat
+    assert (
+        "exposes exactly `health`, `journal.get`, `search`, `attachment.inspect`, "
+        "and `fragment.add`" in current_target_flat
+    )
     assert "remains removable and non-authoritative" in current_target_flat
     assert "never replaces the direct CLI/Core route" in current_target_flat
     assert "bridge is non-Core and GUI-owned" in current_target_flat

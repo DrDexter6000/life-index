@@ -9,13 +9,19 @@ import hashlib
 import json
 import re
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import quote
 
 from tools.lib import photo_exif
-from tools.lib.paths import ValidationModeDataDirError, get_attachments_dir, get_cache_dir
+from tools.lib.paths import (
+    ValidationModeDataDirError,
+    enforce_validation_mode_data_dir,
+    get_attachments_dir,
+    get_cache_dir,
+)
 from tools.lib.photo_exif import (
     HEIF_EXTENSIONS,
     guess_media_content_type,
@@ -943,163 +949,212 @@ def _display_inspect_path(path: Path, scope: str, rel_path: str | None) -> str:
     return rel_path if rel_path else str(path)
 
 
-def _run_inspect(args: argparse.Namespace) -> None:
-    raw_paths = [str(raw) for raw in args.paths]
-    if len(raw_paths) == 1:
-        # Single file: the exact m18.attachment-inspect.v1 envelope, unchanged.
-        path, scope, rel_path, is_directory = _resolve_inspect_target(raw_paths[0])
-        if not is_directory:
-            _print_json(_inspect_json_success(_inspect_payload(path, scope, rel_path)))
-            return
-        raw_targets: list[str] = [raw_paths[0]]
-    else:
-        raw_targets = raw_paths
+def run_attachment_inspect(
+    paths: Sequence[str],
+    *,
+    limit: int = DEFAULT_INSPECT_LIMIT,
+) -> dict[str, Any]:
+    """Run the canonical read-only attachment inspect operation without printing.
 
-    items: list[dict[str, Any]] = []
-    skipped_dirs = 0
-    errors = 0
-    total_candidates = 0
-    inspected = 0
-    attempted = 0
-    truncated = False
-    images = 0
-    with_exif = 0
-    with_gps = 0
-    exif_stripped = 0
-    attachments_root: Path | None = None
+    Shared application seam for the direct CLI and transport projections.
+    Returns the exact m18.attachment-inspect.v1 single-file envelope, the
+    m18.attachment-inspect-batch.v1 directory/multi-path envelope, or the
+    matching error envelope without CLI formatting or process exit.
+    """
+    if isinstance(paths, (str, bytes)):
+        return _inspect_json_error(
+            "ATTACHMENT_PATH_INVALID",
+            "paths must be a sequence of path strings.",
+        )
+    raw_paths = list(paths)
+    if any(not isinstance(raw, str) for raw in raw_paths):
+        return _inspect_json_error(
+            "ATTACHMENT_PATH_INVALID",
+            "paths must be a sequence of path strings.",
+        )
+    if not raw_paths:
+        return _inspect_json_error(
+            "ATTACHMENT_PATH_INVALID",
+            "At least one inspect path is required.",
+        )
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+        return _inspect_json_error(
+            "ATTACHMENT_MEDIA_INVALID",
+            "limit must be a positive integer.",
+        )
 
-    def record_item(path: Path, scope: str, rel_path: str | None) -> None:
-        nonlocal attempted, inspected, truncated, images, with_exif, with_gps, exif_stripped, errors
-        if attempted >= args.limit:
-            truncated = True
-            return
-        attempted += 1
-        display = _display_inspect_path(path, scope, rel_path)
-        try:
-            data = _inspect_payload(path, scope, rel_path)
-        except AttachmentContractError as exc:
-            items.append(_inspect_item_error(display, exc))
-            errors += 1
-            return
-        except OSError as exc:
-            items.append(
-                _inspect_item_error(
-                    display, AttachmentContractError("ATTACHMENT_READ_FAILED", str(exc))
-                )
-            )
-            errors += 1
-            return
-        items.append({"path": display, "ok": True, "data": data})
-        inspected += 1
-        image = data.get("image")
-        exif = data.get("exif")
-        if isinstance(image, dict) and image.get("is_image"):
-            images += 1
-        if isinstance(exif, dict):
-            if exif.get("has_exif"):
-                with_exif += 1
-            gps = exif.get("gps")
-            if (
-                isinstance(gps, dict)
-                and gps.get("latitude") is not None
-                and gps.get("longitude") is not None
-            ):
-                with_gps += 1
-            if exif.get("exif_stripped_suspected"):
-                exif_stripped += 1
+    try:
+        enforce_validation_mode_data_dir()
+        if len(raw_paths) == 1:
+            # Single file: the exact m18.attachment-inspect.v1 envelope, unchanged.
+            path, scope, rel_path, is_directory = _resolve_inspect_target(raw_paths[0])
+            if not is_directory:
+                return _inspect_json_success(_inspect_payload(path, scope, rel_path))
+            raw_targets: list[str] = [raw_paths[0]]
+        else:
+            raw_targets = raw_paths
 
-    for raw in raw_targets:
-        try:
-            path, scope, rel_path, is_directory = _resolve_inspect_target(raw)
-        except AttachmentContractError as exc:
-            total_candidates += 1
-            if attempted >= args.limit:
+        items: list[dict[str, Any]] = []
+        skipped_dirs = 0
+        errors = 0
+        total_candidates = 0
+        inspected = 0
+        attempted = 0
+        truncated = False
+        images = 0
+        with_exif = 0
+        with_gps = 0
+        exif_stripped = 0
+        attachments_root: Path | None = None
+
+        def record_item(path: Path, scope: str, rel_path: str | None) -> None:
+            nonlocal attempted, inspected, truncated, images
+            nonlocal with_exif, with_gps, exif_stripped, errors
+            if attempted >= limit:
                 truncated = True
-                continue
+                return
             attempted += 1
-            items.append(_inspect_item_error(raw, exc))
-            errors += 1
-            continue
-        if not is_directory:
-            total_candidates += 1
-            record_item(path, scope, rel_path)
-            continue
-        try:
-            entries = sorted(
-                path.iterdir(),
-                key=lambda entry: (entry.name.casefold(), entry.name),
-            )
-        except OSError as exc:
-            total_candidates += 1
-            if attempted >= args.limit:
-                truncated = True
-                continue
-            attempted += 1
-            items.append(
-                _inspect_item_error(
-                    _display_inspect_path(path, scope, rel_path),
-                    AttachmentContractError("ATTACHMENT_READ_FAILED", str(exc)),
-                )
-            )
-            errors += 1
-            continue
-        if scope == "archive" and attachments_root is None:
-            attachments_root = get_attachments_dir().resolve()
-        for entry in entries:
-            if entry.is_dir():
-                # Non-recursive: subdirectories are skipped and counted, never
-                # descended into.
-                skipped_dirs += 1
-                continue
-            if not entry.is_file():
-                continue
-            total_candidates += 1
-            entry_rel_path = None if rel_path is None else f"{rel_path}/{entry.name}"
-            if scope == "archive" and attachments_root is not None:
-                try:
-                    entry.resolve().relative_to(attachments_root)
-                except ValueError:
-                    if attempted >= args.limit:
-                        truncated = True
-                        continue
-                    attempted += 1
-                    items.append(
-                        _inspect_item_error(
-                            _display_inspect_path(entry, scope, entry_rel_path),
-                            AttachmentContractError(
-                                "ATTACHMENT_PATH_INVALID",
-                                "Attachment entry resolves outside the Life Index "
-                                "attachments directory.",
-                            ),
-                        )
+            display = _display_inspect_path(path, scope, rel_path)
+            try:
+                data = _inspect_payload(path, scope, rel_path)
+            except AttachmentContractError as exc:
+                items.append(_inspect_item_error(display, exc))
+                errors += 1
+                return
+            except OSError as exc:
+                items.append(
+                    _inspect_item_error(
+                        display, AttachmentContractError("ATTACHMENT_READ_FAILED", str(exc))
                     )
-                    errors += 1
-                    continue
-            record_item(entry, scope, entry_rel_path)
+                )
+                errors += 1
+                return
+            items.append({"path": display, "ok": True, "data": data})
+            inspected += 1
+            image = data.get("image")
+            exif = data.get("exif")
+            if isinstance(image, dict) and image.get("is_image"):
+                images += 1
+            if isinstance(exif, dict):
+                if exif.get("has_exif"):
+                    with_exif += 1
+                gps = exif.get("gps")
+                if (
+                    isinstance(gps, dict)
+                    and gps.get("latitude") is not None
+                    and gps.get("longitude") is not None
+                ):
+                    with_gps += 1
+                if exif.get("exif_stripped_suspected"):
+                    exif_stripped += 1
 
-    summary = {
-        "total": len(items),
-        "inspected": inspected,
-        "images": images,
-        "with_exif": with_exif,
-        "with_gps": with_gps,
-        "exif_stripped_suspected": exif_stripped,
-        "errors": errors,
-        "skipped_dirs": skipped_dirs,
-    }
-    _print_json(
-        _inspect_json_success(
+        for raw in raw_targets:
+            try:
+                path, scope, rel_path, is_directory = _resolve_inspect_target(raw)
+            except AttachmentContractError as exc:
+                total_candidates += 1
+                if attempted >= limit:
+                    truncated = True
+                    continue
+                attempted += 1
+                items.append(_inspect_item_error(raw, exc))
+                errors += 1
+                continue
+            if not is_directory:
+                total_candidates += 1
+                record_item(path, scope, rel_path)
+                continue
+            try:
+                entries = sorted(
+                    path.iterdir(),
+                    key=lambda entry: (entry.name.casefold(), entry.name),
+                )
+            except OSError as exc:
+                total_candidates += 1
+                if attempted >= limit:
+                    truncated = True
+                    continue
+                attempted += 1
+                items.append(
+                    _inspect_item_error(
+                        _display_inspect_path(path, scope, rel_path),
+                        AttachmentContractError("ATTACHMENT_READ_FAILED", str(exc)),
+                    )
+                )
+                errors += 1
+                continue
+            if scope == "archive" and attachments_root is None:
+                attachments_root = get_attachments_dir().resolve()
+            for entry in entries:
+                if entry.is_dir():
+                    # Non-recursive: subdirectories are skipped and counted, never
+                    # descended into.
+                    skipped_dirs += 1
+                    continue
+                if not entry.is_file():
+                    continue
+                total_candidates += 1
+                entry_rel_path = None if rel_path is None else f"{rel_path}/{entry.name}"
+                if scope == "archive" and attachments_root is not None:
+                    try:
+                        entry.resolve().relative_to(attachments_root)
+                    except ValueError:
+                        if attempted >= limit:
+                            truncated = True
+                            continue
+                        attempted += 1
+                        items.append(
+                            _inspect_item_error(
+                                _display_inspect_path(entry, scope, entry_rel_path),
+                                AttachmentContractError(
+                                    "ATTACHMENT_PATH_INVALID",
+                                    "Attachment entry resolves outside the Life Index "
+                                    "attachments directory.",
+                                ),
+                            )
+                        )
+                        errors += 1
+                        continue
+                record_item(entry, scope, entry_rel_path)
+
+        summary = {
+            "total": len(items),
+            "inspected": inspected,
+            "images": images,
+            "with_exif": with_exif,
+            "with_gps": with_gps,
+            "exif_stripped_suspected": exif_stripped,
+            "errors": errors,
+            "skipped_dirs": skipped_dirs,
+        }
+        return _inspect_json_success(
             {
                 "mode": "batch",
                 "items": items,
                 "summary": summary,
                 "truncated": truncated,
                 "total_candidates": total_candidates,
-                "limit": args.limit,
+                "limit": limit,
             },
             schema_version=INSPECT_BATCH_SCHEMA_VERSION,
         )
-    )
+    except AttachmentContractError as exc:
+        return _inspect_json_error(exc.code, exc.message)
+    except ValidationModeDataDirError as exc:
+        return _inspect_json_error("ATTACHMENT_DATA_DIR_INVALID", str(exc))
+    except OSError as exc:
+        return _inspect_json_error("ATTACHMENT_READ_FAILED", str(exc))
+
+
+def _run_inspect(args: argparse.Namespace) -> int:
+    payload = run_attachment_inspect(args.paths, limit=args.limit)
+    _print_json(payload)
+    if payload.get("success") is True:
+        return 0
+    error = payload.get("error")
+    if isinstance(error, dict) and error.get("code") == "ATTACHMENT_DATA_DIR_INVALID":
+        return 2
+    return 1
 
 
 def _error_payload(mode: str, code: str, message: str) -> dict[str, Any]:
@@ -1130,8 +1185,7 @@ def main(argv: list[str] | None = None) -> None:
             _run_media(args)
             return
         if getattr(args, "inspect", False):
-            _run_inspect(args)
-            return
+            sys.exit(_run_inspect(args))
 
         raw_ref = args.info or args.export
         path, rel_path = _resolve_attachment_ref(raw_ref)

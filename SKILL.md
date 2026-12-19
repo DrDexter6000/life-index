@@ -28,7 +28,7 @@ triggers:
 - For journal writes, the Host Agent translates natural-language intent into structured CLI arguments before calling Core.
 - Core calls remain deterministic; Core does not plan, reason, orchestrate, interpret, or synthesize.
 - Non-empty trimmed structured `location` and `weather` are authoritative. Core uses defaults only for corresponding blank/missing fields and never parses body marker lines (`地点` / `位置` / `location` / `天气` / `weather`) as metadata; those lines remain verbatim ordinary content.
-- Gateway is an optional implemented generic typed 1:1 projection under #164. Its closed `CAPABILITY_REGISTRY` exposes only read `health`, `journal.get`, and `search`; `search` may refresh only rebuildable `.index` state. It is not a second semantic API and owns no intelligence.
+- Gateway is an optional implemented generic typed 1:1 projection under #164. Its closed `CAPABILITY_REGISTRY` exposes `health`, `journal.get`, `search`, `attachment.inspect`, and `fragment.add`; `search` may refresh only rebuildable `.index` state, `attachment.inspect` is physically read-only, and `fragment.add` passes through the same canonical fragment write path as direct CLI. It is not a second semantic API and owns no intelligence.
 - Codex is the first consumer, not a source of Codex-specific semantics. The optional MCP projection is removable, uses the existing data-directory boundary, and never replaces the direct CLI core route.
 <!-- PLATFORM-SSOT:HOST-AGENT-ROUTING:END -->
 
@@ -50,7 +50,7 @@ triggers:
   - **时间**：当下或历史只是日期参数（`fragment add` 的 `expressed_at` 是真实说话时刻，补录历史月份另传显式 `date`；`write` 用 `date`），不改变形态。
   - **批拆**：多天成批、无逐张口述的原图/文件夹 → `import`（[Historical photo import review playbook](references/PHOTO_IMPORT_REVIEW_PLAYBOOK.md) 按 EXIF 自动分天，不再按 ≤3/4+ 张硬切）；单次事件多张照片有口述仍归一条碎片或日志。
 - **零废话快路径纪律**：
-  - 单条 `fragment add`：Windows 下**绝不使用无防护 PowerShell 管道（`--data -`）传中文**（PowerShell 5.1 默认 ASCII 会把中文静默存成 `???` 且报成功）；写无 BOM 的 UTF-8 临时 JSON 文件并用 `--data-file <file>` 传入（不用 PowerShell 5.1 的 `Set-Content` / `Out-File` / `>`），返回 `success: true` 即落盘完成。
+  - 单条 `fragment add`：Windows 下**绝不使用无防护 PowerShell 管道（`--data -`）传中文**（PowerShell 5.1 默认 ASCII 会把中文静默存成 `???` 且报成功）；写无 BOM 的 UTF-8 临时 JSON 文件并用 `--data-file <file>` 传入（不用 PowerShell 5.1 的 `Set-Content` / `Out-File` / `>`），返回 `success: true` 即落盘完成。若已连接可选 Life Index MCP 投影，优先直接调用 MCP `fragment.add`（批量带 `compact: true`）和 `attachment.inspect`，直接拿原生 UTF-8 JSON，零 shell 引号或临时文件（本地文件/目录路径请传绝对路径——相对本地路径按 MCP 服务工作目录解析；归档 `attachments/...` 引用仍按已配置数据目录解析）；否则用直接 CLI 加 UTF-8 `--data-file`。
   - 带本地照片/文件夹时：先用只读 `life-index attachment inspect "<path>" --json`（`<path>` 可直接给**文件夹**或多个路径，目录自动非递归批量、`--limit` 截断，无需先 Get-ChildItem）读 EXIF/GPS；照片 EXIF/GPS 在 `fragment add` 时自动存为 `attachments[].exif` 事实、并在 `digest prepare` 的 `fragments[].attachments[]` 回读，照片 GPS 归该附件事实，不在碎片里瞎猜说话地点，留给 `write` / 晚间 `digest` 提案精细地点；**需要共情互动或写配图说明时照常看图，但多张图或大原图优先派子代理看图只回传纯文字摘要（或看缩略图），避免把多 MB 原图长期塞进主会话上下文**。
   - 日常 `fragment add` 返回 `success: true` 即落盘完成，连续批录时可带 `--compact`（精简回包含 `stored_text` 原文回显，错误/降级永远回全量诊断），**不必每条都跑全库 `verify --json`**（批完集中验一次即可；仅授权直改后强制跑 `index` + `verify`）；**不要**为单步记录建多步进度清单空转。
   - 落盘后只做自然确认，不做填表式元数据盘问；精确字段与示例以 `life-index fragment add --help` / `life-index write --help` 为准。

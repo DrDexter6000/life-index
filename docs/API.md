@@ -130,15 +130,22 @@ access, shell access, LLM/provider behavior, planning, or orchestration.
 | `health` | `read` | `true` | None |
 | `journal.get` | `read` | `true` | None; exactly one of `path` or `id` is required |
 | `search` | `read` | `false` | May refresh only `.index`, a rebuildable derived tree |
+| `attachment.inspect` | `read` | `true` | None; physically read-only EXIF/metadata probe over archived attachment refs, local files, or local directories (non-recursive batch) |
+| `fragment.add` | `write` | `false` | Canonical create-only fragment commit under `Journals/` plus optional staged local `attachments/` and best-effort write-through to rebuildable `.index`; never overwrites or deletes existing files |
 
 The dispatcher validates structured parameters before Core and invokes the same
 canonical application functions used by the direct CLI.  It preserves the
 existing domain envelopes and direct CLI remains a supported canonical path.
-`search` does not mutate journals, frontmatter, attachments, entity graph,
-metadata cache, or search metrics through this channel.
+`attachment.inspect` is physically read-only and performs no derived-state
+write. `fragment.add` is a canonical create-only fragment commit that passes
+through the same canonical fragment write, lock, staging, and index path as
+direct CLI and introduces zero parallel write semantics; it adds no network or
+LLM behavior. `search` does not mutate journals, frontmatter, attachments,
+entity graph, metadata cache, or search metrics through this channel.
 The optional MCP projection derives its tool annotations from the same
-registry. `health` and `journal.get` declare `readOnlyHint=true`. `search` remains a logical `read`, but its MCP `readOnlyHint=false` honestly
-reflects that its only allowed effect is a refresh of rebuildable `.index` derived state. Every method declares `destructiveHint=false` and `openWorldHint=false`;
+registry. `health` and `journal.get` declare `readOnlyHint=true`.
+`attachment.inspect` also declares `readOnlyHint=true`. `search` remains a logical `read`, but its MCP `readOnlyHint=false` honestly
+reflects that its only allowed effect is a refresh of rebuildable `.index` derived state. `fragment.add` remains a logical `write` with MCP `readOnlyHint=false`. Every method declares `destructiveHint=false` and `openWorldHint=false`;
 `idempotentHint` remains registry-specific.
 The validation-only tool-call trace remains available as external control
 evidence for direct dispatcher validation; it is not an MCP capability effect.

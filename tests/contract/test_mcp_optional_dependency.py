@@ -33,6 +33,9 @@ builtins.__import__ = _block_mcp
     env["PYTHONPATH"] = os.pathsep.join([str(blocker), str(REPO_ROOT), env.get("PYTHONPATH", "")])
     env["LIFE_INDEX_DATA_DIR"] = str(data_dir)
     env["LIFE_INDEX_VALIDATION_MODE"] = "1"
+    # CLI JSON output is read as UTF-8 by the tests; keep the child's stdout
+    # encoding deterministic on legacy Windows console locales.
+    env["PYTHONIOENCODING"] = "utf-8"
     return env
 
 
@@ -81,6 +84,29 @@ def test_mcp_is_an_exact_optional_extra_not_a_base_dependency() -> None:
             "Journals/2026/05/life-index_2026-05-28_001.md",
         ),
         ("-m", "tools", "search", "--query", "needle"),
+        (
+            "-m",
+            "tools",
+            "fragment",
+            "add",
+            "--data",
+            json.dumps(
+                {
+                    "text": '她说："今天康定下雨了"',
+                    "date": "2026-05-15",
+                    "expressed_at": "2026-05-15T09:30:00+08:00",
+                },
+                ensure_ascii=False,
+            ),
+            "--compact",
+        ),
+        (
+            "-m",
+            "tools",
+            "attachment",
+            "inspect",
+            "attachments/2026/05/note.txt",
+        ),
     ],
 )
 def test_ordinary_base_operations_work_when_mcp_cannot_import(
@@ -89,6 +115,10 @@ def test_ordinary_base_operations_work_when_mcp_cannot_import(
 ) -> None:
     data_dir = tmp_path / "Life-Index"
     _seed_journal(data_dir)
+    if "attachment" in command:
+        attachment = data_dir / "attachments" / "2026" / "05" / "note.txt"
+        attachment.parent.mkdir(parents=True, exist_ok=True)
+        attachment.write_text("attachment", encoding="utf-8")
     result = _run_blocked(_blocked_mcp_env(tmp_path, data_dir), *command)
 
     assert result.returncode == 0, result.stderr
@@ -97,6 +127,10 @@ def test_ordinary_base_operations_work_when_mcp_cannot_import(
     else:
         payload = json.loads(result.stdout)
         assert payload["success"] is True
+        if "fragment" in command:
+            assert payload["stored_text"] == '她说："今天康定下雨了"'
+        if "attachment" in command:
+            assert payload["schema_version"] == "m18.attachment-inspect.v1"
 
 
 def test_projection_import_stays_lazy_when_mcp_cannot_import(tmp_path: Path) -> None:
