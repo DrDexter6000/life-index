@@ -19,7 +19,7 @@ import json
 import sys
 import time
 from importlib import import_module
-from typing import Literal
+from typing import Any, Literal
 
 from .core import hierarchical_search
 from ..lib.config import ensure_dirs
@@ -281,6 +281,79 @@ def _apply_presentation_layer(result: dict, *, limit: int | None, offset: int = 
         result["display_summary"] = "No results found"
 
 
+_COMPACT_ITEM_FIELDS = ("rel_path", "title", "display_label", "date", "kind")
+_COMPACT_ITEM_OPTIONAL_FIELDS = (
+    "entry_kind",
+    "snippet",
+    "matched_in",
+    "search_rank",
+    "final_score",
+    "confidence",
+)
+
+
+def _compact_search_item(item: dict) -> dict[str, Any]:
+    """Keep one result item's identity/ranking fields for the compact projection."""
+    compact_item: dict[str, Any] = {}
+    for field_name in _COMPACT_ITEM_FIELDS:
+        if field_name in item:
+            compact_item[field_name] = item[field_name]
+    for field_name in _COMPACT_ITEM_OPTIONAL_FIELDS:
+        value = item.get(field_name)
+        if value is not None:
+            compact_item[field_name] = value
+    return compact_item
+
+
+def _project_compact_search_result(result: dict) -> dict:
+    """Return the slim single-array presentation projection of one search result.
+
+    Pure final presentation: retrieval, ranking, pagination (``limit`` /
+    ``offset``), ``matched_in``, and ``entry_kind`` attachment have already run,
+    so this only rebuilds a smaller envelope for callers that want one — the
+    input is never mutated. Exactly one primary result array survives under its
+    level-specific key (``merged_results`` / ``l2_results`` / ``l1_results``);
+    the other level arrays, raw ``metadata`` blobs, absolute paths, score
+    breakdowns, and observability blobs are dropped. Explicitly requested
+    diagnostics are never stripped here: the caller keeps the full envelope
+    whenever ``success`` is False or ``explain`` was requested, and CLI-only
+    ``--read-top`` / ``--diagnose`` runs never reach this projection.
+    """
+    level = int((result.get("query_params") or {}).get("level") or 3)
+    primary_key = {1: "l1_results", 2: "l2_results"}.get(level, "merged_results")
+
+    compact: dict[str, Any] = {}
+    for field_name in (
+        "success",
+        "schema_version",
+        "query_params",
+        "total_found",
+        "total_matches",
+        "total_available",
+        "has_more",
+        "retrieval_coverage",
+        "warnings",
+        "index_status",
+        "no_confident_match",
+    ):
+        if field_name in result:
+            compact[field_name] = result[field_name]
+    compact["compact"] = True
+
+    entity_expansion = result.get("entity_expansion")
+    if isinstance(entity_expansion, dict) and entity_expansion.get("applied"):
+        compact["entity_expansion"] = entity_expansion
+
+    events = result.get("events")
+    if events:
+        compact["events"] = events
+
+    primary_items = result.get(primary_key)
+    items: list[Any] = primary_items if isinstance(primary_items, list) else []
+    compact[primary_key] = [_compact_search_item(item) for item in items if isinstance(item, dict)]
+    return compact
+
+
 def _attach_events(payload: dict) -> None:
     """Attach the existing piggyback-event envelope to a domain result."""
     from ..lib.events import detect_events
@@ -329,6 +402,7 @@ def run_search(
     enable_source_tier: bool = False,
     limit: int = 20,
     offset: int = 0,
+    compact: bool = False,
     include_events: bool = True,
     source_safe: bool = False,
 ) -> dict:
@@ -339,6 +413,11 @@ def run_search(
     logging stay owned by the existing Core implementation.  The closed Host
     Agent channel uses ``source_safe`` to preserve its explicit ``.index``-only
     derived-state authority without changing direct CLI defaults.
+
+    ``compact`` is an opt-in final presentation projection: retrieval, ranking,
+    pagination, ``matched_in``, and ``entry_kind`` are unchanged, and the full
+    envelope is preserved whenever ``explain`` was requested or ``success`` is
+    False (explicit diagnostics are never stripped).
     """
     started = time.perf_counter()
     if not source_safe:
@@ -421,6 +500,11 @@ def run_search(
         )
     if include_events:
         _attach_events(result)
+    # The compact projection is the last presentation step: it sees the final
+    # envelope (after retrieval, ranking, pagination, matched_in, entry_kind,
+    # and events) and never runs for a failed result or an explain request.
+    if compact and not explain and result.get("success") is not False:
+        result = _project_compact_search_result(result)
     return result
 
 
@@ -510,6 +594,15 @@ Examples:
         help="结果偏移量（分页起始位置，默认: 0）",
     )
     parser.add_argument(
+        "--compact",
+        action="store_true",
+        default=False,
+        help=(
+            "输出精简投影：只保留本层级的主结果单数组，省略重复层级数组与"
+            "完整 metadata 块（默认: 关闭，输出完整信封）"
+        ),
+    )
+    parser.add_argument(
         "--read-top",
         type=int,
         default=0,
@@ -586,6 +679,11 @@ Examples:
         enable_source_tier=args.enable_source_tier,
         limit=args.limit,
         offset=args.offset or 0,
+        # An explicitly active --read-top re-reads full bodies (and attaches
+        # full_content/notes) from the full envelope, so it always gets the
+        # full output instead of the compact projection. --diagnose exits
+        # before run_search and never reaches this call.
+        compact=args.compact and args.read_top < 1,
     )
 
     # Task 1.2.3: Read full content for top N results

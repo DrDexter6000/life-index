@@ -114,6 +114,15 @@ class SearchParams:
         metadata={"description": "Page size; zero returns all matches."},
     )
     offset: int = field(default=0, metadata={"description": "Zero-based result offset."})
+    compact: bool = field(
+        default=False,
+        metadata={
+            "description": (
+                "Return a slim single-array result projection without "
+                "duplicating L2/L3 arrays or full metadata blobs."
+            )
+        },
+    )
 
 
 @dataclass(frozen=True)

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import inspect
 import json
+import re
+from collections.abc import Mapping
 from dataclasses import MISSING, fields
 from typing import Annotated, Any, Callable, cast, get_type_hints
 
@@ -19,23 +21,58 @@ from tools.host_agent_channel.registry import (
     projection_annotations,
 )
 
+# MCP wire tool names are the canonical dotted method ids with the dots
+# replaced by underscores. The canonical registry (CAPABILITY_REGISTRY) stays
+# the single source of truth; this projection never adds or renames methods.
+WIRE_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
+
 
 class OptionalMcpDependencyError(RuntimeError):
     """Raised only when the optional projection entrypoint lacks its SDK."""
 
 
-def _load_mcp_components() -> tuple[Any, Any, Any]:
+def wire_name_for(method_id: str) -> str:
+    """Project one canonical dotted method id onto its MCP wire tool name."""
+    return method_id.replace(".", "_")
+
+
+def build_wire_to_canonical(registry: Mapping[str, CapabilityDefinition]) -> dict[str, str]:
+    """Derive the collision-checked 1:1 wire-name → canonical-id mapping.
+
+    Every registered capability must project onto a distinct, MCP-safe wire
+    name; a collision or an unsafe name is a registry bug that must fail the
+    server build instead of silently shadowing a tool.
+    """
+    wire_to_canonical: dict[str, str] = {}
+    for method_id in registry:
+        wire_name = wire_name_for(method_id)
+        if not WIRE_NAME_PATTERN.fullmatch(wire_name):
+            raise ValueError(
+                f"Registry method {method_id!r} projects onto an invalid "
+                f"MCP wire name: {wire_name!r}"
+            )
+        clash = wire_to_canonical.get(wire_name)
+        if clash is not None:
+            raise ValueError(
+                f"Registry methods {clash!r} and {method_id!r} both project onto "
+                f"the same MCP wire name {wire_name!r}"
+            )
+        wire_to_canonical[wire_name] = method_id
+    return wire_to_canonical
+
+
+def _load_mcp_components() -> tuple[Any, Any, Any, Any]:
     """Import the optional SDK only when a projection is actually created."""
     try:
         from mcp.server.fastmcp import FastMCP
         from mcp.server.fastmcp.exceptions import ToolError
-        from mcp.types import ToolAnnotations
+        from mcp.types import TextContent, ToolAnnotations
     except ModuleNotFoundError as exc:
         raise OptionalMcpDependencyError(
             "The optional MCP projection requires mcp==1.27.2; "
             "install Life Index with the mcp extra."
         ) from exc
-    return FastMCP, ToolAnnotations, ToolError
+    return FastMCP, ToolAnnotations, ToolError, TextContent
 
 
 def _registry_tool_callable(
@@ -69,7 +106,7 @@ def _registry_tool_callable(
             emit_validation_trace=False,
         )
 
-    invoke.__name__ = capability.method_id.replace(".", "_")
+    invoke.__name__ = wire_name_for(capability.method_id)
     invoke.__doc__ = capability.description
     invoke.__signature__ = inspect.Signature(  # type: ignore[attr-defined]
         parameters=signature_params,
@@ -78,10 +115,17 @@ def _registry_tool_callable(
     return invoke
 
 
+def _compact_json_text(result: dict[str, Any]) -> str:
+    """Serialize one canonical envelope as compact single-line UTF-8 JSON."""
+    return json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+
+
 def create_mcp_server() -> Any:
     """Create a stdio-capable MCP server with exactly the registered tools."""
-    FastMCP, ToolAnnotations, ToolError = _load_mcp_components()
+    FastMCP, ToolAnnotations, ToolError, TextContent = _load_mcp_components()
     from pydantic import Field
+
+    wire_to_canonical = build_wire_to_canonical(CAPABILITY_REGISTRY)
 
     class _StrictRegistryFastMCP(FastMCP):  # type: ignore[misc, valid-type]
         async def call_tool(
@@ -90,11 +134,14 @@ def create_mcp_server() -> Any:
             arguments: dict[str, Any] | None = None,
         ) -> Any:
             tool = self._tool_manager.get_tool(name)
-            if tool is None:
+            canonical_method = wire_to_canonical.get(name)
+            if tool is None or canonical_method is None:
+                # Never fabricate a mapping: only the exact projected wire names
+                # are callable (a raw dotted canonical id is unknown here too).
                 raise ToolError(f"Unknown tool: {name}")
             raw_arguments = {} if arguments is None else arguments
             try:
-                validate_params(name, raw_arguments)
+                validate_params(canonical_method, raw_arguments)
             except (InvalidParameters, MethodNotAllowed) as exc:
                 # Keep the structured refusal parseable: the ToolError text is
                 # one JSON object so host agents can read error.code,
@@ -109,7 +156,7 @@ def create_mcp_server() -> Any:
                                     if isinstance(exc, MethodNotAllowed)
                                     else "INVALID_PARAMETERS"
                                 ),
-                                "method": name,
+                                "method": canonical_method,
                                 "message": str(exc),
                             },
                         },
@@ -118,11 +165,14 @@ def create_mcp_server() -> Any:
                 ) from exc
             try:
                 result = dispatch(
-                    name,
+                    canonical_method,
                     {key: value for key, value in raw_arguments.items() if value is not None},
                     emit_validation_trace=False,
                 )
-                return tool.fn_metadata.convert_result(result)
+                # Direct compact single-line JSON text: same dict fields and
+                # isError semantics as the SDK conversion, without its
+                # indent=2 whitespace bloat and without monkey-patching FastMCP.
+                return [TextContent(type="text", text=_compact_json_text(result))]
             except Exception as exc:
                 raise ToolError(
                     json.dumps(
@@ -130,7 +180,7 @@ def create_mcp_server() -> Any:
                             "success": False,
                             "error": {
                                 "code": "TOOL_EXECUTION_ERROR",
-                                "method": name,
+                                "method": canonical_method,
                                 "message": str(exc),
                             },
                         },
@@ -142,7 +192,7 @@ def create_mcp_server() -> Any:
     for capability in CAPABILITY_REGISTRY.values():
         server.add_tool(
             _registry_tool_callable(capability, Field),
-            name=capability.method_id,
+            name=wire_name_for(capability.method_id),
             description=capability.description,
             annotations=ToolAnnotations(**projection_annotations(capability)),
             structured_output=False,

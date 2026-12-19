@@ -5,6 +5,8 @@ from __future__ import annotations
 import ast
 import asyncio
 import json
+import re
+from copy import deepcopy
 from dataclasses import fields
 from hashlib import sha256
 from importlib.metadata import PackageNotFoundError, version
@@ -16,6 +18,17 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PROJECTION_ROOT = REPO_ROOT / "tools" / "mcp_projection"
 MCP_SDK_VERSION = "1.27.2"
+
+# The MCP wire names are the canonical dotted registry ids with dots replaced
+# by underscores; the dotted canonical ids themselves are never exposed.
+EXPECTED_WIRE_NAMES = {
+    "health",
+    "search",
+    "journal_get",
+    "attachment_inspect",
+    "fragment_add",
+}
+WIRE_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 
 
 @pytest.fixture
@@ -123,7 +136,7 @@ def _non_index_snapshot(snapshot: dict[str, str]) -> dict[str, str]:
 @pytest.mark.usefixtures("optional_mcp_sdk")
 def test_projection_exposes_only_registry_tools_with_registry_owned_metadata() -> None:
     from tools.host_agent_channel.registry import CAPABILITY_REGISTRY, projection_annotations
-    from tools.mcp_projection.server import create_mcp_server
+    from tools.mcp_projection.server import create_mcp_server, wire_name_for
 
     server = create_mcp_server()
     tools = _tool_map(server)
@@ -135,7 +148,7 @@ def test_projection_exposes_only_registry_tools_with_registry_owned_metadata() -
             "idempotentHint": CAPABILITY_REGISTRY["health"].idempotent,
             "openWorldHint": False,
         },
-        "journal.get": {
+        "journal_get": {
             "readOnlyHint": True,
             "destructiveHint": False,
             "idempotentHint": CAPABILITY_REGISTRY["journal.get"].idempotent,
@@ -147,13 +160,13 @@ def test_projection_exposes_only_registry_tools_with_registry_owned_metadata() -
             "idempotentHint": CAPABILITY_REGISTRY["search"].idempotent,
             "openWorldHint": False,
         },
-        "attachment.inspect": {
+        "attachment_inspect": {
             "readOnlyHint": True,
             "destructiveHint": False,
             "idempotentHint": CAPABILITY_REGISTRY["attachment.inspect"].idempotent,
             "openWorldHint": False,
         },
-        "fragment.add": {
+        "fragment_add": {
             "readOnlyHint": False,
             "destructiveHint": False,
             "idempotentHint": CAPABILITY_REGISTRY["fragment.add"].idempotent,
@@ -161,19 +174,15 @@ def test_projection_exposes_only_registry_tools_with_registry_owned_metadata() -
         },
     }
 
-    assert set(tools) == {
-        "health",
-        "journal.get",
-        "search",
-        "attachment.inspect",
-        "fragment.add",
-    }
+    assert set(tools) == EXPECTED_WIRE_NAMES
     for method_id, capability in CAPABILITY_REGISTRY.items():
-        tool = tools[method_id]
+        wire_name = wire_name_for(method_id)
+        assert wire_name == method_id.replace(".", "_")
+        tool = tools[wire_name]
         assert tool.description == capability.description
         assert tool.annotations is not None
-        assert tool.annotations.model_dump(exclude_none=True) == expected_annotations[method_id]
-        assert projection_annotations(capability) == expected_annotations[method_id]
+        assert tool.annotations.model_dump(exclude_none=True) == expected_annotations[wire_name]
+        assert projection_annotations(capability) == expected_annotations[wire_name]
         properties = tool.inputSchema.get("properties", {})
         expected_fields = {field.name: field for field in fields(capability.params_type)}
         assert set(properties) == set(expected_fields)
@@ -184,7 +193,7 @@ def test_projection_exposes_only_registry_tools_with_registry_owned_metadata() -
     assert tools["search"].description == search.description
     assert "may refresh only rebuildable `.index` derived state" in search.description
 
-    inspect_schema = tools["attachment.inspect"].inputSchema
+    inspect_schema = tools["attachment_inspect"].inputSchema
     assert inspect_schema["required"] == ["paths"]
     inspect_properties = inspect_schema["properties"]
     assert inspect_properties["paths"]["type"] == "array"
@@ -193,7 +202,7 @@ def test_projection_exposes_only_registry_tools_with_registry_owned_metadata() -
     assert inspect_properties["limit"]["default"] == 50
     assert "limit" not in inspect_schema["required"]
 
-    fragment_schema = tools["fragment.add"].inputSchema
+    fragment_schema = tools["fragment_add"].inputSchema
     assert fragment_schema["required"] == ["text"]
     fragment_properties = fragment_schema["properties"]
     assert fragment_properties["text"]["type"] == "string"
@@ -224,6 +233,44 @@ def test_projection_exposes_only_registry_tools_with_registry_owned_metadata() -
 
 
 @pytest.mark.usefixtures("optional_mcp_sdk")
+def test_mcp_wire_tool_names_are_exactly_the_projected_registry_ids() -> None:
+    """Wire names are strictly the underscore projections — no dual exposure.
+
+    The dotted canonical ids stay the registry's single source of truth, but the
+    MCP surface exposes exactly one tool per capability under its underscore
+    wire name; a raw dotted name is never a callable MCP tool.
+    """
+    from tools.host_agent_channel.registry import CAPABILITY_REGISTRY
+    from tools.mcp_projection.server import build_wire_to_canonical, create_mcp_server
+
+    server = create_mcp_server()
+    tools = _tool_map(server)
+
+    assert set(tools) == EXPECTED_WIRE_NAMES
+    for wire_name in tools:
+        assert WIRE_NAME_PATTERN.fullmatch(wire_name), wire_name
+        assert "." not in wire_name
+    # No dotted tool name is exposed alongside its wire name: the only registry
+    # ids that may appear verbatim are the two without a dot (health, search).
+    dotted_registry_ids = {name for name in CAPABILITY_REGISTRY if "." in name}
+    assert dotted_registry_ids == {"journal.get", "attachment.inspect", "fragment.add"}
+    assert set(tools).isdisjoint(dotted_registry_ids)
+
+    mapping = build_wire_to_canonical(CAPABILITY_REGISTRY)
+    assert mapping == {
+        "health": "health",
+        "search": "search",
+        "journal_get": "journal.get",
+        "attachment_inspect": "attachment.inspect",
+        "fragment_add": "fragment.add",
+    }
+    # The mapping is 1:1 in both directions and derives from the registry ids.
+    assert len(mapping) == len(CAPABILITY_REGISTRY)
+    assert set(mapping.values()) == set(CAPABILITY_REGISTRY)
+    assert set(mapping) == {method_id.replace(".", "_") for method_id in CAPABILITY_REGISTRY}
+
+
+@pytest.mark.usefixtures("optional_mcp_sdk")
 def test_mcp_read_tools_never_create_or_append_validation_trace(
     isolated_data_dir: Path,
     tmp_path: Path,
@@ -246,7 +293,7 @@ def test_mcp_read_tools_never_create_or_append_validation_trace(
     trace_before = b"pre-existing direct validation evidence\n"
     trace_path.write_bytes(trace_before)
 
-    assert asyncio.run(server.call_tool("journal.get", {"path": journal_path}))
+    assert asyncio.run(server.call_tool("journal_get", {"path": journal_path}))
     assert _snapshot(isolated_data_dir) == before
     assert trace_path.read_bytes() == trace_before
 
@@ -303,14 +350,14 @@ def test_mcp_attachment_inspect_single_and_batch_never_writes(
 
     single = _call_tool_json(
         server,
-        "attachment.inspect",
+        "attachment_inspect",
         {"paths": ["attachments/2026/09/archived.jpg"]},
     )
     assert single["success"] is True
     assert single["schema_version"] == "m18.attachment-inspect.v1"
     assert single["data"]["exif"]["capture_time_iso"] == "2026-09-08T18:45:00"
 
-    batch = _call_tool_json(server, "attachment.inspect", {"paths": [str(folder)]})
+    batch = _call_tool_json(server, "attachment_inspect", {"paths": [str(folder)]})
     assert batch["success"] is True
     assert batch["schema_version"] == "m18.attachment-inspect-batch.v1"
     assert [Path(item["path"]).name for item in batch["data"]["items"]] == ["a.jpg", "b.jpg"]
@@ -336,7 +383,7 @@ def test_mcp_fragment_add_compact_commits_verbatim_chinese_with_attachment_exif(
 
     result = _call_tool_json(
         server,
-        "fragment.add",
+        "fragment_add",
         {
             "text": text,
             "date": "2026-09-08",
@@ -366,30 +413,30 @@ def test_mcp_fragment_add_compact_commits_verbatim_chinese_with_attachment_exif(
 
 
 @pytest.mark.parametrize(
-    ("method_id", "arguments", "expected_fragment"),
+    ("wire_name", "arguments", "expected_fragment"),
     [
         (
-            "fragment.add",
+            "fragment_add",
             {"text": "should not commit", "content": "extra"},
             "unsupported parameter",
         ),
         (
-            "fragment.add",
+            "fragment_add",
             {"text": "should not commit", "compact": "false"},
             "compact must be a boolean",
         ),
         (
-            "fragment.add",
+            "fragment_add",
             {"text": "should not commit", "compact": None},
             "compact must be a boolean",
         ),
         (
-            "attachment.inspect",
+            "attachment_inspect",
             {"paths": '["a.jpg"]'},
             "non-empty array of strings",
         ),
         (
-            "attachment.inspect",
+            "attachment_inspect",
             {"paths": ["a.jpg"], "limit": True},
             "positive integer",
         ),
@@ -398,7 +445,7 @@ def test_mcp_fragment_add_compact_commits_verbatim_chinese_with_attachment_exif(
 @pytest.mark.usefixtures("optional_mcp_sdk")
 def test_mcp_strict_validation_rejects_before_coercion_and_writes_nothing(
     isolated_data_dir: Path,
-    method_id: str,
+    wire_name: str,
     arguments: dict[str, Any],
     expected_fragment: str,
 ) -> None:
@@ -408,10 +455,10 @@ def test_mcp_strict_validation_rejects_before_coercion_and_writes_nothing(
     server = create_mcp_server()
 
     with pytest.raises(ToolError) as exc_info:
-        asyncio.run(server.call_tool(method_id, arguments))
+        asyncio.run(server.call_tool(wire_name, arguments))
     assert expected_fragment in str(exc_info.value)
 
-    roundtrip = _roundtrip_call_tool(server, method_id, arguments)
+    roundtrip = _roundtrip_call_tool(server, wire_name, arguments)
     assert roundtrip.isError is True
     assert roundtrip.content
     assert expected_fragment in roundtrip.content[0].text
@@ -434,14 +481,14 @@ def test_mcp_validation_error_text_is_structured_parseable_json(isolated_data_di
     arguments = {"text": "should not commit", "content": "extra"}
 
     with pytest.raises(ToolError) as exc_info:
-        asyncio.run(server.call_tool("fragment.add", arguments))
+        asyncio.run(server.call_tool("fragment_add", arguments))
     direct = json.loads(str(exc_info.value))
     assert direct["success"] is False
     assert direct["error"]["code"] == "INVALID_PARAMETERS"
     assert direct["error"]["method"] == "fragment.add"
     assert "unsupported parameter" in direct["error"]["message"]
 
-    roundtrip = _roundtrip_call_tool(server, "fragment.add", arguments)
+    roundtrip = _roundtrip_call_tool(server, "fragment_add", arguments)
     assert roundtrip.isError is True
     assert roundtrip.content
     structured = json.loads(roundtrip.content[0].text)
@@ -490,7 +537,7 @@ def test_mcp_fragment_add_preserves_json_looking_strings_verbatim(
     }
     direct = _call_tool_json(
         server,
-        "fragment.add",
+        "fragment_add",
         {
             **base_payload,
             "text": "direct literal strings",
@@ -500,7 +547,7 @@ def test_mcp_fragment_add_preserves_json_looking_strings_verbatim(
     roundtrip = _call_tool_result_json(
         _roundtrip_call_tool(
             server,
-            "fragment.add",
+            "fragment_add",
             {
                 **base_payload,
                 "text": "roundtrip literal strings",
@@ -529,12 +576,12 @@ def test_mcp_attachment_inspect_enforces_validation_mode_data_dir_on_absolute_pa
     monkeypatch.delenv("LIFE_INDEX_DATA_DIR", raising=False)
     server = create_mcp_server()
 
-    direct = _call_tool_json(server, "attachment.inspect", {"paths": [str(photo)]})
+    direct = _call_tool_json(server, "attachment_inspect", {"paths": [str(photo)]})
     assert direct["success"] is False
     assert direct["error"]["code"] == "ATTACHMENT_DATA_DIR_INVALID"
 
     roundtrip = _call_tool_result_json(
-        _roundtrip_call_tool(server, "attachment.inspect", {"paths": [str(photo)]})
+        _roundtrip_call_tool(server, "attachment_inspect", {"paths": [str(photo)]})
     )
     assert roundtrip["success"] is False
     assert roundtrip["error"]["code"] == "ATTACHMENT_DATA_DIR_INVALID"
@@ -550,8 +597,22 @@ def test_projection_has_no_resources_or_prompts() -> None:
     assert asyncio.run(server.list_prompts()) == []
 
 
+@pytest.mark.parametrize(
+    ("wire_name", "canonical_method", "arguments"),
+    [
+        ("journal_get", "journal.get", {"id": "Journals/2026/05/x.md"}),
+        ("attachment_inspect", "attachment.inspect", {"paths": ["a.jpg"]}),
+        ("fragment_add", "fragment.add", {"text": "hello"}),
+        ("search", "search", {"query": "needle"}),
+    ],
+)
 @pytest.mark.usefixtures("optional_mcp_sdk")
-def test_mcp_tool_calls_map_to_the_transport_neutral_dispatcher(monkeypatch) -> None:
+def test_mcp_tool_calls_map_to_the_transport_neutral_dispatcher(
+    monkeypatch,
+    wire_name: str,
+    canonical_method: str,
+    arguments: dict[str, Any],
+) -> None:
     import tools.mcp_projection.server as projection
 
     calls: list[tuple[str, dict[str, Any], bool]] = []
@@ -568,9 +629,9 @@ def test_mcp_tool_calls_map_to_the_transport_neutral_dispatcher(monkeypatch) -> 
     monkeypatch.setattr(projection, "dispatch", fake_dispatch)
     server = projection.create_mcp_server()
 
-    result = asyncio.run(server.call_tool("journal.get", {"id": "Journals/2026/05/x.md"}))
+    result = asyncio.run(server.call_tool(wire_name, arguments))
 
-    assert calls == [("journal.get", {"id": "Journals/2026/05/x.md"}, False)]
+    assert calls == [(canonical_method, arguments, False)]
     assert result
 
 
@@ -587,6 +648,85 @@ def test_projection_rejects_a_forbidden_tool_before_dispatch(monkeypatch) -> Non
 
     with pytest.raises(Exception, match="Unknown tool"):
         asyncio.run(server.call_tool("write", {"title": "must not run"}))
+
+
+@pytest.mark.parametrize("dotted_name", ["fragment.add", "attachment.inspect", "journal.get"])
+@pytest.mark.usefixtures("optional_mcp_sdk")
+def test_mcp_refuses_raw_dotted_canonical_names_as_unknown_tools(
+    monkeypatch,
+    dotted_name: str,
+) -> None:
+    """Only underscore wire names are callable; raw dotted ids are unknown.
+
+    A host agent that guesses the registry's dotted id as an MCP tool name must
+    get the plain unknown-tool refusal — never a fabricated mapping or dispatch.
+    """
+    import tools.mcp_projection.server as projection
+
+    def fail_if_called(*_args, **_kwargs):
+        raise AssertionError("a raw dotted name reached validation or dispatcher")
+
+    monkeypatch.setattr(projection, "dispatch", fail_if_called)
+    monkeypatch.setattr(projection, "validate_params", fail_if_called)
+    server = projection.create_mcp_server()
+
+    with pytest.raises(Exception, match=f"Unknown tool: {dotted_name}"):
+        asyncio.run(server.call_tool(dotted_name, {}))
+
+
+@pytest.mark.usefixtures("optional_mcp_sdk")
+def test_mcp_tool_execution_error_carries_the_canonical_method(monkeypatch) -> None:
+    """A Core failure surfaces structured JSON with the canonical dotted id."""
+    import tools.mcp_projection.server as projection
+
+    def failing_dispatch(method_id: str, params: Any, *, emit_validation_trace: bool = True):
+        raise RuntimeError("core exploded")
+
+    monkeypatch.setattr(projection, "dispatch", failing_dispatch)
+    server = projection.create_mcp_server()
+
+    with pytest.raises(Exception) as exc_info:
+        asyncio.run(server.call_tool("fragment_add", {"text": "boom"}))
+    structured = json.loads(str(exc_info.value))
+    assert structured["success"] is False
+    assert structured["error"]["code"] == "TOOL_EXECUTION_ERROR"
+    assert structured["error"]["method"] == "fragment.add"
+    assert "core exploded" in structured["error"]["message"]
+
+
+@pytest.mark.usefixtures("optional_mcp_sdk")
+def test_mcp_response_text_blocks_are_single_line_compact_json(monkeypatch) -> None:
+    """Every tool response is one compact JSON line with identical parsed fields.
+
+    The SDK's default conversion pretty-prints the payload with indent=2
+    whitespace; the projection builds the text block directly so the exact
+    result dict survives one compact single-line UTF-8 JSON round trip.
+    """
+    import tools.mcp_projection.server as projection
+
+    canonical_result = {
+        "success": True,
+        "schema_version": "probe.v1",
+        "items": [{"rel_path": "Journals/2026/05/entry.md", "title": "标题", "nested": {"a": 1}}],
+    }
+
+    def fake_dispatch(method_id: str, params: dict[str, Any], *, emit_validation_trace: bool):
+        return deepcopy(canonical_result)
+
+    monkeypatch.setattr(projection, "dispatch", fake_dispatch)
+    server = projection.create_mcp_server()
+
+    result = asyncio.run(server.call_tool("search", {"query": "needle"}))
+    assert isinstance(result, list) and result
+    text = result[0].text
+    assert isinstance(text, str)
+    assert "\n" not in text, "response text must be a single compact JSON line"
+    assert "\n  " not in text
+    assert json.loads(text) == canonical_result
+
+    # The compact wire form is byte-cheaper than the SDK's indent=2 form for
+    # the exact same payload.
+    assert len(text) < len(json.dumps(canonical_result, ensure_ascii=False, indent=2))
 
 
 def test_registry_and_generated_text_no_longer_say_the_id_is_a_path() -> None:
@@ -612,7 +752,7 @@ def test_mcp_projection_id_description_speaks_the_durable_id() -> None:
 
     capability = CAPABILITY_REGISTRY["journal.get"]
     tools = _tool_map(create_mcp_server())
-    tool = tools["journal.get"]
+    tool = tools["journal_get"]
 
     assert tool.description == capability.description
     assert "durable entry id" in tool.description

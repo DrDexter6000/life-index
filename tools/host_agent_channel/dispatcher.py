@@ -155,7 +155,7 @@ def _validate_search(params: SearchParams) -> None:
         raise InvalidParameters("search month must be between 1 and 12.")
     if params.semantic_policy not in {"fallback", "hybrid"}:
         raise InvalidParameters("search semantic_policy must be fallback or hybrid.")
-    for field_name in ("use_index", "semantic", "explain", "enable_source_tier"):
+    for field_name in ("use_index", "semantic", "explain", "enable_source_tier", "compact"):
         if not isinstance(getattr(params, field_name), bool):
             raise InvalidParameters(f"search {field_name} must be a boolean.")
     for field_name in ("semantic_weight", "fts_weight"):
@@ -268,6 +268,7 @@ def _dispatch_registered(
             enable_source_tier=params.enable_source_tier,
             limit=params.limit,
             offset=params.offset,
+            compact=params.compact,
             source_safe=True,
         )
     if capability.method_id == "attachment.inspect":
