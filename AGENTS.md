@@ -115,6 +115,16 @@ python -m tools.write_journal --data '{"title":"...","content":"...","date":"202
 Avoid directly executing package scripts unless a documented command requires
 that form.
 
+- **Isolate installed entrypoints from `cwd`**: when launching an installed
+  environment via `python -m` from a host runtime (especially stdio MCP:
+  `python -P -m tools.mcp_projection`), pass `-P` so the caller's working
+  directory is not prepended to `sys.path` and cannot shadow the installed
+  package with a developer checkout.
+- **Detach `stdin` in tool subprocesses**: any `subprocess.run(...)` inside
+  Core tools reachable from stdio transports (such as `health` or git probes)
+  must pass `stdin=subprocess.DEVNULL` and a finite `timeout`; inheriting a
+  live JSON-RPC `stdin` pipe can deadlock child processes on Windows.
+
 ## Common Commands
 
 Run `life-index --help` (or `python -m tools --help` in a developer checkout)
