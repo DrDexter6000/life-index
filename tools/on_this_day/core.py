@@ -157,6 +157,7 @@ def run_on_this_day(
                     "years_ago": target_year - entry_year,
                     "title": entry.get("title", ""),
                     "kind": entry.get("kind", ""),
+                    "entry_kind": entry.get("entry_kind", ""),
                     "display_label": entry.get("display_label", ""),
                     "abstract": entry.get("abstract", ""),
                     "mood": entry.get("mood", []),

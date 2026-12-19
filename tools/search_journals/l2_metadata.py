@@ -21,6 +21,7 @@ from ..lib.frontmatter import (
     parse_journal_file,
 )
 from ..lib.journal_files import (
+    classify_entry_kind,
     classify_journal_path,
     display_label,
     iter_journal_files,
@@ -403,18 +404,23 @@ def _search_filesystem(
                 user_data_dir=get_user_data_dir(),
             )
 
-            results.append(
-                {
-                    "date": entry["date"],
-                    "title": entry.get("title", ""),
-                    "kind": classify_journal_path(journal_file).value,
-                    "display_label": entry.get("display_label") or journal_file.stem,
-                    **path_fields,
-                    "metadata": entry["metadata"],
-                    "word_count": entry.get("word_count", 0),
-                    "source": "filesystem_scan",
-                }
-            )
+            result_item: Dict[str, Any] = {
+                "date": entry["date"],
+                "title": entry.get("title", ""),
+                "kind": classify_journal_path(journal_file).value,
+                "display_label": entry.get("display_label") or journal_file.stem,
+                **path_fields,
+                "metadata": entry["metadata"],
+                "word_count": entry.get("word_count", 0),
+                "source": "filesystem_scan",
+            }
+            # Only the no-cache path's entry was parsed from the full
+            # frontmatter and carries the content-aware identity; a cache-row
+            # entry does not, and keeps the old shape instead of guessing.
+            entry_kind = entry.get("entry_kind")
+            if entry_kind is not None:
+                result_item["entry_kind"] = entry_kind
+            results.append(result_item)
 
         except (IOError, OSError, ValueError):
             continue
@@ -471,6 +477,11 @@ def _read_metadata_without_cache(journal_file: Path) -> Optional[Dict[str, Any]]
         "date": date,
         "title": title,
         "kind": classify_journal_path(journal_file).value,
+        # The full frontmatter is parsed here, so the content-aware entry
+        # identity is available; cache-path rows (``_search_with_cache`` and
+        # ``get_or_update_metadata``) only hold the cache-shape metadata
+        # without ``kind``/``id`` and keep their old shape instead of guessing.
+        "entry_kind": classify_entry_kind(journal_file, metadata),
         "display_label": label,
         "location": location,
         "weather": weather,

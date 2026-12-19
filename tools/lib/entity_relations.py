@@ -52,6 +52,19 @@ CANONICAL_RELATIONS: dict[str, list[str]] = {
     "works_at": ["employed_at", "工作于", "就职于", "任职"],
     "member_of": ["belongs_to", "属于", "成员"],
     "hometown": ["hometown", "老家", "家乡", "故乡"],
+    "caregiver_of": [
+        "caregiver",
+        "nanny",
+        "nanny_for",
+        "babysitter",
+        "保姆",
+        "育儿嫂",
+        "阿姨",
+        "看护",
+        "照护",
+    ],
+    "neighbor_of": ["neighbor", "neighbour", "邻居", "街坊"],
+    "employed_by": ["employee_of", "hired_by", "受雇于", "雇员"],
 }
 
 # Build reverse lookup: alias (lowered) → canonical relation

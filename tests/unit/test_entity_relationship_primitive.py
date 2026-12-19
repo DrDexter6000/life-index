@@ -294,3 +294,126 @@ def test_top_level_add_relationship_action_points_to_maintain_replacement(
     assert payload["success"] is False
     assert payload["error"]["code"] == "ENTITY_RELATIONSHIP_ACTION_REQUIRES_REVIEW"
     assert "entity maintain --add-relationship" in payload["error"]["suggested_command"]
+
+
+# ---------------------------------------------------------------------------
+# Everyday-life relations and the --help relation enum
+# ---------------------------------------------------------------------------
+
+
+def test_normalize_relation_maps_everyday_life_aliases() -> None:
+    from tools.lib.entity_relations import normalize_relation
+
+    assert normalize_relation("caregiver_of") == "caregiver_of"
+    assert normalize_relation("nanny") == "caregiver_of"
+    assert normalize_relation("保姆") == "caregiver_of"
+    assert normalize_relation("neighbor") == "neighbor_of"
+    assert normalize_relation("邻居") == "neighbor_of"
+    assert normalize_relation("hired_by") == "employed_by"
+    assert normalize_relation("受雇于") == "employed_by"
+
+
+def test_maintain_add_relationship_accepts_caregiver_of_and_aliases(
+    isolated_data_dir: Path,
+) -> None:
+    graph_path = _save_graph(isolated_data_dir)
+
+    canonical, exit_code = _run_entity_cli(
+        [
+            "maintain",
+            "--add-relationship",
+            "--id",
+            "actor-alice",
+            "--target-id",
+            "actor-bob",
+            "--relation",
+            "caregiver_of",
+            "--apply",
+            "--json",
+        ]
+    )
+    assert exit_code in (None, 0)
+    assert canonical["success"] is True
+    assert canonical["data"]["relation"] == "caregiver_of"
+    assert canonical["data"]["operation"] == "add"
+    assert _relationship(graph_path)["relation"] == "caregiver_of"
+
+    # The Chinese alias resolves to the same canonical relation and is a
+    # no-op re-run (the edge already exists in canonical form).
+    aliased, exit_code = _run_entity_cli(
+        [
+            "maintain",
+            "--add-relationship",
+            "--id",
+            "actor-alice",
+            "--target-id",
+            "actor-bob",
+            "--relation",
+            "保姆",
+            "--apply",
+            "--json",
+        ]
+    )
+    assert exit_code in (None, 0)
+    assert aliased["success"] is True
+    assert aliased["data"]["relation"] == "caregiver_of"
+    assert aliased["data"]["operation"] == "already_exists"
+
+    graph = load_entity_graph(graph_path)
+    alice = next(entity for entity in graph if entity["id"] == "actor-alice")
+    assert len(alice["relationships"]) == 1
+
+
+def test_maintain_add_relationship_accepts_english_nanny_alias(
+    isolated_data_dir: Path,
+) -> None:
+    graph_path = _save_graph(isolated_data_dir)
+
+    payload, exit_code = _run_entity_cli(
+        [
+            "maintain",
+            "--add-relationship",
+            "--id",
+            "actor-alice",
+            "--target-id",
+            "actor-bob",
+            "--relation",
+            "nanny",
+            "--preview",
+            "--json",
+        ]
+    )
+
+    assert exit_code in (None, 0)
+    assert payload["success"] is True
+    assert payload["data"]["relation"] == "caregiver_of"
+    assert payload["data"]["operation"] == "add"
+    assert not load_entity_graph(graph_path)[0].get("relationships")
+
+
+def _maintain_help_text() -> str:
+    from tools.entity.__main__ import main
+
+    buffer = io.StringIO()
+    old_stdout = sys.stdout
+    sys.stdout = buffer
+    try:
+        try:
+            main(["maintain", "--help"])
+        except SystemExit:
+            pass
+    finally:
+        sys.stdout = old_stdout
+    return buffer.getvalue()
+
+
+def test_maintain_help_lists_every_canonical_relation() -> None:
+    from tools.lib.entity_relations import CANONICAL_RELATIONS
+
+    help_text = _maintain_help_text()
+
+    for relation in sorted(CANONICAL_RELATIONS):
+        assert relation in help_text, f"missing relation in --help: {relation}"
+    # The everyday-life additions of this wave are listed explicitly.
+    for relation in ("caregiver_of", "neighbor_of", "employed_by"):
+        assert relation in help_text

@@ -17,6 +17,7 @@ from ..lib.frontmatter import (
     normalize_indexable_metadata,
 )
 from ..lib.journal_files import (
+    classify_entry_kind,
     classify_journal_path,
     display_label,
     is_live_fragment_path,
@@ -344,6 +345,7 @@ def search_l3_content(
                         "date": date,
                         "title": title,
                         "kind": classify_journal_path(journal_file).value,
+                        "entry_kind": classify_entry_kind(journal_file, metadata),
                         "display_label": display_label(title, original, journal_file),
                         **path_fields,
                         "title_match": title_match,

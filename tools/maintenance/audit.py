@@ -17,6 +17,11 @@ from typing import Any, Callable
 import yaml
 
 from tools.lib.attachment import attachment_reference_paths, normalize_attachment_entries
+from tools.lib.attachment_links import (
+    ATTACHMENT_REF_PATTERN,
+    MARKDOWN_INLINE_LINK_PATTERN,
+    clean_markdown_link_target,
+)
 from tools.lib.c8_documents import C8_DOCUMENTS, is_document_revision
 from tools.lib.fragment_notes import boundary_of, find_notes_region
 from tools.lib.journal_files import (
@@ -349,9 +354,11 @@ def _detect_text_encoding(data_dir: Path) -> list[Issue]:
     return issues
 
 
-_MARKDOWN_LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
-
-
+# Markdown link targets come from the one shared inline-link grammar
+# (``tools.lib.attachment_links``) so the ``links`` and ``attachments``
+# detectors read exactly the same targets ``verify`` reads — a ``#`` or a
+# balanced ``(1)`` inside a local file name is never truncated into a
+# false missing/orphan finding.
 def _is_external_link(target: str) -> bool:
     lowered = target.lower()
     return (
@@ -360,10 +367,6 @@ def _is_external_link(target: str) -> bool:
         or lowered.startswith("mailto:")
         or lowered.startswith("#")
     )
-
-
-def _clean_link_target(target: str) -> str:
-    return target.split("#", 1)[0].split("?", 1)[0].strip()
 
 
 def _link_target_exists(path: Path, raw_target: str, data_dir: Path) -> bool | None:
@@ -398,8 +401,8 @@ def _detect_links(data_dir: Path) -> list[Issue]:
         rel = _rel_path(data_dir, path)
         broken_lines: dict[str, list[int]] = {}
         target_order: list[str] = []
-        for match in _MARKDOWN_LINK_RE.finditer(text):
-            raw_target = _clean_link_target(match.group(1))
+        for match in MARKDOWN_INLINE_LINK_PATTERN.finditer(text):
+            raw_target = clean_markdown_link_target(match.group("target"))
             if (
                 not raw_target
                 or _is_external_link(raw_target)
@@ -605,9 +608,9 @@ def _collect_markdown_attachment_refs(
         source_path=effective_source_path,
     )
     body_text = _text_without_notes(text)
-    for match in _MARKDOWN_LINK_RE.finditer(body_text):
+    for match in MARKDOWN_INLINE_LINK_PATTERN.finditer(body_text):
         full = match.group(0)
-        target = _clean_link_target(match.group(1))
+        target = clean_markdown_link_target(match.group("target"))
         if not target or _is_external_link(target):
             continue
         if not full.startswith("!") and not _link_points_into_attachments(
@@ -618,6 +621,24 @@ def _collect_markdown_attachment_refs(
         _add_attachment_refs(
             refs,
             target,
+            entry_dir=effective_entry_dir,
+            data_dir=data_dir,
+            source_path=effective_source_path,
+            location="body",
+            line=line,
+        )
+    # Bare body references (``(../)*attachments/...`` outside any Markdown
+    # link) come from the one shared extractor, exactly as ``verify`` reads
+    # them. Markdown image/attachment links were consumed above; the ``plain``
+    # group here only adds references those matches did not cover.
+    for match in ATTACHMENT_REF_PATTERN.finditer(body_text):
+        plain_ref = match.group("plain") or ""
+        if not plain_ref:
+            continue
+        line = body_text.count("\n", 0, match.start()) + 1
+        _add_attachment_refs(
+            refs,
+            plain_ref,
             entry_dir=effective_entry_dir,
             data_dir=data_dir,
             source_path=effective_source_path,

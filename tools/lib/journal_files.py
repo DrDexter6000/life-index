@@ -77,6 +77,28 @@ def is_new_form_fragment(path: Path, frontmatter: Mapping[str, Any]) -> bool:
     return isinstance(fragment_id, str) and bool(fragment_id.strip())
 
 
+def classify_entry_kind(path: Path, frontmatter: Mapping[str, Any] | None) -> str:
+    """Content-aware entry identity: 'fragment' | 'journal' | 'digest' | 'derived_index' | 'unknown'.
+
+    The additive read-side projection on top of the untouched file-name kind
+    rule (:func:`classify_journal_path`): a fragment-named file whose
+    frontmatter passes :func:`is_new_form_fragment` is a raw ``fragment``
+    (the user's own words through ``fragment add``); any other fragment-named
+    file is a structured ``journal``. Every other kind is the file kind.
+    ``frontmatter`` is the already-parsed frontmatter mapping, or ``None``
+    when the caller has none — a ``None`` frontmatter can never prove the
+    new-form identity, so the entry reads as a ``journal``. The existing
+    ``kind`` field stays the pure file-name classification; this value never
+    replaces it.
+    """
+    file_kind = classify_journal_path(path)
+    if file_kind is JournalFileKind.FRAGMENT:
+        if frontmatter is not None and is_new_form_fragment(path, frontmatter):
+            return "fragment"
+        return "journal"
+    return file_kind.value
+
+
 def fragment_date_from_filename(path: Path) -> str | None:
     """Return the ``YYYY-MM-DD`` date carried by a fragment filename, else None.
 

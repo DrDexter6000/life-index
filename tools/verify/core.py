@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 from ..lib.attachment import attachment_reference_paths, normalize_attachment_entries
+from ..lib.attachment_links import ATTACHMENT_REF_PATTERN as ATTACHMENT_REF_PATTERN
+from ..lib.attachment_links import extract_body_attachment_refs
 from ..lib.entry_id import classify_stored_entry_id
 from ..lib.fragment_notes import split_fragment_notes
 from ..lib.frontmatter import get_required_fields, parse_frontmatter, parse_journal_file
@@ -37,16 +39,10 @@ class CheckResult:
     issues: List[str] = field(default_factory=list)
 
 
-# A Markdown image link, a Markdown attachment link (allowing spaces, `#`, and
-# one level of balanced parentheses such as ``img (1).png``), or a bare body
-# reference ``(../)*attachments/...``. The negative lookbehind keeps a URL (or
-# a longer relative path) from being read as a reference.
-ATTACHMENT_REF_PATTERN = re.compile(
-    r"!\[[^\]]*\]\((?P<path>(?:[^()\r\n]|\([^()\r\n]*\))+)\)"
-    r"|\[[^\]]*\]\((?P<link>(?:\.\./)*attachments/(?:[^()\r\n]|\([^()\r\n]*\))+)\)"
-    r"|(?<![/:])(?P<plain>(?:\.\./)*attachments/[\w\-./]+)",
-    re.IGNORECASE,
-)
+# The one body-attachment/Markdown-link grammar lives in
+# ``tools.lib.attachment_links``; this module imports (and re-exports)
+# ``ATTACHMENT_REF_PATTERN`` from there so ``verify`` and the Data Doctor
+# audit can never disagree about what an attachment reference is.
 TOPIC_LINK_PATTERN = re.compile(r"\((?P<path>Journals/[^)]+\.md)\)")
 
 # One repair sentence per failing check. A check without an entry is reported
@@ -426,10 +422,8 @@ def run_verify() -> Dict[str, Any]:
         try:
             metadata = parse_journal_file(journal_file)
             body = str(metadata.get("_body", ""))
-            for match in ATTACHMENT_REF_PATTERN.finditer(body):
-                raw_path = match.group("path") or match.group("link") or match.group("plain") or ""
-                if raw_path:
-                    _record_attachment_ref(attachment_check, raw_path, journal_file)
+            for raw_path in extract_body_attachment_refs(body):
+                _record_attachment_ref(attachment_check, raw_path, journal_file)
             for attachment in normalize_attachment_entries(
                 metadata.get("attachments"), mode="stored_metadata"
             ):

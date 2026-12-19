@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from tools.lib.entity_graph import load_entity_graph, resolve_entity, save_entity_graph
+from tools.lib.entity_relations import CANONICAL_RELATIONS
 from tools.lib.observability import build_provenance_envelope
 from tools.lib.paths import get_user_data_dir
 
@@ -284,10 +285,14 @@ def _run_audit_workflow(argv: list[str]) -> None:
 
 
 def _run_maintain_workflow(argv: list[str]) -> None:
+    # The relation vocabulary is rendered from the one canonical source of
+    # truth, so `entity maintain --help` always lists every legal --relation
+    # value without manual duplication.
+    relation_values = ", ".join(sorted(CANONICAL_RELATIONS))
     maintain_parser = argparse.ArgumentParser(
         prog="life-index entity maintain",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""Maintenance primitives over entity_graph.yaml (one operation at a time).
+        epilog=f"""Maintenance primitives over entity_graph.yaml (one operation at a time).
 
   --normalize          normalize each entity's type/kind/attributes in place;
                        ambiguous types surface as review questions
@@ -296,25 +301,62 @@ def _run_maintain_workflow(argv: list[str]) -> None:
                        reported as cleaned_refs)
   --add-relationship   add a confirmed edge: --id SOURCE_ID --target-id
                        TARGET_ID --relation RELATION
+  --update-attributes  patch one entity's attributes: --id ENTITY_ID with
+                       --attributes JSON (or @file.json) and/or
+                       --remove-attributes KEYS; the self-anchor keys
+                       (self, self_source, self_created_at) are refused and
+                       belong to `entity --set-self` / `entity --unset-self`
 
-Exactly one of --normalize / --delete / --add-relationship is required, and
-exactly one of --preview / --apply decides whether the graph is written
-(--preview never mutates entity_graph.yaml). --apply requires --backup for
---normalize and --delete, which saves a timestamped copy of entity_graph.yaml.
+Exactly one of --normalize / --delete / --add-relationship / --update-attributes
+is required, and exactly one of --preview / --apply decides whether the graph
+is written (--preview never mutates entity_graph.yaml). --apply requires
+--backup for --normalize and --delete, which saves a timestamped copy of
+entity_graph.yaml.
+
+Canonical --relation values (aliases resolve to these):
+  {relation_values}
 
 Examples:
   life-index entity maintain --normalize --preview --json
   life-index entity maintain --delete --id ENTITY_ID --backup --apply --json
   life-index entity maintain --add-relationship --id SOURCE_ID \\
 --target-id TARGET_ID --relation RELATION --preview --json
+  life-index entity maintain --update-attributes --id ENTITY_ID \\
+--attributes '{{"street": "...", "notes": "..."}}' --remove-attributes old_key \\
+--apply --backup --json
 """,
     )
     maintain_parser.add_argument("--normalize", action="store_true")
     maintain_parser.add_argument("--delete", action="store_true")
     maintain_parser.add_argument("--add-relationship", action="store_true")
+    maintain_parser.add_argument("--update-attributes", action="store_true")
     maintain_parser.add_argument("--id", dest="entity_id")
     maintain_parser.add_argument("--target-id", dest="target_id")
-    maintain_parser.add_argument("--relation", dest="relation")
+    maintain_parser.add_argument(
+        "--relation",
+        dest="relation",
+        help=(
+            "Relationship relation for --add-relationship; canonical values: " f"{relation_values}."
+        ),
+    )
+    maintain_parser.add_argument(
+        "--attributes",
+        dest="attributes",
+        help=(
+            "JSON object merged into the entity's attributes "
+            "(--update-attributes); @file.json reads the object from a file."
+        ),
+    )
+    maintain_parser.add_argument(
+        "--remove-attributes",
+        dest="remove_attributes",
+        action="append",
+        default=[],
+        help=(
+            "Attribute keys to remove (--update-attributes); repeat the flag "
+            "or separate keys with commas."
+        ),
+    )
     maintain_parser.add_argument("--preview", action="store_true")
     maintain_parser.add_argument("--apply", action="store_true")
     maintain_parser.add_argument("--backup", action="store_true")
@@ -324,12 +366,14 @@ Examples:
         maintain_args.normalize,
         maintain_args.delete,
         maintain_args.add_relationship,
+        maintain_args.update_attributes,
     ]
     if sum(1 for enabled in operations if enabled) > 1:
         raise SystemExit("entity maintain accepts only one operation at a time")
     if not any(operations):
         raise SystemExit(
-            "entity maintain currently requires --normalize, --delete, or --add-relationship"
+            "entity maintain currently requires --normalize, --delete, "
+            "--add-relationship, or --update-attributes"
         )
     if maintain_args.delete:
         from tools.entity.delete import run_delete
@@ -356,6 +400,20 @@ Examples:
         )
         _print(result)
         return
+    if maintain_args.update_attributes:
+        from tools.entity.attributes import run_update_attributes
+
+        result = run_update_attributes(
+            graph_path=_graph_path(),
+            entity_id=maintain_args.entity_id,
+            set_attributes=_parse_attributes_payload(maintain_args.attributes),
+            remove_attributes=_parse_remove_attribute_keys(maintain_args.remove_attributes),
+            preview=maintain_args.preview,
+            apply=maintain_args.apply,
+            backup=maintain_args.backup,
+        )
+        _print(result)
+        return
     from tools.entity.normalize import run_normalize
 
     result = run_normalize(
@@ -365,6 +423,34 @@ Examples:
         backup=maintain_args.backup,
     )
     _print(result)
+
+
+def _parse_attributes_payload(raw: str | None) -> dict[str, Any] | None:
+    """Parse `--attributes` as a JSON object, or from a file via `@file.json`."""
+    if raw is None:
+        return None
+    text = raw.strip()
+    if not text:
+        raise SystemExit("--attributes requires a JSON object")
+    if text.startswith("@"):
+        payload_path = Path(text[1:])
+        try:
+            text = payload_path.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise SystemExit(f"--attributes could not read {payload_path}: {exc}") from exc
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise SystemExit(f"--attributes is not valid JSON: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise SystemExit("--attributes requires a JSON object")
+    return payload
+
+
+def _parse_remove_attribute_keys(raw_values: list[str]) -> list[str] | None:
+    """Flatten repeatable/comma-separated `--remove-attributes` values."""
+    keys = [key.strip() for value in raw_values for key in value.split(",") if key.strip()]
+    return keys or None
 
 
 def _run_build_workflow(argv: list[str]) -> None:
@@ -488,6 +574,8 @@ def main(argv: list[str] | None = None) -> None:
   life-index entity maintain --delete --id ENTITY_ID --preview --json
   life-index entity maintain --add-relationship --id SOURCE_ID \
 --target-id TARGET_ID --relation RELATION --preview --json
+  life-index entity maintain --update-attributes --id ENTITY_ID \
+--attributes '{"street":"..."}' --preview --json
 
 JSON contract:
   --json emits the stable machine-readable contract. Advanced read-only

@@ -761,3 +761,71 @@ def test_get_path_on_a_non_utf8_file_returns_a_json_error(tmp_path: Path) -> Non
     assert payload["success"] is False
     assert payload["data"] is None
     assert payload["error"]["code"] == "JOURNAL_READ_FAILED"
+
+
+# ---------------------------------------------------------------------------
+# entry_kind: content-aware entry identity (additive; `kind` stays file-name)
+# ---------------------------------------------------------------------------
+
+
+def _run_fragment_add(data_dir: Path, payload: dict[str, Any]) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    env["LIFE_INDEX_DATA_DIR"] = str(data_dir)
+    env["PYTHONUTF8"] = "1"
+    return subprocess.run(
+        [sys.executable, "-m", "tools", "fragment", "add", "--data", json.dumps(payload)],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=60,
+        encoding="utf-8",
+    )
+
+
+def test_entry_kind_separates_fragment_add_from_structured_write(tmp_path: Path) -> None:
+    data_dir = tmp_path / "Life-Index"
+
+    added = _run_fragment_add(
+        data_dir,
+        {
+            "text": "fragment add 存下的一句原话。",
+            "expressed_at": "2026-06-01T10:00:00+01:00",
+            "date": "2026-06-01",
+        },
+    )
+    assert added.returncode == 0, f"stdout: {added.stdout}\nstderr: {added.stderr}"
+    added_payload = _payload(added)
+    assert added_payload["success"] is True
+    # The fragment add envelope carries rel_path at the top level.
+    fragment_rel = added_payload["rel_path"]
+
+    write_journal = _seed_journal(
+        data_dir,
+        date="2026-06-02",
+        title="Structured Entry",
+        body="# Structured Entry\n\nA structured write journal.",
+    )
+    write_rel = _rel(write_journal, data_dir)
+
+    got_fragment = _run_journal(data_dir, "get", "--path", fragment_rel)
+    got_write = _run_journal(data_dir, "get", "--path", write_rel)
+    listing = _run_journal(data_dir, "list", "--recent")
+
+    assert got_fragment.returncode == 0, got_fragment.stdout
+    fragment_data = _payload(got_fragment)["data"]
+    assert fragment_data["entry_kind"] == "fragment"
+    assert fragment_data["metadata"]["kind"] == "fragment"
+
+    assert got_write.returncode == 0, got_write.stdout
+    write_data = _payload(got_write)["data"]
+    assert write_data["entry_kind"] == "journal"
+    assert "kind" not in write_data.get("metadata", {})
+
+    assert listing.returncode == 0, listing.stdout
+    by_rel = {item["rel_path"]: item for item in _payload(listing)["data"]["items"]}
+    assert by_rel[fragment_rel]["kind"] == "fragment"
+    assert by_rel[fragment_rel]["entry_kind"] == "fragment"
+    # The file-name `kind` keeps its backwards-compat value for every entry;
+    # only the additive `entry_kind` distinguishes the two shapes.
+    assert by_rel[write_rel]["kind"] == "fragment"
+    assert by_rel[write_rel]["entry_kind"] == "journal"

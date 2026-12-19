@@ -24,6 +24,7 @@ from tools.lib.frontmatter import (
 )
 from tools.lib.journal_files import (
     JournalFileKind,
+    classify_entry_kind,
     classify_journal_path,
     display_label,
     is_live_fragment_path,
@@ -223,6 +224,7 @@ def _journal_item_from_content(path: Path, content: str) -> dict[str, Any]:
         "id": _stored_entry_id(metadata),
         "rel_path": rel_path,
         "journal_route_path": path_fields["journal_route_path"],
+        "entry_kind": classify_entry_kind(path, metadata),
         "metadata": metadata,
         "content": notes_split.original_text,
         "notes": [note.to_dict() for note in notes_split.notes],
@@ -391,6 +393,7 @@ def _journal_summary(path: Path) -> dict[str, Any]:
         "journal_route_path": path_fields["journal_route_path"],
         "title": title,
         "kind": classify_journal_path(path).value,
+        "entry_kind": classify_entry_kind(path, metadata),
         "display_label": display_label(title, original, path),
         "date": str(metadata.get("date") or filename_date),
         "metadata": metadata,

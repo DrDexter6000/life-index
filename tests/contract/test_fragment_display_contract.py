@@ -209,6 +209,92 @@ class TestJournalList:
         assert items[0]["display_label"] == LABEL
 
 
+class TestEntryKindProjection:
+    """``entry_kind`` separates a fragment-add file from a structured write.
+
+    Additive on every surface that has frontmatter in hand: the file-name
+    ``kind`` keeps its backwards-compat value (``fragment`` for every
+    ``life-index_*.md`` file), while ``entry_kind`` reads ``fragment`` only
+    for the new-form fragment identity (``kind: fragment`` + ``id``) and
+    ``journal`` for the structured write shape — including the untitled bare
+    fragment this module's fixture writes. The FTS index row carries no
+    frontmatter and the label cache stores no ``kind``/``id``, so FTS-row
+    results keep the old shape (no ``entry_kind``) rather than guessing;
+    the surfaces tested here are exactly the ones that parse the file.
+    """
+
+    NEW_FORM_FILENAME = "life-index_2026-03-05_001.md"
+    NEW_FORM_REL = f"Journals/2026/03/{NEW_FORM_FILENAME}"
+    NEW_FORM_ID = "c" * 32
+    NEW_FORM_TOKEN = "entrykindfragment 原话标记"
+
+    @pytest.fixture
+    def mixed_archive(self, isolated_data_dir: Path) -> Path:
+        data_dir = isolated_data_dir
+        _write_untitled_fragment(data_dir)
+        (data_dir / "Journals" / "2026" / "03" / self.NEW_FORM_FILENAME).write_text(
+            "---\n"
+            f"id: {self.NEW_FORM_ID}\n"
+            "kind: fragment\n"
+            "date: 2026-03-05\n"
+            "---\n"
+            f"\n{self.NEW_FORM_TOKEN}。\n",
+            encoding="utf-8",
+        )
+        return data_dir
+
+    def _entry_kind_by_rel_path(self, items: list[dict]) -> dict[str, str]:
+        return {item["rel_path"]: item.get("entry_kind") for item in items}
+
+    def test_content_scan_search_reports_entry_kind(self, mixed_archive: Path) -> None:
+        from tools.search_journals.l3_content import search_l3_content
+
+        untitled_hits = search_l3_content("uniquedisplaytoken")
+        assert len(untitled_hits) == 1
+        assert untitled_hits[0]["kind"] == "fragment"
+        assert untitled_hits[0]["entry_kind"] == "journal"
+
+        new_form_hits = search_l3_content("entrykindfragment")
+        assert len(new_form_hits) == 1
+        assert new_form_hits[0]["kind"] == "fragment"
+        assert new_form_hits[0]["entry_kind"] == "fragment"
+
+    def test_l2_filesystem_read_reports_entry_kind(self, mixed_archive: Path) -> None:
+        from tools.search_journals.l2_metadata import search_l2_metadata
+
+        response = search_l2_metadata(use_cache=False)
+
+        kinds = self._entry_kind_by_rel_path(response["results"])
+        assert kinds["Journals/2026/03/life-index_2026-03-04_001.md"] == "journal"
+        assert kinds[self.NEW_FORM_REL] == "fragment"
+
+    def test_timeline_reports_entry_kind(self, mixed_archive: Path) -> None:
+        from tools.timeline.core import run_timeline
+
+        result = run_timeline("2026-03", "2026-03")
+
+        assert result["success"] is True
+        by_path = {entry["path"].replace("\\", "/"): entry for entry in result["entries"]}
+        assert len(by_path) == 2
+        assert by_path[REL_PATH]["kind"] == "fragment"
+        assert by_path[REL_PATH]["entry_kind"] == "journal"
+        assert by_path[self.NEW_FORM_REL]["kind"] == "fragment"
+        assert by_path[self.NEW_FORM_REL]["entry_kind"] == "fragment"
+
+    def test_on_this_day_reports_entry_kind(self, mixed_archive: Path) -> None:
+        from tools.on_this_day.core import run_on_this_day
+
+        untitled = run_on_this_day(date_str="2027-03-04", years_back=1)
+        assert untitled["success"] is True
+        assert untitled["matches"][0]["kind"] == "fragment"
+        assert untitled["matches"][0]["entry_kind"] == "journal"
+
+        new_form = run_on_this_day(date_str="2027-03-05", years_back=1)
+        assert new_form["success"] is True
+        assert new_form["matches"][0]["kind"] == "fragment"
+        assert new_form["matches"][0]["entry_kind"] == "fragment"
+
+
 class TestSearchNotesAttribution:
     """A search result whose file carries notes says where the query matched."""
 

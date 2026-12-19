@@ -13,7 +13,7 @@ from ..lib.frontmatter import (
     normalize_indexable_metadata,
     parse_journal_file,
 )
-from ..lib.journal_files import classify_journal_path, display_label
+from ..lib.journal_files import classify_entry_kind, classify_journal_path, display_label
 
 
 def run_timeline(
@@ -99,6 +99,7 @@ def run_timeline(
                             "date": indexable_date(indexable, journal_file),
                             "title": indexable["title"],
                             "kind": classify_journal_path(journal_file).value,
+                            "entry_kind": classify_entry_kind(journal_file, metadata),
                             "display_label": display_label(
                                 indexable["title"],
                                 str(metadata.get("_body", "")),
