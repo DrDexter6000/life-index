@@ -6,8 +6,47 @@ Versioning follows [`docs/VERSIONING.md`](docs/VERSIONING.md). Earlier explorato
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-19
+
 ### What users get
 
+- **Agent-native daily workflow, slimmed playbooks, and tiered `--help`.**
+  `SKILL.md` now opens with a concise Hot-Path Card, `life-index --help`
+  groups commands into clean tiers (with `maintenance` promoted into the
+  default Integrity & index menu), and `WEATHER_FLOW.md` is slimmed to a
+  compact Save-First workflow aligned across all playbooks and `docs/API.md`.
+- **Save-First `write` and uniform CLI JSON input/output.** `write` now sets
+  `needs_confirmation` conditionally (only when location/weather were
+  auto-filled or missing, or when `related_candidates` await review),
+  exposes `confirmation.persisted`, `auto_filled_fields`, and
+  `pending_approval_candidates`, and pairs with uniform `--json` /
+  `--data-file` support across `write`, `confirm`, `enrich`, `search`, and
+  `timeline`.
+- **Content-aware `entry_kind` with zero-disk-read L2 cache (`v2.3.0`).**
+  `journal get/list`, `search`, `timeline`, and `on-this-day` now emit
+  `entry_kind` (`"fragment"` vs `"journal"`) while keeping the legacy
+  filename `kind` field intact. `metadata_cache` (`v2.3.0`) stores
+  `entry_kind` per row so cached L2 and FTS searches never re-open journal
+  files; existing installations rebuild the cache automatically once.
+- **Native iPhone HEIC/HEIF photos, EXIF/GPS inspection, and explicit
+  fragment archive dates.** `attachment inspect` supports single paths,
+  multiple paths, and folders with bounded read-only EXIF/GPS extraction;
+  `fragment add` accepts explicit archive `date`, `--compact`, SHA-256
+  content-aware dedupe warnings for unapplied attachments, and surfaces
+  per-photo EXIF/GPS facts into `digest prepare`.
+- **Optional thin stdio MCP projection (`life-index[mcp]`).** Exposes the
+  closed 5-tool registry (`health`, `journal.get`, `search`,
+  `attachment.inspect`, `fragment.add`) with pre-coercion parameter
+  validation, structured JSON `ToolError` envelopes, and detached-stdin
+  (`stdin=DEVNULL`) git probes safe for Windows stdio transports.
+- **Attachment governance, safe quarantine/restore, and richer entity
+  maintenance.** `verify` and `maintenance audit` share a single link
+  parser (`tools/lib/attachment_links.py`, handling `#`, balanced `(1)`,
+  spaces, and `.md#anchor`), `maintenance` adds acknowledged orphan
+  quarantine + restore, `edit` adds in-place attachment reuse and
+  `--add-attachment` / `--remove-attachment`, and `entity maintain` adds
+  atomic `--update-attributes`, dynamic relation `--help`, and
+  `caregiver_of` / `neighbor_of` / `employed_by`.
 - **Local gate reports no longer grow without bound.** Every gate run now
   automatically prunes its older report artifacts under the git-ignored
   gate report directory to a bounded retention (the newest 20 run
