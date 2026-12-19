@@ -419,8 +419,13 @@ class TestProcessAttachments:
         assert "attachments" in result[0]["rel_path"]
         assert "2026" in result[0]["rel_path"]
 
-    def test_skip_directories(self, tmp_path):
-        """Skip directories in attachment processing"""
+    def test_directories_record_visible_failure(self, tmp_path):
+        """A directory source is a visible per-item failure, never a silent skip.
+
+        Until pre-v1.7.0 the processor silently dropped directory sources,
+        so the caller believed the attachment was archived. The entry must
+        come back with an error naming the source instead.
+        """
         from tools.write_journal.attachments import process_attachments
 
         # Create a directory (not a file)
@@ -437,8 +442,14 @@ class TestProcessAttachments:
                 dry_run=True,
             )
 
-        # Should skip the directory
-        assert len(result) == 0
+        # One entry, carrying a visible per-item failure naming the source
+        assert len(result) == 1
+        entry = result[0]
+        assert entry.get("error")
+        assert str(source_dir) in entry["error"]
+        assert str(source_dir) in entry["filename"]
+        # Nothing was archived
+        assert "rel_path" not in entry
 
     def test_dry_run_no_copy(self, tmp_path):
         """Dry run should not copy files"""
