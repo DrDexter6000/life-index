@@ -163,7 +163,7 @@ test_cases:
       journal_created: true
       location: "北京"
       location_auto_filled: false
-      needs_confirmation: false
+      needs_confirmation: true              # 天气是自动查询的，仍需确认
     performance_sla:
       parse: "< 500ms"
       weather_query: "< 3s"

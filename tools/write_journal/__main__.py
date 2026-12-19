@@ -17,7 +17,9 @@ from .prepare import prepare_journal_metadata
 from ..lib.config import ensure_dirs
 from ..lib.errors import ErrorCode, create_error_response
 from ..lib.journal_files import JOURNAL_FILENAME_RE
+from ..lib.json_output import add_json_compat_flag
 from ..lib.paths import get_journals_dir, get_user_data_dir
+from ..lib.stdin_text import read_stdin_utf8
 from ..lib.topics import VALID_TOPICS
 from ..lib.trace import Trace
 from ..lib.workflow_signals import derive_write_statuses
@@ -25,9 +27,11 @@ from ..lib.workflow_signals import derive_write_statuses
 logger = logging.getLogger(__name__)
 
 _WRITE_EPILOG = (
-    "Write one journal entry (with confirmation follow-up via `life-index confirm`).\n"
+    "Write one journal entry (with conditional confirmation follow-up via\n"
+    "`life-index confirm`).\n"
     "\n"
-    "Payload fields (--data JSON, or @file.json to read the payload from a file):\n"
+    "Payload fields (--data JSON, --data-file <path>, @file.json, or '-' for\n"
+    "UTF-8 stdin):\n"
     "    title                the entry title\n"
     "    content              the entry body (Markdown text)\n"
     "    date                 YYYY-MM-DD; defaults to today\n"
@@ -49,10 +53,24 @@ _WRITE_EPILOG = (
     "                         configured as a relative path)\n"
     "    write_outcome        success / success_pending_confirmation /\n"
     "                         success_degraded / failed\n"
-    "    needs_confirmation   true on committed writes (follow up with\n"
-    "                         `life-index confirm`; confirmation_message is the\n"
-    "                         human-facing text); stays false under --dry-run\n"
-    "                         preview where nothing is committed yet\n"
+    "    needs_confirmation   true only when the committed write still asks the\n"
+    "                         user for input: auto-filled location/weather, a\n"
+    "                         missing location or weather, or candidate links\n"
+    "                         that need explicit approval; false when location\n"
+    "                         and weather were both explicitly supplied and no\n"
+    "                         candidates were found (then follow up with\n"
+    "                         `life-index confirm` only for real corrections;\n"
+    "                         confirmation_message is the human-facing text).\n"
+    "                         Stays false under --dry-run preview where nothing\n"
+    "                         is committed yet\n"
+    "    confirmation         structured follow-up facts, decoupled from the\n"
+    "                         save itself: persisted (the journal itself is\n"
+    "                         durably saved either way), auto_filled_fields\n"
+    "                         (which of location/weather were recorded as\n"
+    "                         defaults), pending_approval_candidates (candidate\n"
+    "                         links apply only after explicit approval), plus\n"
+    "                         location, weather, related_candidates,\n"
+    "                         journal_path, supports_related_entry_approval\n"
     "    index_status         index update outcome: complete / degraded /\n"
     "                         not_started\n"
     "    side_effects_status  side-effect outcome (attachments, abstracts, ...):\n"
@@ -77,7 +95,7 @@ _WRITE_EPILOG = (
     "Key error codes (exit 1, one JSON envelope):\n"
     "    E0001  the payload is not valid JSON, or a reserved/unwritable key was\n"
     "           sent; fix the payload and retry\n"
-    "    E0100  the --data @file payload file does not exist\n"
+    "    E0100  the payload file (--data-file or --data @file) does not exist\n"
     "    E0200  the write failed; nothing or only part was committed; read\n"
     "           side_effects[] before retrying\n"
     "\n"
@@ -85,6 +103,7 @@ _WRITE_EPILOG = (
     '    life-index write --data \'{"date":"2026-03-04","title":"测试",'
     '"abstract":"摘要","topic":"work","mood":["平静"],"tags":["示例"],'
     '"content":"内容"}\'\n'
+    "    life-index write --data-file input.json\n"
     "    life-index write --data @input.json --dry-run\n"
     "    life-index write --data @input.json --auto-index\n"
 )
@@ -177,24 +196,57 @@ def _emit_json(payload: dict) -> None:
         print(fallback_text)
 
 
+def _load_write_payload(args: argparse.Namespace) -> dict:
+    """Read the JSON payload from --data-file, --data ('-' = stdin, '@file')."""
+    payload: dict
+    data_file = getattr(args, "data_file", None)
+    if data_file:
+        with open(data_file, "r", encoding="utf-8") as handle:
+            payload = json.load(handle)
+        return payload
+    if args.data == "-":
+        # Piped input is UTF-8; the text-mode stream would decode it with the
+        # console code page (GBK) and store mojibake.
+        payload = json.loads(read_stdin_utf8())
+        return payload
+    if args.data.startswith("@"):
+        with open(args.data[1:], "r", encoding="utf-8") as handle:
+            payload = json.load(handle)
+        return payload
+    payload = json.loads(args.data)
+    return payload
+
+
+def _missing_payload_path(args: argparse.Namespace) -> str:
+    """The payload file path to name in a FILE_NOT_FOUND refusal."""
+    data_file = getattr(args, "data_file", None)
+    if data_file:
+        return str(data_file)
+    return str(args.data[1:])
+
+
 def _cmd_write(args: argparse.Namespace) -> int:
     """Execute write command."""
     ensure_dirs()
 
     # Parse input data
     try:
-        if args.data.startswith("@"):
-            file_path = args.data[1:]
-            with open(file_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-        else:
-            data = json.loads(args.data)
+        data = _load_write_payload(args)
     except json.JSONDecodeError as e:
         _emit_json(
             create_error_response(
                 ErrorCode.INVALID_INPUT,
                 f"JSON解析错误: {e}",
-                details={"raw_input": args.data[:200]},
+                details={"raw_input": (getattr(args, "data", None) or "")[:200]},
+            )
+        )
+        return 1
+    except UnicodeDecodeError as e:
+        _emit_json(
+            create_error_response(
+                ErrorCode.INVALID_INPUT,
+                f"payload 不是合法 UTF-8：{e}",
+                details={"field": "data"},
             )
         )
         return 1
@@ -202,8 +254,8 @@ def _cmd_write(args: argparse.Namespace) -> int:
         _emit_json(
             create_error_response(
                 ErrorCode.FILE_NOT_FOUND,
-                f"文件未找到: {args.data[1:]}",
-                details={"path": args.data[1:]},
+                f"文件未找到: {_missing_payload_path(args)}",
+                details={"path": _missing_payload_path(args)},
             )
         )
         return 1
@@ -409,8 +461,12 @@ Examples:
         epilog=_WRITE_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    write_parser.add_argument(
-        "--data", required=True, help="JSON数据，或 @文件路径 (如 @input.json)"
+    write_input_group = write_parser.add_mutually_exclusive_group(required=True)
+    write_input_group.add_argument(
+        "--data", help="JSON数据；'-' 读取 stdin（UTF-8），'@文件路径' 读文件"
+    )
+    write_input_group.add_argument(
+        "--data-file", help="从 UTF-8 JSON 文件读取 payload（同 fragment add --data-file）"
     )
     write_parser.add_argument("--dry-run", action="store_true", help="模拟运行，不实际写入文件")
     write_parser.add_argument(
@@ -419,6 +475,7 @@ Examples:
         help="写入后自动更新搜索索引（Task 1.2.2）",
     )
     write_parser.add_argument("--verbose", action="store_true", help="输出详细日志")
+    add_json_compat_flag(write_parser)
     write_parser.set_defaults(func=_cmd_write)
 
     # Enrich command
@@ -477,6 +534,7 @@ Examples:
         default=[],
         help="拒绝的关联候选 ID（可重复多次）",
     )
+    add_json_compat_flag(confirm_parser)
     confirm_parser.set_defaults(func=_cmd_confirm)
 
     args = parser.parse_args()

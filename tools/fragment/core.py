@@ -1170,6 +1170,37 @@ def _after_publish(result: Dict[str, Any], journal_path: Path, timer: Timer) -> 
     )
 
 
+def _attachment_basename(path: Any) -> str:
+    """The file name of a stored rel_path or a local source path, OS-agnostic."""
+    normalized = str(path).replace("\\", "/")
+    return normalized.rsplit("/", 1)[-1]
+
+
+def _unapplied_dedupe_attachments(
+    attachments: List[Dict[str, Any]], match: Dict[str, Any]
+) -> List[Dict[str, Any]]:
+    """Incoming attachments a clean dedupe would silently drop.
+
+    A dedupe retry never mutates the stored fragment, so any attachment the
+    caller passes on the retry goes unapplied. Compare file names
+    case-insensitively: an incoming name that already sits on the stored
+    fragment is treated as the same photo already archived; anything else is
+    reported so the caller can decide instead of losing the file silently.
+    """
+    if not attachments:
+        return []
+    stored_names = {
+        _attachment_basename(rel_path).casefold()
+        for rel_path in match.get("attachments") or []
+        if rel_path
+    }
+    return [
+        item
+        for item in attachments
+        if _attachment_basename(item.get("source_path") or "").casefold() not in stored_names
+    ]
+
+
 def _deduplicated_envelope(
     result: Dict[str, Any], match: Dict[str, Any], dedupe_check: str, timer: Timer
 ) -> Dict[str, Any]:
@@ -1302,6 +1333,19 @@ def add_fragment(data: Dict[str, Any]) -> Dict[str, Any]:
                         return _conflict_error(matches)
                     if matches[0]["reply_to"] != normalized.get("reply_to"):
                         return _conflict_error(matches, different="reply_to")
+                    unapplied = _unapplied_dedupe_attachments(attachments, matches[0])
+                    if unapplied:
+                        # Honesty first: a dedupe never mutates the stored
+                        # fragment, so say which incoming attachments were not
+                        # applied instead of hiding them behind success.
+                        result["unapplied_attachments_count"] = len(unapplied)
+                        result["unapplied_attachments"] = [
+                            item.get("source_path") for item in unapplied
+                        ]
+                        result["dedupe_warning"] = (
+                            "deduplicated existing fragment; incoming attachment(s) "
+                            "were not added to the existing fragment"
+                        )
                     return _deduplicated_envelope(result, matches[0], result["dedupe_check"], timer)
 
             staging = _stage_fragment_attachments(result, attachments, date_str, timer)

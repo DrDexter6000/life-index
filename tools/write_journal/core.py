@@ -74,6 +74,7 @@ from ..entity.candidate_pool import capture_write_time_candidates
 from .confirmation import (
     _build_confirmation_payload,
     _build_post_write_confirmation,
+    _confirmation_auto_filled_fields,
     _detect_new_entities,
     _set_committed_confirmation_fallback,
     _write_confirmation_candidate_snapshot,
@@ -337,6 +338,7 @@ def _resolve_related_candidates(
         location=location,
         weather=weather,
         related_candidates=result["related_candidates"],
+        auto_filled_fields=_confirmation_auto_filled_fields(result),
     )
     result["prepared_metadata"] = dict(data)
 
@@ -1117,6 +1119,9 @@ def _handle_dry_run(
         location=location,
         weather=weather,
         related_candidates=result["related_candidates"],
+        auto_filled_fields=_confirmation_auto_filled_fields(result),
+        # A preview commits nothing, so its payload must not claim persistence.
+        persisted=False,
     )
     result["content_preview"] = full_content[:500]
     timer.stop()

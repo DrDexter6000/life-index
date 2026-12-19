@@ -472,6 +472,90 @@ def _build_frontmatter_updates(
 # ---------------------------------------------------------------------------
 
 
+def _confirmation_auto_filled_fields(result: Dict[str, Any]) -> list[str]:
+    """The location/weather fields this write recorded without the user supplying them."""
+    auto_filled_fields: list[str] = []
+    if result.get("location_auto_filled") is True:
+        auto_filled_fields.append("location")
+    if result.get("weather_auto_filled") is True:
+        auto_filled_fields.append("weather")
+    return auto_filled_fields
+
+
+def _resolve_post_write_needs_confirmation(
+    *,
+    location: str,
+    weather: str,
+    auto_filled_fields: Sequence[str],
+    has_related_candidates: bool,
+) -> bool:
+    """Save-First rule: only a fully explicit write needs no confirmation reply.
+
+    A committed journal is already durably saved, so the confirmation ask is
+    decoupled from the save itself. Only a write whose location and weather
+    were both explicitly supplied (non-empty, neither auto-filled) and which
+    carries no candidate links is complete on its own; everything else keeps
+    the follow-up ask (auto-filled defaults, a missing location or weather, or
+    candidate links that require explicit opt-in).
+    """
+    fully_explicit = (
+        bool(location)
+        and bool(weather)
+        and "location" not in auto_filled_fields
+        and "weather" not in auto_filled_fields
+    )
+    return not (fully_explicit and not has_related_candidates)
+
+
+def _build_save_first_confirmation_message(
+    *,
+    journal_path: Path | str,
+    location: str,
+    weather: str,
+    auto_filled_fields: Sequence[str],
+    has_related_candidates: bool,
+    related_candidates: Sequence[Dict[str, Any]],
+) -> str:
+    """Build the Save-First confirmation message.
+
+    The message always leads with the durable-save reassurance, then separates
+    the two decoupled follow-up facts: defaults/auto-fills never need a
+    confirmation reply, and candidate links apply only after explicit approval.
+    """
+    lines = [
+        f"日志已正式落盘保存至：{journal_path}",
+        "",
+        f"本次记录地点：{location}",
+        f"- 天气：{weather if weather else '（未获取）'}",
+    ]
+    notes: list[str] = []
+    if "location" in auto_filled_fields:
+        notes.append("地点为默认地点自动记录")
+    elif not location:
+        notes.append("地点未记录（未配置默认地点）")
+    if "weather" in auto_filled_fields:
+        notes.append("天气为自动查询记录")
+    elif not weather and not location:
+        notes.append("天气未获取")
+    if notes:
+        lines.append("")
+        lines.append("；".join(notes) + "，无需专门回复确认，如有出入随时告诉我原地修改。")
+    elif not weather:
+        lines.append("")
+        lines.append("天气未获取，如需补充随时告诉我，我会原地补记。")
+    elif not has_related_candidates:
+        lines.append("")
+        lines.append("地点与天气均按你提供的内容记录，无需回复确认。")
+    if has_related_candidates:
+        lines.append("")
+        lines.append("以下可能相关的旧日志需你明确同意后才会关联，不回复则默认不关联：")
+        for index, candidate in enumerate(related_candidates, start=1):
+            lines.append(
+                f"{index}. {candidate['rel_path']} | " f"{candidate['date']} | {candidate['title']}"
+            )
+    return "\n".join(lines)
+
+
 def _build_post_write_confirmation(
     result: Dict[str, Any],
     journal_path: Path,
@@ -488,24 +572,23 @@ def _build_post_write_confirmation(
     write_snapshot = write_confirmation_candidate_snapshot_fn or (
         _write_confirmation_candidate_snapshot
     )
-    result["needs_confirmation"] = True
-    relation_lines = ""
-    if result["related_candidates"]:
-        candidate_lines = ["\n\n可考虑关联以下日志："]
-        for index, candidate in enumerate(result["related_candidates"], start=1):
-            candidate_lines.append(
-                (
-                    f"{index}. {candidate['rel_path']} | "
-                    f"{candidate['date']} | {candidate['title']}"
-                )
-            )
-        relation_lines = "\n".join(candidate_lines)
+    auto_filled_fields = _confirmation_auto_filled_fields(result)
+    has_related_candidates = bool(result.get("related_candidates"))
+    result["needs_confirmation"] = _resolve_post_write_needs_confirmation(
+        location=location,
+        weather=weather,
+        auto_filled_fields=auto_filled_fields,
+        has_related_candidates=has_related_candidates,
+    )
 
     result["confirmation"] = _build_confirmation_payload(
         journal_path=str(journal_path),
         location=location,
         weather=weather,
         related_candidates=result["related_candidates"],
+        auto_filled_fields=auto_filled_fields,
+        pending_approval_candidates=has_related_candidates,
+        persisted=True,
     )
     snapshot_error = None
     try:
@@ -514,14 +597,13 @@ def _build_post_write_confirmation(
         snapshot_error = str(e)
         logger.warning(f"保存确认候选快照失败（不影响日志写入）：{e}")
 
-    result["confirmation_message"] = (
-        f"日志已保存至：{journal_path}\n\n"
-        f"本次记录地点：{location}\n"
-        f"- 天气：{weather if weather else '（未获取）'}\n\n"
-        f"请确认这个地点是否正确。"
-        f"如果不对，请告诉我正确地点。"
-        f"我会基于新地点更新地点和天气。"
-        f"{relation_lines}"
+    result["confirmation_message"] = _build_save_first_confirmation_message(
+        journal_path=journal_path,
+        location=location,
+        weather=weather,
+        auto_filled_fields=auto_filled_fields,
+        has_related_candidates=has_related_candidates,
+        related_candidates=result["related_candidates"],
     )
     return snapshot_error
 
@@ -533,6 +615,8 @@ def _set_committed_confirmation_fallback(
     weather: str,
 ) -> None:
     """Keep a committed write actionable when confirmation assembly degrades."""
+    auto_filled_fields = _confirmation_auto_filled_fields(result)
+    has_related_candidates = bool(result.get("related_candidates", []))
     result["journal_path"] = str(journal_path)
     result["needs_confirmation"] = True
     result["confirmation"] = {
@@ -541,9 +625,12 @@ def _set_committed_confirmation_fallback(
         "related_candidates": result.get("related_candidates", []),
         "journal_path": str(journal_path),
         "supports_related_entry_approval": True,
+        "persisted": True,
+        "auto_filled_fields": auto_filled_fields,
+        "pending_approval_candidates": has_related_candidates,
     }
     result["confirmation_message"] = (
-        f"日志已保存至：{journal_path}\n\n" "请确认地点和天气；确认详情生成失败。"
+        f"日志已正式落盘保存至：{journal_path}\n\n" "请确认地点和天气；确认详情生成失败。"
     )
 
 
@@ -588,6 +675,9 @@ def _build_confirmation_payload(
     location: str,
     weather: str,
     related_candidates: list[dict[str, Any]],
+    auto_filled_fields: Sequence[str] | None = None,
+    pending_approval_candidates: bool = False,
+    persisted: bool = False,
 ) -> dict[str, Any]:
     return {
         "location": location,
@@ -595,6 +685,9 @@ def _build_confirmation_payload(
         "related_candidates": related_candidates,
         "journal_path": journal_path,
         "supports_related_entry_approval": True,
+        "persisted": persisted,
+        "auto_filled_fields": list(auto_filled_fields) if auto_filled_fields else [],
+        "pending_approval_candidates": pending_approval_candidates,
     }
 
 

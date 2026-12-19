@@ -3,10 +3,16 @@
 from __future__ import annotations
 
 import inspect
+import json
 from dataclasses import MISSING, fields
 from typing import Annotated, Any, Callable, cast, get_type_hints
 
-from tools.host_agent_channel.dispatcher import dispatch, validate_params
+from tools.host_agent_channel.dispatcher import (
+    InvalidParameters,
+    MethodNotAllowed,
+    dispatch,
+    validate_params,
+)
 from tools.host_agent_channel.registry import (
     CAPABILITY_REGISTRY,
     CapabilityDefinition,
@@ -89,6 +95,28 @@ def create_mcp_server() -> Any:
             raw_arguments = {} if arguments is None else arguments
             try:
                 validate_params(name, raw_arguments)
+            except (InvalidParameters, MethodNotAllowed) as exc:
+                # Keep the structured refusal parseable: the ToolError text is
+                # one JSON object so host agents can read error.code,
+                # error.method, and the exact original error.message.
+                raise ToolError(
+                    json.dumps(
+                        {
+                            "success": False,
+                            "error": {
+                                "code": (
+                                    "METHOD_NOT_ALLOWED"
+                                    if isinstance(exc, MethodNotAllowed)
+                                    else "INVALID_PARAMETERS"
+                                ),
+                                "method": name,
+                                "message": str(exc),
+                            },
+                        },
+                        ensure_ascii=False,
+                    )
+                ) from exc
+            try:
                 result = dispatch(
                     name,
                     {key: value for key, value in raw_arguments.items() if value is not None},

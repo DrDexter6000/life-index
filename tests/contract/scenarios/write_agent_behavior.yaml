@@ -6,7 +6,10 @@
 #
 # Field semantics (from docs/API.md + workflow_signals.py):
 #   write_outcome:  success | success_pending_confirmation | success_degraded | failed
-#   needs_confirmation: bool — Agent must prompt user if true
+#   needs_confirmation: bool — Agent must prompt user if true (Save-First rule:
+#     only auto-filled/missing location-weather or candidate links ask the
+#     user; the journal itself is always durably saved first,
+#     confirmation.persisted stays true on committed writes)
 #   index_status:   complete | degraded | not_started
 #   side_effects_status: complete | degraded | not_started
 #   error:          null (success) | dict with code + recovery_strategy (failure)
@@ -18,10 +21,10 @@ scenarios:
   - id: "WB-01"
     name: "标准写入 - 用户提供地点和天气"
     description: >
-      用户提供 content + location + weather，不需要自动填充。
-      core.py 写入后始终设置 needs_confirmation=true（Agent 需确认地点/天气）。
-      FTS 行已在提交后写穿（fts_row=complete，mark_pending=skipped），
-      索引无需修复，因此 write_outcome=success_pending_confirmation。
+      用户提供 content + location + weather，无自动填充、无候选关联。
+      Save-First 规则：日志已落盘，地点天气均为用户明确提供，无需再问，
+      needs_confirmation=false，write_outcome=success。
+      FTS 行已在提交后写穿（fts_row=complete，mark_pending=skipped）。
     input:
       date: "2026-04-04"
       title: "标准写入测试"
@@ -35,10 +38,14 @@ scenarios:
       vector_return: true
     assertions:
       success: true
-      write_outcome: "success_pending_confirmation"
-      needs_confirmation: true
+      write_outcome: "success"
+      needs_confirmation: false
       location_auto_filled: false
       weather_auto_filled: false
+      confirmation_persisted: true
+      confirmation_auto_filled_fields: []
+      confirmation_pending_approval_candidates: false
+      message_leads_with_save_first: true
       index_status: "complete"
       side_effects_status: "complete"
       error_is_null: true
@@ -46,8 +53,9 @@ scenarios:
   - id: "WB-02"
     name: "自动填充地点 - 需要确认"
     description: >
-      用户不提供 location，工具自动使用默认地点。
-      Agent 必须向用户展示 confirmation_message 并等待确认。
+      用户不提供 location，工具自动使用默认地点并查询天气。
+      Agent 必须向用户展示 confirmation_message（先说已落盘保存，
+      默认值无需专门回复确认）并等待确认。
     input:
       date: "2026-04-04"
       title: "自动填充测试"
@@ -66,6 +74,11 @@ scenarios:
       weather_auto_filled: true
       confirmation_has_location: true
       confirmation_has_weather: true
+      confirmation_persisted: true
+      confirmation_auto_filled_fields: ["location", "weather"]
+      confirmation_pending_approval_candidates: false
+      message_leads_with_save_first: true
+      message_defaults_need_no_reply: true
       error_is_null: true
 
   - id: "WB-03"
@@ -90,6 +103,8 @@ scenarios:
       needs_confirmation: true
       location_auto_filled: false
       weather_auto_filled: true
+      confirmation_auto_filled_fields: ["weather"]
+      message_leads_with_save_first: true
       error_is_null: true
 
   # ── Degraded Path ──
@@ -99,7 +114,9 @@ scenarios:
     description: >
       journal 已 durable commit 后 legacy index 更新抛 RuntimeError。
       journal 保持已保存，执行记录报告 nonblocking failed，调用方只修复索引，
-      不能重复 write。
+      不能重复 write。地点和天气均为用户明确提供且无候选关联，
+      Save-First 规则下无需确认（needs_confirmation=false），
+      但降级让 write_outcome=success_degraded。
     input:
       date: "2026-04-04"
       title: "索引失败测试"
@@ -114,7 +131,8 @@ scenarios:
     assertions:
       success: true
       write_outcome: "success_degraded"
-      needs_confirmation: true
+      needs_confirmation: false
+      confirmation_persisted: true
       index_status: "degraded"
       side_effects_status: "degraded"
       error_is_null: true
@@ -122,8 +140,8 @@ scenarios:
   - id: "WB-05"
     name: "天气查询失败 - 降级继续"
     description: >
-      天气查询返回 None。日志仍然写入成功，天气字段为空或"unknown"。
-      Agent 应看到需要确认（因为地点自动填充+天气缺失）。
+      天气查询返回 None。日志仍然写入成功，天气字段为空。
+      Agent 应看到需要确认（因为地点自动填充），且消息先说已落盘保存。
     input:
       date: "2026-04-04"
       title: "天气查询失败"
@@ -139,6 +157,9 @@ scenarios:
       write_outcome: "success_pending_confirmation"
       needs_confirmation: true
       location_auto_filled: true
+      confirmation_auto_filled_fields: ["location"]
+      message_leads_with_save_first: true
+      message_defaults_need_no_reply: true
       error_is_null: true
 
   # ── Error Path ──
@@ -148,7 +169,7 @@ scenarios:
     description: >
       content 字段为空字符串。core.py 不验证 content 是否非空，
       因此写入成功。FTS 行写穿成功，摘要为 success_pending_confirmation，
-      同时仍要求 confirmation。
+      同时仍要求 confirmation（地点自动填充）。
       注意：这是实际行为的如实记录，空内容校验不在 Round 5 范围内。
     input:
       date: "2026-04-04"
@@ -165,6 +186,8 @@ scenarios:
       write_outcome: "success_pending_confirmation"
       needs_confirmation: true
       location_auto_filled: true
+      confirmation_auto_filled_fields: ["location", "weather"]
+      message_leads_with_save_first: true
       error_is_null: true
 
   - id: "WB-07"
@@ -188,11 +211,49 @@ scenarios:
       needs_confirmation: true
       location_auto_filled: true
       weather_auto_filled: true
+      confirmation_auto_filled_fields: ["location", "weather"]
+      message_leads_with_save_first: true
+      error_is_null: true
+
+  # ── Candidate Opt-In ──
+
+  - id: "WB-08"
+    name: "候选关联 - 需明确同意才关联"
+    description: >
+      地点天气均为用户明确提供，但找到可能相关的旧日志候选。
+      Save-First：日志已落盘；候选关联是可选项，需用户明确同意，
+      不回复则默认不关联，因此 needs_confirmation=true。
+    input:
+      date: "2026-04-04"
+      title: "候选关联测试"
+      content: "用户提供了地点天气，但有候选关联"
+      topic: "test"
+      location: "Beijing, China"
+      weather: "Sunny 25°C"
+    mocks:
+      weather_return: "Sunny 25°C"
+      index_return: []
+      vector_return: false
+      candidates_return:
+        - rel_path: "Journals/2026/04/old.md"
+          title: "旧日志"
+          date: "2026-04-01"
+    assertions:
+      success: true
+      write_outcome: "success_pending_confirmation"
+      needs_confirmation: true
+      location_auto_filled: false
+      weather_auto_filled: false
+      confirmation_persisted: true
+      confirmation_auto_filled_fields: []
+      confirmation_pending_approval_candidates: true
+      message_leads_with_save_first: true
+      message_candidates_opt_in_only: true
       error_is_null: true
 
   # ── Dry Run ──
 
-  - id: "WB-08"
+  - id: "WB-09"
     name: "dry-run 模式 - 不实际写入"
     description: >
       dry_run=true 时，工具验证输入但不写入文件。

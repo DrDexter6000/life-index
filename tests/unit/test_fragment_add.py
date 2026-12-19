@@ -1068,6 +1068,121 @@ class TestDedupe:
 
 
 # ---------------------------------------------------------------------------
+# 7b. Dedupe honesty: unapplied attachments are reported, never hidden
+# ---------------------------------------------------------------------------
+
+
+class TestDedupeAttachmentHonesty:
+    """A dedupe retry never mutates the stored fragment, so attachments the
+    caller passes on the retry would silently go unapplied. The envelope must
+    say so, and --compact must never hide the warning."""
+
+    def _stored_plain(self, data_dir, key="mid-1"):
+        first = add_fragment(
+            {
+                "text": "同一句话",
+                "expressed_at": EXPRESSED,
+                "source": {"channel": "walk", "message_id": key},
+            }
+        )
+        assert first["success"] is True
+        return first
+
+    def test_retry_with_new_attachment_reports_unapplied(self, data_dir, tmp_path):
+        first = self._stored_plain(data_dir)
+        new_photo = tmp_path / "late.png"
+        new_photo.write_bytes(b"late-attachment")
+        retry_payload = {
+            "text": "同一句话",
+            "expressed_at": EXPRESSED,
+            "source": {"channel": "walk", "message_id": "mid-1"},
+            "attachments": [{"source_path": str(new_photo)}],
+        }
+
+        second = add_fragment(retry_payload)
+
+        assert second["success"] is True
+        assert second["deduplicated"] is True
+        assert second["id"] == first["id"]
+        assert second["unapplied_attachments_count"] == 1
+        assert second["unapplied_attachments"] == [str(new_photo)]
+        assert (
+            second["dedupe_warning"]
+            == "deduplicated existing fragment; incoming attachment(s) were "
+            "not added to the existing fragment"
+        )
+        # The existing fragment is never mutated by a dedupe.
+        assert len(_fragments_on_disk(data_dir)) == 1
+
+    def test_unapplied_attachments_disable_compact_envelope(self, data_dir, tmp_path):
+        from tools.fragment.__main__ import run_fragment_add
+
+        self._stored_plain(data_dir)
+        new_photo = tmp_path / "late.png"
+        new_photo.write_bytes(b"late-attachment")
+        payload = {
+            "text": "同一句话",
+            "expressed_at": EXPRESSED,
+            "source": {"channel": "walk", "message_id": "mid-1"},
+            "attachments": [{"source_path": str(new_photo)}],
+        }
+
+        result = run_fragment_add(payload, compact=True)
+
+        # --compact falls back to the full diagnostic envelope so the
+        # unapplied-attachment warning is never hidden behind a lean echo.
+        assert "stored_text" not in result
+        assert "side_effects" in result
+        assert result["unapplied_attachments_count"] == 1
+        assert result["dedupe_warning"]
+
+    def test_retry_with_same_attachment_basename_stays_clean(self, data_dir, tmp_path):
+        from tools.fragment.__main__ import run_fragment_add
+
+        photo = tmp_path / "same.png"
+        photo.write_bytes(b"same-image")
+        payload = {
+            "text": "带附件的同一句原话",
+            "expressed_at": EXPRESSED,
+            "source": {"channel": "walk", "message_id": "mid-att"},
+            "attachments": [{"source_path": str(photo)}],
+        }
+        first = add_fragment(payload)
+        assert first["success"] is True
+
+        result = run_fragment_add(payload, compact=True)
+
+        # The incoming name already sits on the stored fragment, so this is
+        # the unchanged clean dedupe: no unapplied fields, compact stays.
+        assert result["success"] is True
+        assert result["deduplicated"] is True
+        assert result["attachments"] == first["attachments"]
+        assert "unapplied_attachments_count" not in result
+        assert "dedupe_warning" not in result
+        assert "stored_text" in result
+
+    def test_clean_dedupe_without_attachments_stays_compact(self, data_dir):
+        from tools.fragment.__main__ import run_fragment_add
+
+        self._stored_plain(data_dir)
+
+        result = run_fragment_add(
+            {
+                "text": "同一句话",
+                "expressed_at": EXPRESSED,
+                "source": {"channel": "walk", "message_id": "mid-1"},
+            },
+            compact=True,
+        )
+
+        assert result["success"] is True
+        assert result["deduplicated"] is True
+        assert "unapplied_attachments_count" not in result
+        assert "dedupe_warning" not in result
+        assert "stored_text" in result
+
+
+# ---------------------------------------------------------------------------
 # 8. Attachments are all-or-nothing
 # ---------------------------------------------------------------------------
 

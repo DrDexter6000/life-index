@@ -97,6 +97,10 @@ def _compact_add_payload(result: Dict[str, Any], stored_text: str) -> Dict[str, 
 
 def _is_compact_eligible(result: Dict[str, Any]) -> bool:
     """Healthy commit or clean dedupe is eligible for the lean envelope."""
+    if result.get("unapplied_attachments_count", 0) > 0:
+        # A dedupe that left incoming attachments unapplied is a warning the
+        # lean envelope must never hide.
+        return False
     return (
         result.get("success") is True
         and result.get("write_outcome") == "success"
@@ -115,8 +119,9 @@ def run_fragment_add(
     Calls ``ensure_dirs()`` and ``add_fragment(payload)`` and preserves the
     full result envelope. When ``compact`` is true and the write committed
     healthily, returns the lean confirmation envelope with the exact stored
-    text echo; errors, degraded writes, and incomplete dedupe checks always
-    keep the full diagnostic envelope.
+    text echo; errors, degraded writes, incomplete dedupe checks, and dedupes
+    that leave incoming attachments unapplied always keep the full diagnostic
+    envelope.
     """
     from .core import _normalize_text_form, add_fragment
 
@@ -229,9 +234,11 @@ _ADD_EPILOG = (
     "object (success/id/rel_path/date/expressed_at/ingested_at/deduplicated/\n"
     "write_outcome/index_status, stored_text echoing the exact stored words,\n"
     "attachments, and attachment_exif when non-empty); any error, degraded\n"
-    "write, or incomplete dedupe_check still prints the full diagnostic\n"
-    "envelope with side_effects and recovery instructions. Batch capture can\n"
-    "pass --compact on every call without ever hiding a failure or warning.\n"
+    "write, incomplete dedupe_check, or dedupe that leaves incoming\n"
+    "attachments unapplied (unapplied_attachments_count > 0) still prints the\n"
+    "full diagnostic envelope with side_effects and recovery instructions.\n"
+    "Batch capture can pass --compact on every call without ever hiding a\n"
+    "failure or warning.\n"
     "\n"
     "JSON payload fields (the accepted top-level keys; unknown keys are refused\n"
     "by name):\n"

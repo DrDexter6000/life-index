@@ -28,13 +28,16 @@
   "weather_used": "Sunny 25°C",
   "weather_auto_filled": true,
   "needs_confirmation": true,
-  "confirmation_message": "日志已保存至：JOURNAL_PATH\n\n本次记录地点：Chongqing, China\n天气：Sunny 25°C\n请确认这个地点是否正确。如果不对，请告诉我正确地点。我会基于新地点更新地点和天气。",
+  "confirmation_message": "日志已正式落盘保存至：JOURNAL_PATH\n\n本次记录地点：Chongqing, China\n- 天气：Sunny 25°C\n\n地点为默认地点自动记录；天气为自动查询记录，无需专门回复确认，如有出入随时告诉我原地修改。",
   "confirmation": {
     "location": "Chongqing, China",
     "weather": "Sunny 25°C",
     "related_candidates": [],
     "journal_path": "JOURNAL_PATH",
-    "supports_related_entry_approval": true
+    "supports_related_entry_approval": true,
+    "persisted": true,
+    "auto_filled_fields": ["location", "weather"],
+    "pending_approval_candidates": false
   },
   "related_candidates": [],
   "new_entities_detected": [],

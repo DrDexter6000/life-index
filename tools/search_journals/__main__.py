@@ -23,6 +23,7 @@ from typing import Literal
 
 from .core import hierarchical_search
 from ..lib.config import ensure_dirs
+from ..lib.json_output import add_json_compat_flag
 from ..lib.observability import build_provenance_envelope
 from ..lib.paths import get_journals_dir, get_user_data_dir
 from ..lib.trace import Trace
@@ -476,6 +477,7 @@ Examples:
         action="store_true",
         help="启用 source-tier 排名加权（gbrain Phase B，默认关闭）",
     )
+    add_json_compat_flag(parser)
 
     args = parser.parse_args()
 

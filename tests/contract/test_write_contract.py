@@ -7,7 +7,8 @@ documented in docs/API.md and SKILL.md:
 1. Success response contains all documented fields
 2. Field types match documentation
 3. Status field values are from documented enum sets
-4. needs_confirmation tracks location_auto_filled
+4. needs_confirmation follows the Save-First rule (only auto-filled or
+   missing location/weather and candidate links ask the user)
 5. Error cases return structured error responses
 6. Missing date defaults to local today
 """
@@ -18,6 +19,7 @@ from unittest.mock import patch
 
 import pytest
 
+from tools.write_journal.confirmation import _build_save_first_confirmation_message
 from tools.write_journal.core import apply_confirmation_updates, write_journal
 
 # ── Documented field contracts ──
@@ -89,7 +91,12 @@ def writable_env(tmp_path):
     }
 
 
-def _run_write(data: dict, writable_env: dict, dry_run: bool = False) -> dict:
+def _run_write(
+    data: dict,
+    writable_env: dict,
+    dry_run: bool = False,
+    weather_return: str = "Sunny 25°C",
+) -> dict:
     """Helper: run write_journal with all necessary mocks."""
     with patch(
         "tools.write_journal.core.get_journals_dir", return_value=writable_env["journals_dir"]
@@ -102,7 +109,7 @@ def _run_write(data: dict, writable_env: dict, dry_run: bool = False) -> dict:
                 with patch("tools.write_journal.core.get_next_sequence", return_value=1):
                     with patch(
                         "tools.write_journal.core.query_weather_for_location",
-                        return_value="Sunny 25°C",
+                        return_value=weather_return,
                     ):
                         with patch(
                             "tools.write_journal.core.update_topic_index",
@@ -155,12 +162,18 @@ def _normalize_write_snapshot(result: dict) -> dict:
     }
     normalized = {key: value for key, value in normalized.items() if key in allowed_fields}
     normalized["journal_path"] = "JOURNAL_PATH"
-    normalized["confirmation_message"] = (
-        f"日志已保存至：JOURNAL_PATH\n\n"
-        f"本次记录地点：{normalized['location_used']}\n"
-        f"天气：{normalized['weather_used']}\n"
-        "请确认这个地点是否正确。如果不对，请告诉我正确地点。"
-        "我会基于新地点更新地点和天气。"
+    auto_fields = []
+    if normalized["location_auto_filled"]:
+        auto_fields.append("location")
+    if normalized["weather_auto_filled"]:
+        auto_fields.append("weather")
+    normalized["confirmation_message"] = _build_save_first_confirmation_message(
+        journal_path="JOURNAL_PATH",
+        location=normalized["location_used"],
+        weather=normalized["weather_used"],
+        auto_filled_fields=auto_fields,
+        has_related_candidates=False,
+        related_candidates=[],
     )
     confirmation = normalized.get("confirmation")
     if isinstance(confirmation, dict):
@@ -373,7 +386,139 @@ class TestWriteJournalStatusEnums:
 
 
 class TestWriteJournalConfirmationContract:
-    """needs_confirmation semantics match SKILL.md documentation."""
+    """needs_confirmation follows the Save-First rule from SKILL.md/API.md.
+
+    The save itself is always durable first (`confirmation.persisted`); the
+    confirmation ask is decoupled and only applies when something still needs
+    the user's input: auto-filled defaults, a missing location/weather, or
+    candidate links that require explicit opt-in.
+    """
+
+    def test_explicit_location_and_weather_skip_confirmation(self, writable_env):
+        """Explicit location + explicit weather + no candidates: nothing to ask."""
+        data = {
+            "date": "2026-03-14",
+            "title": "Fully Explicit",
+            "content": "Content with explicit location and weather.",
+            "location": "Beijing, China",
+            "weather": "Sunny 25°C",
+            "topic": ["work"],
+            "abstract": "Fully explicit.",
+            "mood": [],
+            "tags": [],
+        }
+        with patch(
+            "tools.write_journal.core.suggest_related_entries",
+            return_value=[],
+        ):
+            result = _run_write(data, writable_env)
+
+        assert result["success"] is True
+        assert result["needs_confirmation"] is False
+        assert result["write_outcome"] == "success"
+        confirmation = result["confirmation"]
+        assert confirmation["persisted"] is True
+        assert confirmation["auto_filled_fields"] == []
+        assert confirmation["pending_approval_candidates"] is False
+        assert result["confirmation_message"].startswith("日志已正式落盘保存至：")
+        assert "无需回复确认" in result["confirmation_message"]
+
+    def test_auto_filled_location_and_weather_need_confirmation(self, writable_env):
+        """Auto-filled location/weather keep the follow-up ask and name themselves."""
+        data = {
+            "date": "2026-03-14",
+            "title": "Auto Location",
+            "content": "No location mentioned.",
+            "topic": ["life"],
+            "abstract": "No location.",
+            "mood": [],
+            "tags": [],
+            # Note: no 'location'/'weather' field → the configured default and
+            # the weather lookup fill both.
+        }
+        with (
+            patch(
+                "tools.write_journal.core.get_default_location",
+                return_value="Chongqing, China",
+            ),
+            patch(
+                "tools.write_journal.core.suggest_related_entries",
+                return_value=[],
+            ),
+        ):
+            result = _run_write(data, writable_env)
+
+        assert result["success"] is True
+        assert result["location_auto_filled"] is True
+        assert result["weather_auto_filled"] is True
+        assert result["needs_confirmation"] is True
+        assert result["write_outcome"] == "success_pending_confirmation"
+        confirmation = result["confirmation"]
+        assert confirmation["persisted"] is True
+        assert confirmation["auto_filled_fields"] == ["location", "weather"]
+        assert confirmation["pending_approval_candidates"] is False
+        assert result["confirmation_message"].startswith("日志已正式落盘保存至：")
+        assert "无需专门回复确认" in result["confirmation_message"]
+
+    def test_related_candidates_need_explicit_opt_in(self, writable_env):
+        """Candidate links apply only after explicit approval, never by default."""
+        candidates = [
+            {
+                "rel_path": "Journals/2026/03/old.md",
+                "title": "Old Entry",
+                "date": "2026-03-13",
+            }
+        ]
+        data = {
+            "date": "2026-03-14",
+            "title": "Candidate Opt-In",
+            "content": "Content.",
+            "location": "Beijing, China",
+            "weather": "Sunny 25°C",
+            "topic": ["work"],
+            "abstract": "Candidates.",
+            "mood": [],
+            "tags": [],
+        }
+        with patch(
+            "tools.write_journal.core.suggest_related_entries",
+            return_value=candidates,
+        ):
+            result = _run_write(data, writable_env)
+
+        assert result["success"] is True
+        assert result["needs_confirmation"] is True
+        assert result["write_outcome"] == "success_pending_confirmation"
+        confirmation = result["confirmation"]
+        assert confirmation["persisted"] is True
+        assert confirmation["auto_filled_fields"] == []
+        assert confirmation["pending_approval_candidates"] is True
+        assert "不回复则默认不关联" in result["confirmation_message"]
+        assert "Journals/2026/03/old.md" in result["confirmation_message"]
+
+    def test_missing_weather_keeps_confirmation(self, writable_env):
+        """Explicit location but no weather at all: the follow-up ask remains."""
+        data = {
+            "date": "2026-03-14",
+            "title": "No Weather",
+            "content": "Content.",
+            "location": "Beijing, China",
+            "weather": "",
+            "topic": ["work"],
+            "abstract": "No weather.",
+            "mood": [],
+            "tags": [],
+        }
+        with patch(
+            "tools.write_journal.core.suggest_related_entries",
+            return_value=[],
+        ):
+            result = _run_write(data, writable_env, weather_return="")
+
+        assert result["success"] is True
+        assert result["needs_confirmation"] is True
+        assert result["confirmation"]["persisted"] is True
+        assert result["confirmation"]["auto_filled_fields"] == []
 
     def test_auto_filled_location_triggers_confirmation(self, writable_env):
         """When location is auto-filled, needs_confirmation must be True."""
@@ -398,8 +543,8 @@ class TestWriteJournalConfirmationContract:
         assert result["needs_confirmation"] is True
         assert len(result["confirmation_message"]) > 0
 
-    def test_explicit_location_still_requires_confirmation(self, writable_env):
-        """Any successful write must require post-write location confirmation."""
+    def test_explicit_location_with_queried_weather_requires_confirmation(self, writable_env):
+        """Explicit location but auto-queried weather still asks the user."""
         data = {
             "date": "2026-03-14",
             "title": "Explicit Location",
@@ -414,12 +559,13 @@ class TestWriteJournalConfirmationContract:
 
         assert result["success"] is True
         assert result["location_auto_filled"] is False
+        assert result["weather_auto_filled"] is True
         assert result["needs_confirmation"] is True
         assert "Beijing, China" in result["confirmation_message"]
 
-    def test_any_successful_write_requires_confirmation(self, writable_env):
-        """Contract: any successful write must request location confirmation."""
-        for loc_value in [None, "", "Beijing, China"]:
+    def test_auto_filled_or_missing_inputs_require_confirmation(self, writable_env):
+        """Auto-filled or missing location keeps the follow-up ask."""
+        for loc_value in [None, ""]:
             data = {
                 "date": "2026-03-14",
                 "title": "Confirmation Tracking",
@@ -432,7 +578,11 @@ class TestWriteJournalConfirmationContract:
             if loc_value:
                 data["location"] = loc_value
 
-            result = _run_write(data, writable_env)
+            with patch(
+                "tools.write_journal.core.suggest_related_entries",
+                return_value=[],
+            ):
+                result = _run_write(data, writable_env)
             if result["success"]:
                 assert result["needs_confirmation"] is True
                 assert len(result["confirmation_message"]) > 0

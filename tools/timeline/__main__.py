@@ -9,6 +9,7 @@ import sys
 
 from .core import run_timeline
 from ..lib.config import ensure_dirs
+from ..lib.json_output import add_json_compat_flag
 
 SCHEMA_VERSION = "m16.timeline.v0"
 
@@ -47,6 +48,8 @@ Examples:
         "--topic",
         help="Filter by topic",
     )
+
+    add_json_compat_flag(parser)
 
     args = parser.parse_args()
     ensure_dirs()

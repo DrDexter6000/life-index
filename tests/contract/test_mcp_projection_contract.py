@@ -420,6 +420,61 @@ def test_mcp_strict_validation_rejects_before_coercion_and_writes_nothing(
 
 
 @pytest.mark.usefixtures("optional_mcp_sdk")
+def test_mcp_validation_error_text_is_structured_parseable_json(isolated_data_dir: Path) -> None:
+    """A malformed call keeps isError=True and carries a parseable structured refusal.
+
+    The ToolError text is one UTF-8 JSON object, so host agents can read
+    ``error.code`` / ``error.method`` / ``error.message`` programmatically while
+    the exact original message substring is preserved for humans.
+    """
+    from mcp.server.fastmcp.exceptions import ToolError
+    from tools.mcp_projection.server import create_mcp_server
+
+    server = create_mcp_server()
+    arguments = {"text": "should not commit", "content": "extra"}
+
+    with pytest.raises(ToolError) as exc_info:
+        asyncio.run(server.call_tool("fragment.add", arguments))
+    direct = json.loads(str(exc_info.value))
+    assert direct["success"] is False
+    assert direct["error"]["code"] == "INVALID_PARAMETERS"
+    assert direct["error"]["method"] == "fragment.add"
+    assert "unsupported parameter" in direct["error"]["message"]
+
+    roundtrip = _roundtrip_call_tool(server, "fragment.add", arguments)
+    assert roundtrip.isError is True
+    assert roundtrip.content
+    structured = json.loads(roundtrip.content[0].text)
+    assert structured["success"] is False
+    assert structured["error"]["code"] == "INVALID_PARAMETERS"
+    assert structured["error"]["method"] == "fragment.add"
+    assert structured["error"]["message"] == direct["error"]["message"]
+
+    assert _fragment_files(isolated_data_dir) == []
+
+
+@pytest.mark.usefixtures("optional_mcp_sdk")
+def test_mcp_method_not_allowed_error_keeps_structured_code(monkeypatch) -> None:
+    """A registry-level method refusal also surfaces as structured JSON."""
+    from mcp.server.fastmcp.exceptions import ToolError
+    import tools.mcp_projection.server as projection
+
+    def refuse_everything(method_id: str, params: Any) -> Any:
+        raise projection.MethodNotAllowed(f"Method not allowed: {method_id}")
+
+    monkeypatch.setattr(projection, "validate_params", refuse_everything)
+    server = projection.create_mcp_server()
+
+    with pytest.raises(ToolError) as exc_info:
+        asyncio.run(server.call_tool("health", {}))
+    structured = json.loads(str(exc_info.value))
+    assert structured["success"] is False
+    assert structured["error"]["code"] == "METHOD_NOT_ALLOWED"
+    assert structured["error"]["method"] == "health"
+    assert "Method not allowed" in structured["error"]["message"]
+
+
+@pytest.mark.usefixtures("optional_mcp_sdk")
 def test_mcp_fragment_add_preserves_json_looking_strings_verbatim(
     isolated_data_dir: Path,
 ) -> None:
