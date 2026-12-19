@@ -190,3 +190,33 @@ def test_missing_tricky_attachment_is_reported_by_both_with_full_name(
     broken = [issue for issue in audit["issues"] if issue["type"] == "missing_markdown_target"]
     assert len(broken) == 1
     assert broken[0]["evidence"][0]["target"] == "report_#3 (draft).md"
+
+
+def test_bare_tricky_attachment_refs_and_md_anchor_agree_across_verify_and_audit(
+    isolated_data_dir: Path,
+) -> None:
+    """Bare `#` / `(1)` refs and `.md#anchor` targets agree on verify and audit."""
+    from tools.maintenance.audit import run_audit
+    from tools.verify.core import run_verify
+
+    att_dir = isolated_data_dir / "attachments" / "2026" / "03"
+    att_dir.mkdir(parents=True, exist_ok=True)
+    (att_dir / "photo (1).png").write_bytes(b"png")
+    (att_dir / "deck_#2_final.pptx").write_bytes(b"pptx")
+    (att_dir / "notes.md").write_text("# heading\n", encoding="utf-8")
+
+    body = (
+        "Bare paren: ../../../attachments/2026/03/photo (1).png\n"
+        "Bare hash: ../../../attachments/2026/03/deck_#2_final.pptx\n"
+        "Anchored md: [notes](../../../attachments/2026/03/notes.md#heading)\n"
+        "URL param ignored: https://example.com/?u=attachments/2026/03/fake.png\n"
+    )
+    _seed_journal(isolated_data_dir, seq="004", body=body)
+
+    verify = run_verify()
+    audit = run_audit(data_dir=isolated_data_dir, domains=["attachments", "links"])
+
+    by_name = {check["name"]: check for check in verify["checks"]}
+    assert by_name["attachment_refs"]["status"] == "ok"
+    assert by_name["attachment_refs"]["issues"] == []
+    assert audit["issues"] == []

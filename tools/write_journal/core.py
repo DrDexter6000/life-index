@@ -221,6 +221,8 @@ def _resolve_location_and_weather(
     Mutates result dict with location_used/location_auto_filled/weather_used/
     weather_auto_filled.  Returns (location, weather).
     """
+    raw_sources = data.get("field_sources")
+    incoming_sources: Dict[str, Any] = raw_sources if isinstance(raw_sources, dict) else {}
     location = str(data.get("location") or "").strip()
     if not location:
         location = str(get_default_location() or "").strip()
@@ -229,6 +231,9 @@ def _resolve_location_and_weather(
         # lookup, and must not claim an auto-fill that never happened.
         if location:
             result["location_auto_filled"] = True
+    elif incoming_sources.get("location") == "auto":
+        # Preserve upstream auto provenance (e.g. prepare_journal_metadata -> write).
+        result["location_auto_filled"] = True
     result["location_used"] = location
     data["location"] = location
     if not location:
@@ -258,6 +263,8 @@ def _resolve_location_and_weather(
             logger.warning("天气查询失败，使用空值")
     elif weather:
         result["weather_used"] = weather
+        if incoming_sources.get("weather") == "auto":
+            result["weather_auto_filled"] = True
         logger.debug(f"使用用户提供的天气：{weather}")
 
     data["weather"] = weather
@@ -339,6 +346,7 @@ def _resolve_related_candidates(
         weather=weather,
         related_candidates=result["related_candidates"],
         auto_filled_fields=_confirmation_auto_filled_fields(result),
+        pending_approval_candidates=bool(result["related_candidates"]),
     )
     result["prepared_metadata"] = dict(data)
 
@@ -1120,6 +1128,7 @@ def _handle_dry_run(
         weather=weather,
         related_candidates=result["related_candidates"],
         auto_filled_fields=_confirmation_auto_filled_fields(result),
+        pending_approval_candidates=bool(result["related_candidates"]),
         # A preview commits nothing, so its payload must not claim persistence.
         persisted=False,
     )

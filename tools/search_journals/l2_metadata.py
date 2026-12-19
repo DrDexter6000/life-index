@@ -274,6 +274,18 @@ def _sql_prefilter(
     return " AND ".join(clauses), params
 
 
+def _entry_kind_for_file(file_path: Path) -> Optional[str]:
+    """Read frontmatter on a matched journal file to classify its content identity."""
+    from ..lib.frontmatter import parse_frontmatter
+
+    try:
+        content = file_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    metadata, _ = parse_frontmatter(content)
+    return classify_entry_kind(file_path, metadata)
+
+
 def _search_with_cache(
     date_from: Optional[str] = None,
     date_to: Optional[str] = None,
@@ -328,18 +340,20 @@ def _search_with_cache(
             file_path, journals_dir=get_journals_dir(), user_data_dir=get_user_data_dir()
         )
 
-        results.append(
-            {
-                "date": entry["date"],
-                "title": entry.get("title", ""),
-                "kind": classify_journal_path(file_path).value,
-                "display_label": entry.get("display_label") or file_path.stem,
-                **path_fields,
-                "metadata": entry["metadata"],
-                "word_count": entry.get("word_count", 0),
-                "source": "metadata_cache",
-            }
-        )
+        item: Dict[str, Any] = {
+            "date": entry["date"],
+            "title": entry.get("title", ""),
+            "kind": classify_journal_path(file_path).value,
+            "display_label": entry.get("display_label") or file_path.stem,
+            **path_fields,
+            "metadata": entry["metadata"],
+            "word_count": entry.get("word_count", 0),
+            "source": "metadata_cache",
+        }
+        entry_kind = _entry_kind_for_file(file_path)
+        if entry_kind is not None:
+            item["entry_kind"] = entry_kind
+        results.append(item)
 
     return results
 
@@ -414,10 +428,9 @@ def _search_filesystem(
                 "word_count": entry.get("word_count", 0),
                 "source": "filesystem_scan",
             }
-            # Only the no-cache path's entry was parsed from the full
-            # frontmatter and carries the content-aware identity; a cache-row
-            # entry does not, and keeps the old shape instead of guessing.
             entry_kind = entry.get("entry_kind")
+            if entry_kind is None:
+                entry_kind = _entry_kind_for_file(journal_file)
             if entry_kind is not None:
                 result_item["entry_kind"] = entry_kind
             results.append(result_item)

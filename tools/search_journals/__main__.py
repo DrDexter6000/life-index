@@ -159,6 +159,37 @@ def _attach_matched_in(result: dict, query: str | None) -> None:
             item["matched_in"] = "original"
 
 
+def _attach_entry_kind(result: dict) -> None:
+    """Attach content-aware ``entry_kind`` to returned window items (L2/L3/merged)."""
+    from pathlib import Path
+
+    from ..lib.frontmatter import parse_frontmatter
+    from ..lib.journal_files import classify_entry_kind
+
+    cache: dict[str, str | None] = {}
+    for key in ("l2_results", "l3_results", "merged_results"):
+        items = result.get(key)
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if not isinstance(item, dict) or item.get("entry_kind"):
+                continue
+            raw_path = item.get("path")
+            if not isinstance(raw_path, str) or not raw_path:
+                continue
+            if raw_path not in cache:
+                file_path = Path(raw_path)
+                try:
+                    content = file_path.read_text(encoding="utf-8")
+                    metadata, _ = parse_frontmatter(content)
+                    cache[raw_path] = classify_entry_kind(file_path, metadata)
+                except (OSError, UnicodeDecodeError):
+                    cache[raw_path] = None
+            entry_kind = cache[raw_path]
+            if entry_kind is not None:
+                item["entry_kind"] = entry_kind
+
+
 def _apply_presentation_layer(result: dict, *, limit: int | None, offset: int = 0) -> None:
     """Slice the level's result list for display only. Mutates result in place.
 
@@ -319,6 +350,7 @@ def run_search(
 
     _apply_presentation_layer(result, limit=limit, offset=offset)
     _attach_matched_in(result, query)
+    _attach_entry_kind(result)
     result["_trace"] = trace.to_dict()
     provenance_envelope = build_provenance_envelope(
         source_data=result,

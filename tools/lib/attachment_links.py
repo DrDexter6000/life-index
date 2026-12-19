@@ -15,12 +15,14 @@ import re
 
 # A Markdown image link, a Markdown attachment link (allowing spaces, `#`, and
 # one level of balanced parentheses such as ``img (1).png``), or a bare body
-# reference ``(../)*attachments/...``. The negative lookbehind keeps a URL (or
-# a longer relative path) from being read as a reference.
+# reference ``(../)*attachments/...`` (also allowing `#` and balanced
+# ``(1)`` segments like ``photo (1).png``). The negative lookbehind keeps URLs
+# and query parameters (e.g. ``?u=attachments/x``) from being read as refs.
 ATTACHMENT_REF_PATTERN = re.compile(
     r"!\[[^\]]*\]\((?P<path>(?:[^()\r\n]|\([^()\r\n]*\))+)\)"
     r"|\[[^\]]*\]\((?P<link>(?:\.\./)*attachments/(?:[^()\r\n]|\([^()\r\n]*\))+)\)"
-    r"|(?<![/:])(?P<plain>(?:\.\./)*attachments/[\w\-./]+)",
+    r"|(?<![/:=?&])(?P<plain>(?:\.\./)*attachments/"
+    r"(?:[^\s()<>\"'`,;]|(?:\s?\([^()\r\n]*\)))+)",
     re.IGNORECASE,
 )
 
@@ -30,44 +32,55 @@ MARKDOWN_INLINE_LINK_PATTERN = re.compile(
     r"!?\[[^\]]*\]\((?P<target>(?:[^()\r\n]|\([^()\r\n]*\))+)\)"
 )
 
-# A target carrying one of these schemes addresses something outside the
-# archive; its fragment/query part is never a local file name.
-_EXTERNAL_LINK_PREFIXES = ("http://", "https://", "mailto:")
+# Any URI scheme (http:, https:, mailto:, ftp:, data:, ...) addresses a
+# non-local target; its fragment/query is never a local archive file name.
+_EXTERNAL_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
 
 _FRAGMENT_OR_QUERY_RE = re.compile(r"[#?]")
 
 
-def extract_body_attachment_refs(body: str) -> list[str]:
-    """Every body attachment reference, clean and untruncated.
+def is_external_link_target(target: str) -> bool:
+    """Return True for external URI schemes or pure in-page anchors."""
+    cleaned = target.strip()
+    if not cleaned:
+        return False
+    return cleaned.startswith("#") or bool(_EXTERNAL_SCHEME_RE.match(cleaned))
 
-    Returns the raw reference text of each ``ATTACHMENT_REF_PATTERN`` match in
-    body order (image links, ``attachments/`` Markdown links, and bare
+
+def extract_body_attachment_refs(body: str) -> list[str]:
+    """Every body attachment reference, normalized identically for all consumers.
+
+    Returns the cleaned target of each ``ATTACHMENT_REF_PATTERN`` match in body
+    order (image links, ``attachments/`` Markdown links, and bare
     ``(../)*attachments/...`` references). Local attachment paths are never
     cut at ``#`` or at the first ``)``: ``photo (1).png`` and
-    ``deck_#2_final.pptx`` come back whole.
+    ``deck_#2_final.pptx`` come back whole, while ``.md#anchor`` / ``.md?query``
+    targets are normalized the same way for both ``verify`` and
+    ``maintenance audit``.
     """
     refs: list[str] = []
     for match in ATTACHMENT_REF_PATTERN.finditer(body):
         raw_path = match.group("path") or match.group("link") or match.group("plain") or ""
-        if raw_path:
-            refs.append(raw_path)
+        cleaned = clean_markdown_link_target(raw_path)
+        if cleaned:
+            refs.append(cleaned)
     return refs
 
 
 def clean_markdown_link_target(target: str) -> str:
     """The file a Markdown link target addresses, whitespace stripped.
 
-    For external URLs (``http:``, ``https:``, ``mailto:``) the fragment/query
-    part is stripped. For local ``.md`` page targets an in-document anchor or
-    query (``notes.md#heading``, ``notes.md?x=1``) is stripped. For every
-    other local relative path the text is kept whole: a literal ``#`` or ``?``
-    inside a file name segment (``deck_#2_final.pptx``) is part of the name,
-    and truncating it would invent a missing file.
+    For external URLs (``http:``, ``https:``, ``mailto:``, ``ftp:``, ``data:``)
+    the fragment/query part is stripped. For local ``.md`` page targets an
+    in-document anchor or query (``notes.md#heading``, ``notes.md?x=1``) is
+    stripped. For every other local relative path the text is kept whole: a
+    literal ``#`` or ``?`` inside a file name segment (``deck_#2_final.pptx``)
+    is part of the name, and truncating it would invent a missing file.
     """
     cleaned = target.strip()
     if not cleaned:
         return ""
-    if cleaned.lower().startswith(_EXTERNAL_LINK_PREFIXES):
+    if _EXTERNAL_SCHEME_RE.match(cleaned):
         return _FRAGMENT_OR_QUERY_RE.split(cleaned, maxsplit=1)[0]
     match = _FRAGMENT_OR_QUERY_RE.search(cleaned)
     if match is not None and cleaned[: match.start()].lower().endswith(".md"):
@@ -80,4 +93,5 @@ __all__ = [
     "MARKDOWN_INLINE_LINK_PATTERN",
     "clean_markdown_link_target",
     "extract_body_attachment_refs",
+    "is_external_link_target",
 ]

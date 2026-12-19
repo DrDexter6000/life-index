@@ -749,15 +749,13 @@ def _candidate_matches(
             # recorded next to them never take part in the comparison.
             body = split_fragment_notes(metadata, body).original_text
             stored_attachments = metadata.get("attachments")
-            attachment_paths = (
-                [
-                    str(entry.get("rel_path"))
-                    for entry in stored_attachments
-                    if isinstance(entry, dict) and entry.get("rel_path")
-                ]
-                if isinstance(stored_attachments, list)
-                else []
-            )
+            attachment_paths: List[str] = []
+            if isinstance(stored_attachments, list):
+                for entry in stored_attachments:
+                    if isinstance(entry, dict) and entry.get("rel_path"):
+                        attachment_paths.append(str(entry["rel_path"]))
+                    elif isinstance(entry, str) and entry.strip():
+                        attachment_paths.append(entry.strip())
             matches.append(
                 {
                     "id": str(metadata.get("id") or ""),
@@ -1170,35 +1168,67 @@ def _after_publish(result: Dict[str, Any], journal_path: Path, timer: Timer) -> 
     )
 
 
-def _attachment_basename(path: Any) -> str:
-    """The file name of a stored rel_path or a local source path, OS-agnostic."""
-    normalized = str(path).replace("\\", "/")
-    return normalized.rsplit("/", 1)[-1]
+def _file_sha256(path: Path) -> Optional[str]:
+    """Return the SHA-256 hex digest of a readable file, or None if unreadable."""
+    import hashlib
+
+    try:
+        if not path.is_file():
+            return None
+        digest = hashlib.sha256()
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+    except OSError:
+        return None
+
+
+def _stored_attachment_rel_path(entry: Any) -> str:
+    if isinstance(entry, dict):
+        return str(entry.get("rel_path") or entry.get("filename") or "").strip()
+    if isinstance(entry, str):
+        return entry.strip()
+    return ""
 
 
 def _unapplied_dedupe_attachments(
     attachments: List[Dict[str, Any]], match: Dict[str, Any]
 ) -> List[Dict[str, Any]]:
-    """Incoming attachments a clean dedupe would silently drop.
+    """Incoming attachments a clean dedupe did not apply to the stored fragment.
 
-    A dedupe retry never mutates the stored fragment, so any attachment the
-    caller passes on the retry goes unapplied. Compare file names
-    case-insensitively: an incoming name that already sits on the stored
-    fragment is treated as the same photo already archived; anything else is
-    reported so the caller can decide instead of losing the file silently.
+    A dedupe retry never mutates the stored fragment. Only an incoming file
+    whose exact bytes (SHA-256) already sit in one of the stored fragment's
+    archived attachments is provably already applied; a different file that
+    happens to share a filename (or an unreadable/missing file) is reported
+    honestly so the caller never loses a new photo silently.
     """
     if not attachments:
         return []
-    stored_names = {
-        _attachment_basename(rel_path).casefold()
-        for rel_path in match.get("attachments") or []
-        if rel_path
-    }
-    return [
-        item
-        for item in attachments
-        if _attachment_basename(item.get("source_path") or "").casefold() not in stored_names
-    ]
+    data_dir = resolve_user_data_dir()
+    journal_dir = Path(match["journal_path"]).parent if match.get("journal_path") else data_dir
+    stored_digests: set[str] = set()
+    for raw_entry in match.get("attachments") or []:
+        rel = _stored_attachment_rel_path(raw_entry)
+        if not rel:
+            continue
+        candidate = (journal_dir / rel).resolve()
+        digest = _file_sha256(candidate)
+        if digest is None:
+            digest = _file_sha256((data_dir / rel).resolve())
+        if digest is not None:
+            stored_digests.add(digest)
+
+    unapplied: List[Dict[str, Any]] = []
+    for item in attachments:
+        source_path = item.get("source_path")
+        if not isinstance(source_path, str) or not source_path.strip():
+            unapplied.append(item)
+            continue
+        incoming_digest = _file_sha256(Path(source_path))
+        if incoming_digest is None or incoming_digest not in stored_digests:
+            unapplied.append(item)
+    return unapplied
 
 
 def _deduplicated_envelope(

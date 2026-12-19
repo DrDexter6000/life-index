@@ -198,22 +198,23 @@ def _emit_json(payload: dict) -> None:
 
 def _load_write_payload(args: argparse.Namespace) -> dict:
     """Read the JSON payload from --data-file, --data ('-' = stdin, '@file')."""
-    payload: dict
     data_file = getattr(args, "data_file", None)
-    if data_file:
+    if data_file is not None:
+        if not str(data_file).strip():
+            raise ValueError("--data-file 不能为空路径")
         with open(data_file, "r", encoding="utf-8") as handle:
             payload = json.load(handle)
-        return payload
-    if args.data == "-":
+    elif args.data == "-":
         # Piped input is UTF-8; the text-mode stream would decode it with the
         # console code page (GBK) and store mojibake.
         payload = json.loads(read_stdin_utf8())
-        return payload
-    if args.data.startswith("@"):
+    elif isinstance(args.data, str) and args.data.startswith("@"):
         with open(args.data[1:], "r", encoding="utf-8") as handle:
             payload = json.load(handle)
-        return payload
-    payload = json.loads(args.data)
+    else:
+        payload = json.loads(args.data)
+    if not isinstance(payload, dict):
+        raise ValueError("write payload 必须是 JSON 对象（dict）")
     return payload
 
 
@@ -256,6 +257,24 @@ def _cmd_write(args: argparse.Namespace) -> int:
                 ErrorCode.FILE_NOT_FOUND,
                 f"文件未找到: {_missing_payload_path(args)}",
                 details={"path": _missing_payload_path(args)},
+            )
+        )
+        return 1
+    except OSError as e:
+        _emit_json(
+            create_error_response(
+                ErrorCode.INVALID_INPUT,
+                f"无法读取 payload 文件: {e}",
+                details={"path": _missing_payload_path(args)},
+            )
+        )
+        return 1
+    except ValueError as e:
+        _emit_json(
+            create_error_response(
+                ErrorCode.INVALID_INPUT,
+                str(e),
+                details={"field": "data"},
             )
         )
         return 1
@@ -491,6 +510,7 @@ Examples:
         "--data", required=True, help="JSON数据，或 @文件路径 (如 @input.json)"
     )
     enrich_parser.add_argument("--verbose", action="store_true", help="输出详细日志")
+    add_json_compat_flag(enrich_parser)
     enrich_parser.set_defaults(func=_cmd_enrich)
 
     # Confirm command

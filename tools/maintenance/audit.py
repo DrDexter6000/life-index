@@ -21,6 +21,7 @@ from tools.lib.attachment_links import (
     ATTACHMENT_REF_PATTERN,
     MARKDOWN_INLINE_LINK_PATTERN,
     clean_markdown_link_target,
+    is_external_link_target,
 )
 from tools.lib.c8_documents import C8_DOCUMENTS, is_document_revision
 from tools.lib.fragment_notes import boundary_of, find_notes_region
@@ -360,13 +361,7 @@ def _detect_text_encoding(data_dir: Path) -> list[Issue]:
 # balanced ``(1)`` inside a local file name is never truncated into a
 # false missing/orphan finding.
 def _is_external_link(target: str) -> bool:
-    lowered = target.lower()
-    return (
-        lowered.startswith("http://")
-        or lowered.startswith("https://")
-        or lowered.startswith("mailto:")
-        or lowered.startswith("#")
-    )
+    return is_external_link_target(target)
 
 
 def _link_target_exists(path: Path, raw_target: str, data_dir: Path) -> bool | None:
@@ -406,7 +401,7 @@ def _detect_links(data_dir: Path) -> list[Issue]:
             if (
                 not raw_target
                 or _is_external_link(raw_target)
-                or raw_target.startswith("../../../attachments/")
+                or _link_points_into_attachments(path, raw_target, data_dir)
             ):
                 continue
             if _link_target_exists(path, raw_target, data_dir) is False:

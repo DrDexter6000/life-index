@@ -124,7 +124,19 @@ def create_mcp_server() -> Any:
                 )
                 return tool.fn_metadata.convert_result(result)
             except Exception as exc:
-                raise ToolError(f"Error executing tool {name}: {exc}") from exc
+                raise ToolError(
+                    json.dumps(
+                        {
+                            "success": False,
+                            "error": {
+                                "code": "TOOL_EXECUTION_ERROR",
+                                "method": name,
+                                "message": str(exc),
+                            },
+                        },
+                        ensure_ascii=False,
+                    )
+                ) from exc
 
     server = _StrictRegistryFastMCP("Life Index Core Projection")
     for capability in CAPABILITY_REGISTRY.values():

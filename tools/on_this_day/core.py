@@ -150,21 +150,21 @@ def run_on_this_day(
             raw_path = entry.get("path", "")
             norm_path = raw_path.replace("\\", "/")
 
-            all_entries.append(
-                {
-                    "date": entry_date_str,
-                    "year": entry_year,
-                    "years_ago": target_year - entry_year,
-                    "title": entry.get("title", ""),
-                    "kind": entry.get("kind", ""),
-                    "entry_kind": entry.get("entry_kind", ""),
-                    "display_label": entry.get("display_label", ""),
-                    "abstract": entry.get("abstract", ""),
-                    "mood": entry.get("mood", []),
-                    "path": norm_path,
-                    "source_command": "timeline",
-                }
-            )
+            item_dict: dict[str, Any] = {
+                "date": entry_date_str,
+                "year": entry_year,
+                "years_ago": target_year - entry_year,
+                "title": entry.get("title", ""),
+                "kind": entry.get("kind", ""),
+                "display_label": entry.get("display_label", ""),
+                "abstract": entry.get("abstract", ""),
+                "mood": entry.get("mood", []),
+                "path": norm_path,
+                "source_command": "timeline",
+            }
+            if entry.get("entry_kind"):
+                item_dict["entry_kind"] = entry["entry_kind"]
+            all_entries.append(item_dict)
 
     # --- Sort newest-first ---
     all_entries.sort(key=lambda e: e["date"], reverse=True)

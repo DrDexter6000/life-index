@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from tools.lib.entity_graph import load_entity_graph, save_entity_graph
-from tools.lib.entity_schema import validate_entity_graph_payload
+from tools.lib.entity_schema import EntityGraphValidationError, validate_entity_graph_payload
 
 WORKFLOW = "maintain.update_attributes"
 
@@ -65,7 +65,23 @@ def run_update_attributes(
             data={"entity_id": entity_id, "reserved_keys": reserved},
         )
 
-    graph = load_entity_graph(graph_path)
+    conflicting = sorted(set(set_attributes or {}) & set(remove_attributes or []))
+    if conflicting:
+        return _error(
+            "ENTITY_ATTRIBUTES_CONFLICTING_KEYS",
+            "Attribute keys cannot appear in both --attributes and --remove-attributes: "
+            + ", ".join(conflicting),
+            data={"entity_id": entity_id, "conflicting_keys": conflicting},
+        )
+
+    try:
+        graph = load_entity_graph(graph_path)
+    except (EntityGraphValidationError, OSError) as exc:
+        return _error(
+            "ENTITY_GRAPH_LOAD_FAILED",
+            str(exc),
+            data={"entity_id": entity_id},
+        )
     entity = next((item for item in graph if item["id"] == entity_id), None)
     if entity is None:
         return _error(
@@ -82,7 +98,7 @@ def run_update_attributes(
         after.pop(key, None)
 
     changed_keys = sorted(
-        key for key in (set_attributes or {}) if key not in before or after[key] != before[key]
+        key for key in (set_attributes or {}) if key not in before or after.get(key) != before[key]
     )
     removed_keys = sorted(key for key in (remove_attributes or []) if key in before)
     unchanged_keys = sorted(
@@ -105,9 +121,24 @@ def run_update_attributes(
         )
 
     entity["attributes"] = after
-    validate_entity_graph_payload({"entities": graph})
-    backup_path = _create_backup(graph_path) if backup else None
-    save_entity_graph(graph, graph_path)
+    try:
+        validate_entity_graph_payload({"entities": graph})
+    except EntityGraphValidationError as exc:
+        entity["attributes"] = before
+        return _error(
+            "ENTITY_GRAPH_INVALID",
+            str(exc),
+            data={"entity_id": entity_id},
+        )
+    try:
+        backup_path = _create_backup(graph_path) if backup else None
+        _write_graph_atomically(graph_path=graph_path, entities=graph)
+    except OSError as exc:
+        return _error(
+            "ENTITY_GRAPH_WRITE_FAILED",
+            str(exc),
+            data={"entity_id": entity_id},
+        )
     return _success(
         entity=entity,
         before=before,
@@ -119,6 +150,12 @@ def run_update_attributes(
         applied=True,
         backup_path=backup_path,
     )
+
+
+def _write_graph_atomically(*, graph_path: Path, entities: list[dict[str, Any]]) -> None:
+    tmp_path = graph_path.with_name(f"{graph_path.name}.tmp")
+    save_entity_graph(entities, tmp_path)
+    tmp_path.replace(graph_path)
 
 
 def _create_backup(graph_path: Path) -> Path:

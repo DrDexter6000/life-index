@@ -277,3 +277,26 @@ def test_parse_remove_attribute_keys_flattens_commas() -> None:
     assert _parse_remove_attribute_keys([]) is None
     assert _parse_remove_attribute_keys(["a", " b , c "]) == ["a", "b", "c"]
     assert _parse_remove_attribute_keys([" , "]) is None
+
+
+def test_conflicting_set_and_remove_keys_refused_without_mutating_graph(
+    isolated_data_dir: Path,
+) -> None:
+    graph_path = _save_graph(isolated_data_dir)
+    before_bytes = graph_path.read_bytes()
+
+    result = run_update_attributes(
+        graph_path=graph_path,
+        entity_id="actor-alice",
+        set_attributes={"street": "新街", "ghost": "v"},
+        remove_attributes=["street", "ghost"],
+        preview=False,
+        apply=True,
+        backup=True,
+    )
+
+    assert result["success"] is False
+    assert result["error"]["code"] == "ENTITY_ATTRIBUTES_CONFLICTING_KEYS"
+    assert result["data"]["conflicting_keys"] == ["ghost", "street"]
+    assert graph_path.read_bytes() == before_bytes
+    assert list(graph_path.parent.glob("*.backup_*")) == []

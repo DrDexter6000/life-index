@@ -1161,6 +1161,43 @@ class TestDedupeAttachmentHonesty:
         assert "dedupe_warning" not in result
         assert "stored_text" in result
 
+    def test_retry_with_same_filename_different_bytes_flags_unapplied(self, data_dir, tmp_path):
+        from tools.fragment.__main__ import run_fragment_add
+
+        dir_a = tmp_path / "dir_a"
+        dir_b = tmp_path / "dir_b"
+        dir_a.mkdir()
+        dir_b.mkdir()
+        photo_a = dir_a / "photo.png"
+        photo_b = dir_b / "photo.png"
+        photo_a.write_bytes(b"original-bytes-aaa")
+        photo_b.write_bytes(b"different-bytes-bbb")
+
+        first = add_fragment(
+            {
+                "text": "同名不同图重试",
+                "expressed_at": EXPRESSED,
+                "source": {"channel": "walk", "message_id": "mid-same-name"},
+                "attachments": [{"source_path": str(photo_a)}],
+            }
+        )
+        assert first["success"] is True
+
+        retry = run_fragment_add(
+            {
+                "text": "同名不同图重试",
+                "expressed_at": EXPRESSED,
+                "source": {"channel": "walk", "message_id": "mid-same-name"},
+                "attachments": [{"source_path": str(photo_b)}],
+            },
+            compact=True,
+        )
+        assert retry["success"] is True
+        assert retry["deduplicated"] is True
+        assert retry["unapplied_attachments_count"] == 1
+        assert retry["unapplied_attachments"] == [str(photo_b)]
+        assert "stored_text" not in retry
+
     def test_clean_dedupe_without_attachments_stays_compact(self, data_dir):
         from tools.fragment.__main__ import run_fragment_add
 
