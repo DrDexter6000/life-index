@@ -15,13 +15,24 @@ Versioning follows [`docs/VERSIONING.md`](docs/VERSIONING.md). Earlier explorato
   groups commands into clean tiers (with `maintenance` promoted into the
   default Integrity & index menu), and `WEATHER_FLOW.md` is slimmed to a
   compact Save-First workflow aligned across all playbooks and `docs/API.md`.
-- **Save-First `write` and uniform CLI JSON input/output.** `write` now sets
-  `needs_confirmation` conditionally (only when location/weather were
-  auto-filled or missing, or when `related_candidates` await review),
-  exposes `confirmation.persisted`, `auto_filled_fields`, and
-  `pending_approval_candidates`, and pairs with uniform `--json` /
-  `--data-file` support across `write`, `confirm`, `enrich`, `search`, and
-  `timeline`.
+- **Save-First `write`, fail-closed attachment validation, and uniform CLI
+  JSON + `--compact` support.** `write` now sets `needs_confirmation`
+  conditionally (only when location/weather were auto-filled or missing, or
+  when `related_candidates` await review), exposes `confirmation.persisted`,
+  `auto_filled_fields`, and `pending_approval_candidates`, validates
+  `attachments` fail-closed at the input boundary (rejecting malformed items
+  such as `{"path": ...}` or directories with `E0001` before any write or
+  download, while isolating `--dry-run` URL downloads in a temp dir), and
+  adds opt-in `--compact` (auto-expanding on failure, degraded status, or
+  attachment error) alongside uniform `--json` / `--data-file` support
+  across `write`, `confirm`, `enrich`, `search`, and `timeline`.
+- **Opt-in `search --compact` / `SearchParams.compact`.** Eliminates 3×
+  duplicate L2/L3 result arrays and raw metadata bloat for routine discovery
+  by returning only the primary level array (`merged_results` /
+  `l2_results` / `l1_results`) with slim identity/snippet/attribution fields
+  (including `entry_kind` and `matched_in`), while leaving default full
+  output, `--explain`, `--read-top`, `--limit 0`, and error envelopes
+  untouched.
 - **Content-aware `entry_kind` with zero-disk-read L2 cache (`v2.3.0`).**
   `journal get/list`, `search`, `timeline`, and `on-this-day` now emit
   `entry_kind` (`"fragment"` vs `"journal"`) while keeping the legacy
@@ -35,9 +46,11 @@ Versioning follows [`docs/VERSIONING.md`](docs/VERSIONING.md). Earlier explorato
   content-aware dedupe warnings for unapplied attachments, and surfaces
   per-photo EXIF/GPS facts into `digest prepare`.
 - **Optional thin stdio MCP projection (`life-index[mcp]`).** Exposes the
-  closed 5-tool registry (`health`, `journal.get`, `search`,
-  `attachment.inspect`, `fragment.add`) with pre-coercion parameter
-  validation, structured JSON `ToolError` envelopes, and detached-stdin
+  closed 5-tool registry under host-compatible underscore wire names
+  (`health`, `journal_get`, `search`, `attachment_inspect`, `fragment_add`,
+  mapped 1:1 to canonical `CAPABILITY_REGISTRY` IDs) with pre-coercion
+  parameter validation, compact single-line JSON `TextContent` responses,
+  structured JSON `ToolError` envelopes, and detached-stdin
   (`stdin=DEVNULL`) git probes safe for Windows stdio transports.
 - **Attachment governance, safe quarantine/restore, and richer entity
   maintenance.** `verify` and `maintenance audit` share a single link

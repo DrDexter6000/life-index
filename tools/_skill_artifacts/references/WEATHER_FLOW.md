@@ -70,7 +70,7 @@
 
 ## 写入即保存：Save-First 确认（条件触发，不再强制等回复）
 
-`write` 返回后按返回字段机械执行；**保存与确认解耦**：
+调用 `life-index write --data-file <payload.json> --compact --json`（附件对象必须使用 `source_path` 或 `source_url`，传入 `"path"` 会以 `E0001` 拒绝；`--compact` 对常规与待确认写入返回精简行动字段，任何失败/降级/附件错误自动展开为完整信封）。`write` 返回后按返回字段机械执行；**保存与确认解耦**：
 
 1. **落盘即已保存**：`success: true` 且 `journal_commit.status == "complete"` 即日志 durable 保存（`confirmation.persisted: true`）——对外永远先说"已保存"，绝不把保存表述成"待确认后才生效"，也绝不因等回复而阻断收尾。
 2. **`needs_confirmation` 是条件位**：仅当地点/天气被自动补全（`confirmation.auto_filled_fields` 非空）、对应字段缺失（如空地点），或存在候选关联（`confirmation.pending_approval_candidates: true`）时为 `true`；地点与天气均为用户明示且无候选时为 `false`——干净收尾，不再追问。

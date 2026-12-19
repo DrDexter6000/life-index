@@ -162,6 +162,23 @@ this registry.  It is optional: install its exact extra with
 python -m tools.mcp_projection
 ```
 
+To remain compatible with host MCP clients enforcing the standard
+`^[a-zA-Z0-9_-]{1,64}$` tool-name rule, `tools.mcp_projection` projects
+canonical dotted method IDs 1:1 onto underscore MCP wire tool names
+(`health`, `search`, `journal_get`, `attachment_inspect`, `fragment_add`)
+without duplicating dotted names. Incoming wire calls resolve back to the
+canonical `CAPABILITY_REGISTRY` method ID before validation and dispatch;
+structured `ToolError` JSON envelopes continue to report canonical dotted
+`error.method`, while unknown or raw dotted names fail with `Unknown tool`.
+MCP responses serialize the canonical JSON dict as compact single-line UTF-8
+`TextContent` (omitting `indent=2` whitespace without altering fields or
+`isError` semantics). `search` accepts opt-in `compact: bool = False` (CLI
+`--compact`) for a single-array primary-level projection (`merged_results` /
+`l2_results` / `l1_results`), while `write` accepts opt-in `--compact`
+(auto-expanding to the full envelope on any failure, degraded status, or
+attachment error) and fail-closes malformed `attachments` items with `E0001`
+before any persistence or download side effect.
+
 It introduces no new environment variable and continues to use the existing
 `LIFE_INDEX_DATA_DIR` data-boundary behavior.  `tools/mcp_discovery` remains a
 separate static discovery stub; it is not the projection registry.  There is

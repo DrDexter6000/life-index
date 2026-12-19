@@ -50,9 +50,9 @@ triggers:
   - **时间**：当下或历史只是日期参数（`fragment add` 的 `expressed_at` 是真实说话时刻，补录历史月份另传显式 `date`；`write` 用 `date`），不改变形态。
   - **批拆**：多天成批、无逐张口述的原图/文件夹 → `import`（[Historical photo import review playbook](references/PHOTO_IMPORT_REVIEW_PLAYBOOK.md) 按 EXIF 自动分天，不再按 ≤3/4+ 张硬切）；单次事件多张照片有口述仍归一条碎片或日志。
 - **零废话快路径纪律**：
-  - 单条 `fragment add`：Windows 下**绝不使用无防护 PowerShell 管道（`--data -`）传中文**（PowerShell 5.1 默认 ASCII 会把中文静默存成 `???` 且报成功）；写无 BOM 的 UTF-8 临时 JSON 文件并用 `--data-file <file>` 传入（不用 PowerShell 5.1 的 `Set-Content` / `Out-File` / `>`），返回 `success: true` 即落盘完成。若已连接可选 Life Index MCP 投影，优先直接调用 MCP `fragment.add`（批量带 `compact: true`）和 `attachment.inspect`，直接拿原生 UTF-8 JSON，零 shell 引号或临时文件（本地文件/目录路径请传绝对路径——相对本地路径按 MCP 服务工作目录解析；归档 `attachments/...` 引用仍按已配置数据目录解析）；否则用直接 CLI 加 UTF-8 `--data-file`。
+  - 单条 `fragment add`：Windows 下**绝不使用无防护 PowerShell 管道（`--data -`）传中文**（PowerShell 5.1 默认 ASCII 会把中文静默存成 `???` 且报成功）；写无 BOM 的 UTF-8 临时 JSON 文件并用 `--data-file <file>` 传入（不用 PowerShell 5.1 的 `Set-Content` / `Out-File` / `>`），返回 `success: true` 即落盘完成。若已连接可选 Life Index MCP 投影，优先直接调用 MCP `fragment_add`（批量带 `compact: true`）、`attachment_inspect`、`journal_get` 与 `search`（日常发现带 `compact: true`），直接拿原生单行 UTF-8 JSON，零 shell 引号或临时文件（本地文件/目录路径请传绝对路径——相对本地路径按 MCP 服务工作目录解析；归档 `attachments/...` 引用仍按已配置数据目录解析；若宿主仅暴露部分工具，直接按同源 CLI 回退执行即可）；否则用直接 CLI 加 UTF-8 `--data-file`。
   - 带本地照片/文件夹时：先用只读 `life-index attachment inspect "<path>" --json`（`<path>` 可直接给**文件夹**或多个路径，目录自动非递归批量、`--limit` 截断，无需先 Get-ChildItem）读 EXIF/GPS；照片 EXIF/GPS 在 `fragment add` 时自动存为 `attachments[].exif` 事实、并在 `digest prepare` 的 `fragments[].attachments[]` 回读，照片 GPS 归该附件事实，不在碎片里瞎猜说话地点，留给 `write` / 晚间 `digest` 提案精细地点；**需要共情互动或写配图说明时照常看图，但多张图或大原图优先派子代理看图只回传纯文字摘要（或看缩略图），避免把多 MB 原图长期塞进主会话上下文**。
-  - 日常 `fragment add` 返回 `success: true` 即落盘完成，连续批录时可带 `--compact`（精简回包含 `stored_text` 原文回显，错误/降级永远回全量诊断），**不必每条都跑全库 `verify --json`**（批完集中验一次即可；仅授权直改后强制跑 `index` + `verify`）；**不要**为单步记录建多步进度清单空转。
+  - 日常 `fragment add` 返回 `success: true` 即落盘完成，连续批录时可带 `--compact`（精简回包含 `stored_text` 原文回显，错误/降级永远回全量诊断）；显式标题日志 `write` 同样优先带 `--compact --json`（失败/降级/附件报错自动展开全量；附件对象用 `{"source_path": "...", "description": "..."}`，勿用 `"path"`），日常 `search` 发现优先带 `--compact`（MCP 传 `compact: true`）；**不必每条都跑全库 `verify --json`**（批完集中验一次即可；仅授权直改后强制跑 `index` + `verify`）；**不要**为单步记录建多步进度清单空转。
   - 落盘后只做自然确认，不做填表式元数据盘问；精确字段与示例以 `life-index fragment add --help` / `life-index write --help` 为准。
   - **低频长尾授权代操指针**：仅当现有 CLI 明确不支持且用户在本轮明示要求/确认直接修改文件时，先读 [授权代操 SOP](references/DIRECT_EDIT_SOP.md) 执行快照与强制 `verify` 体检。
 - 完整人格、相处模式、沉默期关怀、整理稿与边缘路由见 [Alfred role playbook](references/ALFRED_ROLE.md)；普通日常 `fragment add` 直接按本卡执行，无需先读该长文档。
@@ -103,7 +103,7 @@ Choose the route once here; later workflows add only task-specific execution rul
 | Query shape | Route |
 |:---|:---|
 | Literal / exact wording claim（逐字/原文主张） | `life-index search --query "..."` 先定位候选——注意 `search` 会经 Entity Graph 扩展查询，`--no-semantic` 是弃用的兼容 no-op、**不会**关闭扩展；逐字/原文主张**必须**用 `life-index journal get`（单篇）/ `life-index journal batch-get`（多篇）对原文核实 |
-| Ordinary keyword, entity-weighted, or filtered retrieval | `life-index search --query "..."` |
+| Ordinary keyword, entity-weighted, or filtered retrieval | `life-index search --query "..." --compact`（或 MCP `search(compact=true)`；需要全量诊断或 `--explain` 时不加 `--compact`） |
 | Open recall or scaffold/evidence discovery | `life-index smart-search --query "..." --include-evidence` |
 | Time-scoped, facet, count, enumeration, or cross-facet | Load the [Full grounded query playbook](references/GROUNDED_QUERY_PLAYBOOK.md); use `index-tree ensure`, then `ensure` -> `discover` -> `navigate` before bounded journal reads |
 | Magazine-style analysis or explicit `GROUNDED` / `PARTIAL` / `UNGROUNDED` status | Load the same Full grounded query playbook; its magazine answer shape/status rules apply only when this row is selected |

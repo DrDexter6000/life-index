@@ -81,11 +81,12 @@ cross-facet questions, magazine-style analysis, or an explicit `GROUNDED` /
    `life-index journal batch-get --path Journals/YYYY/MM/name.md --path Journals/YYYY/MM/other.md`.
    Do NOT call journal get repeatedly for multiple candidates; if there are
    two or more paths, use one `journal batch-get`.
-   Use `life-index journal get --path Journals/YYYY/MM/name.md` for a single
-   candidate. Use
-   `life-index smart-search` or `life-index search` for keyword/entity-weighted
-   discovery paths, then feed discovered exact paths back into `journal batch-get`
-   or `journal get`.
+   Use `life-index journal get --path Journals/YYYY/MM/name.md` (or MCP
+   `journal_get`) for a single candidate. Use `life-index smart-search` or
+   `life-index search --compact` (or MCP `search(compact=true)`) for routine
+   keyword/entity-weighted discovery paths so only the primary level array is
+   returned without duplicated L2/L3 arrays or full metadata blobs, then feed
+   discovered exact paths back into `journal batch-get` or `journal get`.
    Do not use `life-index recall` in new playbooks; it is a deprecated
    compatibility wrapper over `search`.
    Do not use ad hoc `grep` or broad full-directory reads.

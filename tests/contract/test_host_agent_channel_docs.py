@@ -50,7 +50,14 @@ def test_public_docs_describe_the_closed_generic_projection() -> None:
     assert "`fragment.add` passes through the same canonical fragment write path as direct CLI" in (
         skill
     )
-    assert "直接调用 MCP `fragment.add`（批量带 `compact: true`）和 `attachment.inspect`" in skill
+    assert (
+        "直接调用 MCP `fragment_add`（批量带 `compact: true`）、`attachment_inspect`、`journal_get` 与 `search`"
+        in skill
+    )
+    for wire_name in ("journal_get", "attachment_inspect", "fragment_add"):
+        assert wire_name in api
+        assert wire_name in architecture
+        assert wire_name in skill
     assert "零 shell 引号或临时文件" in skill
     assert "本地文件/目录路径请传绝对路径" in skill
     assert "相对本地路径按 MCP 服务工作目录解析" in skill
