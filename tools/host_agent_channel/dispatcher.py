@@ -200,9 +200,7 @@ def _validate_fragment_add(params: FragmentAddParams) -> None:
             raise InvalidParameters(
                 f"fragment.add {field_name} must be an array of objects or null."
             )
-        if value is not None and any(
-            not isinstance(key, str) for item in value for key in item
-        ):
+        if value is not None and any(not isinstance(key, str) for item in value for key in item):
             raise InvalidParameters(f"fragment.add {field_name} items must use string keys.")
     if not isinstance(params.compact, bool):
         raise InvalidParameters("fragment.add compact must be a boolean.")

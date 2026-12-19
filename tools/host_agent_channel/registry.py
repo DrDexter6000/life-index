@@ -241,11 +241,7 @@ class FragmentAddParams:
 
 
 CapabilityParams: TypeAlias = (
-    HealthParams
-    | JournalGetParams
-    | SearchParams
-    | AttachmentInspectParams
-    | FragmentAddParams
+    HealthParams | JournalGetParams | SearchParams | AttachmentInspectParams | FragmentAddParams
 )
 
 

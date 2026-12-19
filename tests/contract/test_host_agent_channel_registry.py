@@ -52,12 +52,9 @@ def test_registry_is_the_single_exact_closed_authority() -> None:
     assert CAPABILITY_REGISTRY["health"].derived_state_effect is DerivedStateEffect.NONE
     assert CAPABILITY_REGISTRY["journal.get"].derived_state_effect is DerivedStateEffect.NONE
     assert CAPABILITY_REGISTRY["search"].derived_state_effect is DerivedStateEffect.INDEX_REFRESH
+    assert CAPABILITY_REGISTRY["attachment.inspect"].derived_state_effect is DerivedStateEffect.NONE
     assert (
-        CAPABILITY_REGISTRY["attachment.inspect"].derived_state_effect is DerivedStateEffect.NONE
-    )
-    assert (
-        CAPABILITY_REGISTRY["fragment.add"].derived_state_effect
-        is DerivedStateEffect.INDEX_REFRESH
+        CAPABILITY_REGISTRY["fragment.add"].derived_state_effect is DerivedStateEffect.INDEX_REFRESH
     )
 
     assert CAPABILITY_REGISTRY["health"].derived_state_paths == ()

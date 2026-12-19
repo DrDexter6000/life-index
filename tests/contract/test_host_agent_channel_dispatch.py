@@ -325,9 +325,7 @@ def _make_probe_photo(path: Path) -> Path:
     return path
 
 
-def _fresh_data_dir(
-    tmp_path: Path, name: str, monkeypatch: pytest.MonkeyPatch
-) -> Path:
+def _fresh_data_dir(tmp_path: Path, name: str, monkeypatch: pytest.MonkeyPatch) -> Path:
     data_dir = tmp_path / name
     (data_dir / "Journals").mkdir(parents=True, exist_ok=True)
     (data_dir / ".index").mkdir(parents=True, exist_ok=True)
@@ -560,9 +558,7 @@ def test_fragment_add_dispatch_compact_matches_direct_with_attachment_exif(
     staged = via_dir / "attachments" / "2026" / "09" / "rainy-kangding.jpg"
     assert staged.is_file()
     assert staged.read_bytes() == photo.read_bytes()
-    metadata, body = parse_frontmatter(
-        (via_dir / via["rel_path"]).read_text(encoding="utf-8")
-    )
+    metadata, body = parse_frontmatter((via_dir / via["rel_path"]).read_text(encoding="utf-8"))
     assert body == payload["text"]
     assert metadata["kind"] == "fragment"
     assert metadata["attachments"][0]["exif"]["capture_time"] == "2026-09-08T18:45:00+08:00"

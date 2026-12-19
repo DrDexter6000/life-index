@@ -201,8 +201,7 @@ def test_projection_exposes_only_registry_tools_with_registry_owned_metadata() -
     assert fragment_properties["compact"]["default"] is False
     for field_name in ("occurred", "source", "place"):
         schema_types = {
-            option.get("type")
-            for option in fragment_properties[field_name].get("anyOf", [])
+            option.get("type") for option in fragment_properties[field_name].get("anyOf", [])
         }
         assert {"object", "null"} <= schema_types
     for field_name in ("reply_to", "attachments"):
