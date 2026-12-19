@@ -10,8 +10,10 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 from ..lib.attachment import attachment_reference_paths, normalize_attachment_entries
-from ..lib.attachment_links import ATTACHMENT_REF_PATTERN as ATTACHMENT_REF_PATTERN
-from ..lib.attachment_links import extract_body_attachment_refs
+from ..lib.attachment_links import (  # noqa: F401
+    ATTACHMENT_REF_PATTERN,
+    extract_body_attachment_refs,
+)
 from ..lib.entry_id import classify_stored_entry_id
 from ..lib.fragment_notes import split_fragment_notes
 from ..lib.frontmatter import get_required_fields, parse_frontmatter, parse_journal_file

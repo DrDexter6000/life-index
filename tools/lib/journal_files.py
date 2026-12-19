@@ -78,7 +78,7 @@ def is_new_form_fragment(path: Path, frontmatter: Mapping[str, Any]) -> bool:
 
 
 def classify_entry_kind(path: Path, frontmatter: Mapping[str, Any] | None) -> str:
-    """Content-aware entry identity: 'fragment' | 'journal' | 'digest' | 'derived_index' | 'unknown'.
+    """Content-aware entry identity ('fragment' | 'journal' | 'digest' | 'derived_index').
 
     The additive read-side projection on top of the untouched file-name kind
     rule (:func:`classify_journal_path`): a fragment-named file whose
