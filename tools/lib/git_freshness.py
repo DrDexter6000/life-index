@@ -32,6 +32,7 @@ def run_git_local(
     return subprocess.run(
         ["git", *args],
         cwd=checkout,
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         timeout=timeout,

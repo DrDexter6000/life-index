@@ -15,7 +15,7 @@ lives in ``tools/lib/json_output.py`` (shared with the steward commands).
 import argparse
 import json
 import sys
-from typing import Any, Dict
+from typing import Any, Dict, cast
 
 from ..lib.config import ensure_dirs
 from ..lib.errors import ErrorCode
@@ -31,7 +31,7 @@ from .write import DIGEST_WRITE_FIELDS, write_digest
 
 def _load_payload(args: argparse.Namespace) -> Dict[str, Any]:
     """Read the JSON payload from --data ('-' = stdin, '@file' = file) or --data-file."""
-    payload: Dict[str, Any]
+    payload: Any
     if args.data is not None:
         if args.data == "-":
             # Piped input is UTF-8; the text-mode stream would decode it with
@@ -45,7 +45,7 @@ def _load_payload(args: argparse.Namespace) -> Dict[str, Any]:
     else:
         with open(args.data_file, "r", encoding="utf-8") as handle:
             payload = json.load(handle)
-    return payload
+    return cast(Dict[str, Any], payload)
 
 
 def _payload_error(args: argparse.Namespace, exc: Exception) -> Dict[str, Any]:

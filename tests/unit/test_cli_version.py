@@ -110,3 +110,28 @@ class TestProgramIdentity:
 
         assert program_identity.find_program_checkout() is None
         assert program_identity.get_program_commit() is None
+
+    def test_git_probes_detach_stdin_for_stdio_transports(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Git probes reachable from stdio MCP must pass stdin=DEVNULL."""
+        from tools.lib import git_freshness, program_identity
+
+        calls: list[dict[str, object]] = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append({"cmd": cmd, "kwargs": kwargs})
+            return subprocess.CompletedProcess(cmd, 0, stdout=("a" * 40) + "\n", stderr="")
+
+        monkeypatch.setattr(git_freshness.subprocess, "run", fake_run)
+        monkeypatch.setattr(program_identity.subprocess, "run", fake_run)
+        monkeypatch.setattr(program_identity, "find_program_checkout", lambda: tmp_path)
+
+        git_freshness.run_git_local(tmp_path, ["status", "--porcelain"])
+        assert program_identity.get_program_commit() == "a" * 40
+        assert len(calls) == 2
+        for call in calls:
+            kwargs = call["kwargs"]
+            assert isinstance(kwargs, dict)
+            assert kwargs.get("stdin") is subprocess.DEVNULL
+            assert isinstance(kwargs.get("timeout"), int) and kwargs["timeout"] > 0

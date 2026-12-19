@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass
 from functools import cached_property
 from types import MappingProxyType
-from typing import Any, Dict
+from typing import Any, Dict, cast
 
 from .errors import ErrorCode
 from .stdin_text import read_stdin_utf8
@@ -59,7 +59,7 @@ def is_document_revision(name: str) -> bool:
 
 def load_c8_payload(args: argparse.Namespace) -> Dict[str, Any]:
     """Read a C8 CLI JSON payload from --data ('-' = stdin, '@file' = file) or --data-file."""
-    payload: Dict[str, Any]
+    payload: Any
     if args.data is not None:
         if args.data == "-":
             payload = json.loads(read_stdin_utf8())
@@ -71,7 +71,7 @@ def load_c8_payload(args: argparse.Namespace) -> Dict[str, Any]:
     else:
         with open(args.data_file, "r", encoding="utf-8") as handle:
             payload = json.load(handle)
-    return payload
+    return cast(Dict[str, Any], payload)
 
 
 def c8_payload_error(

@@ -61,6 +61,7 @@ def get_program_commit() -> str | None:
         result = subprocess.run(
             ["git", "rev-parse", "HEAD"],
             cwd=checkout,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=GIT_COMMIT_TIMEOUT_SECONDS,
