@@ -17,7 +17,45 @@
       "topic": {"type": "array", "items": {"type": "string"}},
       "links": {"type": "array", "items": {"type": "string"}},
       "related_entries": {"type": "array", "items": {"type": "string"}},
-      "attachments": {"type": "array"}
+      "attachments": {
+        "type": "array",
+        "description": "Attachment inputs: file path strings and/or attachment objects. An object must carry exactly one of source_path (local file) or source_url (download); \"path\" is not supported and is rejected with E0001, as is any malformed item (rejected before anything is written).",
+        "items": {
+          "oneOf": [
+            {
+              "type": "string",
+              "description": "Path of a local file to archive (a directory is rejected with E0001)."
+            },
+            {
+              "type": "object",
+              "description": "Attachment object: exactly one of source_path or source_url is required.",
+              "properties": {
+                "source_path": {
+                  "type": "string",
+                  "description": "Local source file path (not a directory)."
+                },
+                "source_url": {
+                  "type": "string",
+                  "description": "HTTP(S) URL to download when source_path is absent."
+                },
+                "description": {
+                  "type": "string",
+                  "description": "Optional human-readable attachment description."
+                },
+                "content_type": {
+                  "type": "string",
+                  "description": "Optional explicit MIME type override."
+                },
+                "size": {
+                  "type": "integer",
+                  "description": "Optional explicit file size in bytes."
+                }
+              },
+              "additionalProperties": true
+            }
+          ]
+        }
+      }
     },
     "required": ["date", "title", "content"]
   },

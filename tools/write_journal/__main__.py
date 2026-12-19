@@ -41,7 +41,16 @@ _WRITE_EPILOG = (
     "    tags / mood / people lists (strings); project a single project name\n"
     "    location             optional; omitted falls back to the configured default\n"
     "    weather              optional; auto-queried when omitted\n"
-    "    attachments          list of source paths or attachment objects\n"
+    "    attachments          list of file path strings and/or attachment\n"
+    "                         objects. An object must carry exactly one of:\n"
+    '                         {"source_path": "<path>", "description": "..."}\n'
+    '                         or {"source_url": "<url>", "description":\n'
+    '                         "..."}; optional "content_type" (string) and\n'
+    '                         "size" (int) override the detected metadata.\n'
+    '                         "path" is not supported; use "source_path" —\n'
+    "                         it is rejected with E0001, as is any malformed\n"
+    "                         item (blank path, directory, both keys, neither\n"
+    "                         key), before anything is written\n"
     "    related_entries      list of existing journal rel_paths to link\n"
     "    Reserved keys (rejected with E0001): id (auto-assigned by write) and\n"
     "    notes_boundary (internal; written only by `life-index fragment note`).\n"
@@ -92,9 +101,19 @@ _WRITE_EPILOG = (
     "    attachments_failed_count  explicit + auto-detected attachments that\n"
     "                         failed processing\n"
     "\n"
+    "--compact projects a healthy response onto the slim confirmation field\n"
+    "    set above (dropping diagnostics: the full side_effects list except\n"
+    "    journal_commit / write_preview, prepared_metadata, updated_indices,\n"
+    "    metrics, events, _trace). It never hides a problem: any failure,\n"
+    "    degraded index/side-effect status, or attachment error auto-expands\n"
+    "    to the full envelope, while success_pending_confirmation\n"
+    "    (needs_confirmation: true) stays compact. Without --compact the\n"
+    "    default --json envelope is unchanged.\n"
+    "\n"
     "Key error codes (exit 1, one JSON envelope):\n"
-    "    E0001  the payload is not valid JSON, or a reserved/unwritable key was\n"
-    "           sent; fix the payload and retry\n"
+    "    E0001  the payload is not valid JSON, a reserved/unwritable key was\n"
+    "           sent, or an attachments item is malformed (details.field\n"
+    "           names the offending item); fix the payload and retry\n"
     "    E0100  the payload file (--data-file or --data @file) does not exist\n"
     "    E0200  the write failed; nothing or only part was committed; read\n"
     "           side_effects[] before retrying\n"
@@ -177,9 +196,8 @@ def _record_auto_index(result: dict, index_result: dict) -> None:
         )
 
 
-def _emit_json(payload: dict) -> None:
-    """Print JSON safely across Windows console encodings."""
-    # Attach piggyback events before emitting
+def _attach_piggyback_events(payload: dict) -> None:
+    """Detect and attach the hitchhiking events of the full envelope."""
     from ..lib.events import detect_events
     from ..lib.event_detectors import register_all_detectors
 
@@ -188,12 +206,148 @@ def _emit_json(payload: dict) -> None:
     events = detect_events(context=context)
     payload["events"] = [e.to_dict() for e in events]
 
+
+def _emit_json(payload: dict, *, attach_events: bool = True) -> None:
+    """Print JSON safely across Windows console encodings."""
+    if attach_events:
+        _attach_piggyback_events(payload)
+
     text = json.dumps(payload, ensure_ascii=False, indent=2)
     try:
         print(text)
     except UnicodeEncodeError:
         fallback_text = json.dumps(payload, ensure_ascii=True, indent=2)
         print(fallback_text)
+
+
+# Statuses that force the compact projection to expand to the full envelope:
+# a lean confirmation must never hide a failure, a degraded projection, or a
+# queued/compensated side effect.
+_COMPACT_EXPANDING_OUTCOMES = {"failed", "success_degraded"}
+_COMPACT_EXPANDING_STATUSES = {"degraded", "failed"}
+_COMPACT_EXPANDING_SIDE_EFFECTS = {"failed", "queued", "compensated"}
+
+
+def _compact_must_expand(result: dict) -> bool:
+    """Whether the envelope carries any problem the lean form must not hide.
+
+    ``needs_confirmation: true`` / ``success_pending_confirmation`` is a
+    healthy outcome and stays compact: the follow-up ask travels in the slim
+    ``confirmation`` field set, not as a degradation.
+    """
+    if result.get("success") is False:
+        return True
+    if result.get("write_outcome") in _COMPACT_EXPANDING_OUTCOMES:
+        return True
+    if result.get("index_status") in _COMPACT_EXPANDING_STATUSES:
+        return True
+    if result.get("side_effects_status") in _COMPACT_EXPANDING_STATUSES:
+        return True
+    for record in result.get("side_effects") or []:
+        if record.get("status") in _COMPACT_EXPANDING_SIDE_EFFECTS:
+            return True
+    if int(result.get("attachments_failed_count") or 0) > 0:
+        return True
+    for item in result.get("attachments_processed") or []:
+        if isinstance(item, dict) and item.get("error"):
+            return True
+    return False
+
+
+def _slim_fields(source: dict, keys: tuple[str, ...]) -> dict:
+    """Copy only the named keys that are present from ``source``."""
+    return {key: source[key] for key in keys if key in source}
+
+
+def _project_compact_write_result(result: dict, *, dry_run: bool) -> dict:
+    """Opt-in ``write --compact`` presentation projection.
+
+    Pure: never mutates ``result``. A healthy envelope collapses to the slim
+    confirmation field set; any problem (see ``_compact_must_expand``)
+    returns the original full envelope unmodified, so a lean response can
+    never hide a failure, a degraded status, or an attachment error. The
+    default ``--json`` output without ``--compact`` never reaches this
+    function.
+    """
+    if _compact_must_expand(result):
+        return result
+
+    compact: dict = {
+        "success": result.get("success"),
+        "write_outcome": result.get("write_outcome"),
+        "journal_path": result.get("journal_path"),
+        "index_status": result.get("index_status"),
+        "side_effects_status": result.get("side_effects_status"),
+        "needs_confirmation": result.get("needs_confirmation"),
+        "location_used": result.get("location_used"),
+        "location_auto_filled": result.get("location_auto_filled"),
+        "weather_used": result.get("weather_used"),
+        "weather_auto_filled": result.get("weather_auto_filled"),
+        "attachments_detected_count": result.get("attachments_detected_count"),
+        "attachments_processed_count": result.get("attachments_processed_count"),
+        "attachments_failed_count": result.get("attachments_failed_count"),
+    }
+    if dry_run:
+        compact["dry_run"] = True
+        compact["id"] = None
+    elif result.get("id") is not None:
+        compact["id"] = result.get("id")
+
+    compact["attachments_processed"] = [
+        _slim_fields(item, ("filename", "rel_path", "auto_detected"))
+        for item in result.get("attachments_processed") or []
+        if isinstance(item, dict)
+    ]
+
+    confirmation = result.get("confirmation")
+    if isinstance(confirmation, dict):
+        compact["confirmation"] = _slim_fields(
+            confirmation,
+            (
+                "persisted",
+                "location",
+                "weather",
+                "auto_filled_fields",
+                "pending_approval_candidates",
+                "supports_related_entry_approval",
+            ),
+        )
+
+    related_candidates = result.get("related_candidates") or []
+    if result.get("needs_confirmation") or related_candidates:
+        if result.get("confirmation_message"):
+            compact["confirmation_message"] = result["confirmation_message"]
+        compact["related_candidates"] = [
+            _slim_fields(
+                candidate,
+                (
+                    "candidate_id",
+                    "rel_path",
+                    "title",
+                    "display_label",
+                    "date",
+                    "match_reason",
+                ),
+            )
+            for candidate in related_candidates
+            if isinstance(candidate, dict)
+        ]
+
+    if dry_run:
+        if "content_preview" in result:
+            compact["content_preview"] = result["content_preview"]
+        compact["side_effects"] = [
+            record
+            for record in result.get("side_effects") or []
+            if record.get("name") == "write_preview"
+        ]
+    else:
+        compact["side_effects"] = [
+            record
+            for record in result.get("side_effects") or []
+            if record.get("name") == "journal_commit"
+        ]
+    return compact
 
 
 def _load_write_payload(args: argparse.Namespace) -> dict:
@@ -308,7 +462,15 @@ def _cmd_write(args: argparse.Namespace) -> int:
                 _record_auto_index(result, result["index_result"])
 
     result["_trace"] = trace.to_dict()
-    _emit_json(result)
+    if getattr(args, "compact", False):
+        # Opt-in lean presentation: project AFTER auto-index and the final
+        # status derivation above, so expansion checks see the final
+        # statuses. Events are part of the full-envelope diagnostics the
+        # lean form drops, so they are not detected or attached here.
+        result = _project_compact_write_result(result, dry_run=args.dry_run)
+        _emit_json(result, attach_events=False)
+    else:
+        _emit_json(result)
     return 0 if result["success"] else 1
 
 
@@ -492,6 +654,18 @@ Examples:
         "--auto-index",
         action="store_true",
         help="写入后自动更新搜索索引（Task 1.2.2）",
+    )
+    write_parser.add_argument(
+        "--compact",
+        action="store_true",
+        help=(
+            "Opt-in lean response: a healthy write is projected to the slim "
+            "confirmation field set (mirrors `fragment add --compact`). Any "
+            "failure, degraded index/side-effect status, or attachment error "
+            "auto-expands to the full envelope; "
+            "success_pending_confirmation stays compact. The default JSON "
+            "response without --compact is unchanged"
+        ),
     )
     write_parser.add_argument("--verbose", action="store_true", help="输出详细日志")
     add_json_compat_flag(write_parser)

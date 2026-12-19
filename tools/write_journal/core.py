@@ -6,6 +6,7 @@ Life Index - Write Journal Tool - Core
 
 import os
 import sqlite3
+import tempfile
 from pathlib import Path
 from typing import Any, Dict
 
@@ -408,9 +409,21 @@ def _process_attachments(
     try:
         with timer.measure("attachments"):
             if dry_run:
-                processed_attachments = process_attachments(
-                    attachments, date_str, True, auto_detected_paths
-                )
+                # A preview must not leave downloaded bytes behind in the
+                # real archive: --dry-run routes attachment URL downloads
+                # into a transient directory removed with the preview. The
+                # predicted target filename still resolves against the real
+                # archive (collision_dir), so preview and write agree.
+                with tempfile.TemporaryDirectory(
+                    prefix="write-preview-download-"
+                ) as preview_download_dir:
+                    processed_attachments = process_attachments(
+                        attachments,
+                        date_str,
+                        True,
+                        auto_detected_paths,
+                        _download_dir=Path(preview_download_dir),
+                    )
                 staging = None
             else:
                 staging = stage_attachments(attachments, date_str, auto_detected_paths)
@@ -1187,6 +1200,135 @@ def _reserved_key_refusal(reserved_key: str) -> Dict[str, Any]:
     )
 
 
+def _attachments_refusal(
+    message: str,
+    field: str,
+    extra_details: Dict[str, Any] | None = None,
+) -> Dict[str, Any]:
+    """Build the E0001 refusal envelope for one malformed attachments input."""
+    details: Dict[str, Any] = {"field": field}
+    if extra_details:
+        details.update(extra_details)
+    return create_error_response(
+        ErrorCode.INVALID_INPUT,
+        message,
+        details,
+        "Fix the attachments field and retry; nothing was written",
+    )
+
+
+def _validate_attachment_item(item: Any, index: int) -> Dict[str, Any] | None:
+    """Validate one ``attachments[i]`` item; return the E0001 refusal or None.
+
+    A string item must name a non-blank existing-file path (never a
+    directory). A dict item must provide exactly one usable ``source_path``
+    (local file) or ``source_url`` (download) plus optional typed metadata
+    (``description``/``content_type`` strings, ``size`` int). Everything else
+    is rejected here so the save-first pipeline never stages bytes for a
+    malformed item.
+    """
+    field = f"attachments[{index}]"
+
+    if isinstance(item, str):
+        stripped = item.strip()
+        if not stripped:
+            return _attachments_refusal(
+                f"{field} is a blank string; a string attachment must be a" " non-empty file path",
+                field,
+            )
+        if os.path.isdir(stripped):
+            return _attachments_refusal(f"{field} is a directory, not a file", field)
+        return None
+
+    if not isinstance(item, dict):
+        return _attachments_refusal(
+            f"{field} must be a file path string or an attachment object"
+            ' with "source_path" or "source_url"',
+            field,
+        )
+
+    source_path = item.get("source_path")
+    source_url = item.get("source_url")
+    for key, value in (("source_path", source_path), ("source_url", source_url)):
+        if key in item and (not isinstance(value, str) or not value.strip()):
+            return _attachments_refusal(
+                f"{field}.{key} must be a non-blank string when present",
+                f"{field}.{key}",
+            )
+
+    path_present = isinstance(source_path, str) and bool(source_path.strip())
+    url_present = isinstance(source_url, str) and bool(source_url.strip())
+
+    if not path_present and not url_present:
+        extra: Dict[str, Any] | None = None
+        message = (
+            f'{field} requires "source_path" (local file) or "source_url"'
+            " (download); one and only one of them"
+        )
+        if "path" in item:
+            extra = {"offending_key": "path"}
+            message += '; "path" is not supported; use "source_path"'
+        return _attachments_refusal(message, f"{field}.source_path", extra)
+
+    if path_present and url_present:
+        return _attachments_refusal(
+            f"{field} is ambiguous: provide either source_path or source_url," " not both",
+            field,
+        )
+
+    if path_present and os.path.isdir(str(source_path)):
+        return _attachments_refusal(
+            f"{field}.source_path is a directory, not a file",
+            f"{field}.source_path",
+        )
+
+    description = item.get("description")
+    if "description" in item and not isinstance(description, str):
+        return _attachments_refusal(
+            f"{field}.description must be a string when present",
+            f"{field}.description",
+        )
+    content_type = item.get("content_type")
+    if "content_type" in item and not isinstance(content_type, str):
+        return _attachments_refusal(
+            f"{field}.content_type must be a string when present",
+            f"{field}.content_type",
+        )
+    size = item.get("size")
+    if "size" in item and (isinstance(size, bool) or not isinstance(size, int)):
+        return _attachments_refusal(
+            f"{field}.size must be an integer when present",
+            f"{field}.size",
+        )
+    return None
+
+
+def _validate_attachments_input(data: Dict[str, Any]) -> Dict[str, Any] | None:
+    """Fail-closed shape check for ``data["attachments"]``.
+
+    Returns the E0001 refusal envelope, or None when the input is absent or
+    well-formed. Runs at the write input boundary — before weather lookup,
+    enrichment, locking, URL downloads, or attachment staging — so a
+    malformed batch leaves zero journal or attachment side effects, on both
+    the real write and ``--dry-run``. Per-item failures that are NOT shape
+    errors (a valid ``source_path`` that does not exist on disk, a valid
+    ``source_url`` whose download fails) stay downstream save-first facts.
+    """
+    attachments = data.get("attachments")
+    if attachments is None:
+        return None
+    if not isinstance(attachments, list):
+        return _attachments_refusal(
+            "attachments must be a list of file path strings or attachment" " objects",
+            "attachments",
+        )
+    for index, item in enumerate(attachments):
+        error = _validate_attachment_item(item, index)
+        if error is not None:
+            return error
+    return None
+
+
 def _resolve_date(data: Dict[str, Any]) -> str:
     """Resolve the entry date, shallow-copying field_sources when auto-filled."""
     date_str = str(data.get("date") or "").strip()
@@ -1224,6 +1366,14 @@ def write_journal(data: Dict[str, Any], dry_run: bool = False) -> Dict[str, Any]
         reserved_key = _payload_spells_reserved_key(data)
         if reserved_key is not None:
             return _reserved_key_refusal(reserved_key)
+
+        # Fail-closed attachments shape check: before weather, enrichment,
+        # locking, downloads, or staging, so a malformed batch can never
+        # leave a partial journal or attachment side effect.
+        attachments_error = _validate_attachments_input(data)
+        if attachments_error is not None:
+            logger.warning("write 拒绝非法 attachments 输入")
+            return attachments_error
 
         # The entry's durable id: generated once per call, stored in the
         # committed journal, and returned as `id` from the moment the journal

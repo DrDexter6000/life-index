@@ -453,8 +453,18 @@ def process_attachments(
             logger.info(f"附件路径已修正: [{source_path}] → [{resolved_path}]")
         source_path = resolved_path
 
-        # 跳过目录
+        # 目录不是合法附件源：记录一条可见的逐项失败，绝不静默跳过，
+        # 否则调用方会以为该附件已被归档。
         if os.path.isdir(source_path):
+            logger.warning(f"附件是目录，按逐项失败记录: [{source_path}]")
+            processed.append(
+                {
+                    "filename": f"[目录不支持: {source_path}]",
+                    "description": description,
+                    "error": f"附件源是目录，不是文件: {source_path}",
+                    "auto_detected": auto_detected,
+                }
+            )
             continue
 
         # 生成目标文件名（处理重名，dry-run 与真实写入共用同一规则）
