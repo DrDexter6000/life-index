@@ -89,8 +89,7 @@ triggers:
 **已安装技能目录 vs 仓库权威文档**：安装到宿主的 runtime bundle 只含 `SKILL.md`、`references/*.md` 与 `LAUNCHER.json`；`AGENT_ONBOARDING.md`、`bootstrap-manifest.json`、`CHANGELOG.md`、`docs/ARCHITECTURE.md` 留在仓库（或仓库 URL）里，只在安装/升级/repair/权威刷新时使用。已安装命令的用法以 `life-index <command> --help` 为自足权威，不要求读仓库文档。
 
 **安装 / 首次验证 / 故障恢复指针**：
-- 首次安装、upgrade、repair、fresh install 判断 → 读 `AGENT_ONBOARDING.md`，运行 `bootstrap --json`，按 `execution_policy` / `needs_human` / `safe_next_steps` 执行；`ModuleNotFoundError`、venv 损坏、`health` 异常、Windows 首次写入转义问题 → 先回到 `bootstrap --json` 输出，不自行扩写 repair 决策树；写入成功后的状态字段语义运行 `life-index write --help` 查看。
-- If an installed Skill cannot access repository docs, run the exact `life-index <command> --help` for that installed command and do not guess options.
+- 首次安装、upgrade、repair、fresh install 判断 → 读 `AGENT_ONBOARDING.md`，运行 `bootstrap --json`，按 `execution_policy` / `needs_human` / `safe_next_steps` 执行；`ModuleNotFoundError`、venv 损坏、`health` 异常、Windows 首次写入转义问题 → 先回到 `bootstrap --json` 输出，不自行扩写 repair 决策树；写入成功后的状态字段语义运行 `life-index write --help` 查看。If an installed Skill cannot access repository docs, run the exact `life-index <command> --help` for that installed command and do not guess options.
 **会话 freshness / 运维纪律（升级摩擦 UF-1 + Ops）**：
 - 升级先运行 `life-index upgrade --plan --json`；`--apply` 只会只读诊断并返回 no-op 或 `UPGRADE_REINSTALL_REQUIRED`，后者须按 `AGENT_ONBOARDING.md` 新建 dedicated install，保持现有环境、checkout 与用户数据不动。
 - `sync-skill --install` 的目标槽位始终是 `<host-home>/skills/life-index/`；若传入 `<host-home>/skills` parent，会自动归一化到 canonical slot，并可清理已知 1.4.2 parent-slot 坏状态；它也会自动收敛本管理树的 `skills/life-index/life-index` 嵌套重复；若返回 `HOST_SKILL_DIR_AMBIGUOUS`，说明存在多个无关或不安全候选，需让用户指定 `--host-skill-dir`
@@ -147,8 +146,7 @@ Do not use `recall`, broad grep, or full-directory reads for new playbooks.
 
 ## 运行约定
 
-- **用户数据目录**: `~/Documents/Life-Index/`（日志、附件、索引，与程序代码物理分离）
-- **跨平台路径**: 自动处理（Agent 传原始路径即可，工具自动转换 Windows↔WSL）
+- **用户数据目录**: `~/Documents/Life-Index/`（日志、附件、索引，与程序代码物理分离；跨平台路径自动处理，Agent 传原始路径即可）
 - **健康检查**: 遇到异常时先运行 `life-index health` 诊断
 
 ---
@@ -165,14 +163,17 @@ Do not use `recall`, broad grep, or full-directory reads for new playbooks.
 - **数据隔离**：数据在 `~/Documents/Life-Index/`，与代码分离
 - **测试隔离**：永不向真实用户数据目录写 smoke/test 日志；测试必须设置临时 `LIFE_INDEX_DATA_DIR` sandbox
 - **天气处理**：仅 `write` 有地点/天气步骤，详见 [WEATHER_FLOW.md](references/WEATHER_FLOW.md)；`fragment add` 永不查天气、永不施加地点默认值
-- **说人话**：不假设用户知道内部概念（如"by-topic索引"），用人话说明（如"已归类到工作相关"）；`fragment add` 成功后无需填表确认地点或天气（只有 `write` 才有强制确认；对地点/天气既不刻意禁止聊起，也不刻意要求必问；亲密模式的主动引导与关怀见 L0 角色卡第 4 条）
+- **说人话**：不假设用户知道内部概念（如"by-topic索引"），用人话说明（如"已归类到工作相关"）；`fragment add` 成功后无需填表确认地点或天气（只有 `write` 才有地点/天气记录与更正流程，Save-First 落盘即已保存；对地点/天气既不刻意禁止聊起，也不刻意要求必问；亲密模式的主动引导与关怀见 L0 角色卡第 4 条）
 - **提问必给选项与推荐**：向用户提问时，凡属非开放的操作类问题（偏好确认、意图澄清、排程设置、实体维护、纠错选择等），一律用大白话给出明确可选项并标出推荐默认项（若宿主支持结构化选项卡片，优先直接弹卡片），同时始终保留用户自由输入或自主回答的余地；开放式引导提问豁免选项卡片（仅 `相处模式：亲密` 下，见 L0 角色卡第 4 条），关系、隐私、身份选择严格平权、严禁标推荐；不把纯术语清单甩给用户自己填
 
-### 天气与地点确认（强制，仅 `write`；`fragment add` 没有确认步骤、也不查天气）
+### 天气与地点确认（Save-First，仅 `write`；`fragment add` 没有确认步骤、也不查天气）
 
-1. **最常见错误点：看到 `success: true` 就直接结束**——`write` 成功返回会带 `needs_confirmation: true` 与 `confirmation_message`（如 `地点：London, United Kingdom；天气：晴天 25°C`），必须展示并等待用户回复（单次确认，不一次问多个问题）。
-2. **用户纠正地点时（Correction Flow）**：**必须修改已保存的日志，不能重新调用 `write` 创建第二篇日志**——先 `life-index weather --location "XXX" --date <该日志日期 YYYY-MM-DD>` 获取新天气（失败时先核对是否显式离线：`LIFE_INDEX_NO_NET=1` 或 CLI 返回 `error.details.reason == "offline"` 则不得联网兜底，否则可由 Agent 手动联网查询），再 `life-index confirm --journal "<journal_path>" --location "XXX" --weather "新天气"`，或 `life-index edit --journal "<journal_path>" --set-location "XXX" --set-weather "新天气"`；指定日志原地更新，不创建第二篇 canonical journal。
-3. 详细流程与故障 fallback 见 [WEATHER_FLOW.md](references/WEATHER_FLOW.md)。
+1. **落盘即已保存（Save-First）**：`write` 成功即日志已 durable 保存（`confirmation.persisted: true`、`journal_commit.status == "complete"`）——对用户永远先说"已保存"，绝不把保存表述成"待确认后才生效"，也绝不因等回复而阻断收尾。
+2. **`needs_confirmation` 是条件位**：地点与天气均为用户明示且无候选关联时为 `false`——干净收尾，不再追问；仅当字段被自动补全（`confirmation.auto_filled_fields` 非空）、字段缺失或存在候选关联（`confirmation.pending_approval_candidates: true`）时为 `true`——展示 `confirmation_message`，但保存状态不变。
+3. **默认值顺口提、无需回复（Opt-Out）**：`confirmation.auto_filled_fields` 非空（或地点/天气未提供）时，在 4 行刊头（`ALFRED_ROLE.md` §7）展示实际记录的地点/天气，顺口带一句"默认先这样记，想改随时说"；不要求回复、不一次问多个问题。
+4. **候选关联仅 opt-in**：`confirmation.pending_approval_candidates` 为 `true` 时逐条列出候选链接并明示"不回复就默认不关联"；**沉默绝不视为同意**，仅当用户明确同意才运行 `life-index confirm --journal "<journal_path>" --approve-related "<候选 rel_path>"`。
+5. **用户纠正地点/天气（Correction Flow）**：**必须修改已保存的日志，绝不能重新 `write` 创建第二篇**——先 `life-index weather --location "XXX" --date <该日志日期 YYYY-MM-DD>` 获取新天气（显式离线：`LIFE_INDEX_NO_NET=1` 或 CLI 返回 `error.details.reason == "offline"` 时不得联网兜底，否则可由 Agent 手动联网查询），再 `life-index confirm --journal "<journal_path>" --location "XXX" --weather "新天气"`，或 `life-index edit --journal "<journal_path>" --set-location "XXX" --set-weather "新天气"`；指定日志原地更新，不创建第二篇 canonical journal。
+6. 详细流程与故障 fallback 见 [WEATHER_FLOW.md](references/WEATHER_FLOW.md)。
 
 ---
 
@@ -202,9 +203,9 @@ life-index fragment add --data '{"text":"用户刚说的话，一字不改"}'
 **触发条件按「高频记录热路径卡」正交分流（完整判尺见 [Alfred role playbook](references/ALFRED_ROLE.md) 第 3 节）；本节只管 `write` 工具执行规则（历史补记时 `date` 传目标历史日期 `YYYY-MM-DD`，工具自动归档至对应历史月份目录与附件目录）。**
 
 1. **解析意图**：title, content, date, topic；**提取元数据**：mood(1-3个)、tags、people、project（提取不到传空值如 `"people": []`）；**撰写摘要**：abstract ≤100字
-2. **调用工具**：`write` 包含所有必填字段（title/content/date/abstract/topic/mood/tags 必须有值）；完整字段表与类型运行 `life-index write --help` 查看；payload 很长时可用 `--data @entry.json`
+2. **调用工具**：`write` 包含所有必填字段（title/content/date/abstract/topic/mood/tags 必须有值）；完整字段表与类型运行 `life-index write --help` 查看；payload 很长时用 `--data @entry.json` 或 `--data-file <file>`（`write` / `search` / `timeline` 均支持 `--json` 输出稳定 envelope）
 3. **地点/天气/时间**：用户正文或照片中已明确提及的日期、具体小地点（区县/古镇/景点/地标）与天气感受均属用户明示事实，必须按 [WEATHER_FLOW.md](references/WEATHER_FLOW.md) 第一层 SOP 提取——具体小地点必保留并据常识补全 `<城市>, <国家>`（绝不粗化删掉小地点）；正文写明天气时阴晴以用户为准并归一化为标准天气词，同时照常查接口补齐气温（绝不用接口阴晴覆盖用户体感）。无正文地点线索时按 `当次/设备地点 → user_profile.md 常驻城市 → 省略交由 Core 回退` 顺序处理；trim 后非空参数为权威值，正文 marker 行保持普通原文
-4. **检查确认**（⚠️ 最常见错误：直接跳过）：`needs_confirmation` 为 true？→ 展示 `confirmation_message` → 等待用户"是否正确？"
+4. **检查确认（Save-First 条件位）**：`confirmation.persisted: true` 即已保存，先告诉用户"已保存"；`needs_confirmation` 为 `false`（地点与天气均为用户明示、无候选关联）→ 干净收尾；为 `true` → 按上方「天气与地点确认」第 3/4 条展示 `confirmation_message`（默认值无需回复、候选关联仅 opt-in）
 5. **澄清规则**：分不清"新写一篇"还是"修改已有日志"，或无法负责任地构造最小可写 payload → 先澄清，不得把缺失的用户意图留给工具运行时"猜"
 6. **失败与后续**：tool failure 不得假装已保存；`journal_commit.status == "complete"` 即已持久化（durable commit），即使后续步骤失败也绝不能再次 write 创建同一篇日志；`write_outcome="success_degraded"` 表示 journal 已 durable commit 但部分 side effects 降级——同样绝不重写，逐项按 `side_effects[].recovery_strategy` 恢复；write 成功但用户拒绝自动补全值 → 走上面的 Correction Flow，不得把已成功写入重新表述为"写入失败"；必须区分：未保存 / 已保存但待确认 / 已保存但存在降级 side effects；`write` 的 `needs_confirmation` / `index_status` / `side_effects_status` / `fts_row` / `mark_pending` / 附件处理计数运行 `life-index write --help` 查看权威解释
 7. **附件**：content 中的本地文件路径自动检测；单图 EXIF 探针用 `life-index attachment inspect <path> --json`（照片 EXIF 与历史补录分流见 [ALFRED_ROLE.md](references/ALFRED_ROLE.md) 第 3 节）；媒体交付用 `life-index attachment --help` 与 `life-index attachment media --help`（`attachment media <path> --variant thumbnail|preview|original`；GUI/backend 必须走该 CLI 契约，不直接读数据目录）
@@ -220,7 +221,7 @@ life-index fragment add --data '{"text":"用户刚说的话，一字不改"}'
 
 For the exact flag behavior of an installed command, run `life-index smart-search --help`.
 <!-- PLATFORM-SSOT:SYNTHESIZE-TRANSITION:END -->
-**结果条目的 `title` / `kind` / `display_label`**：检索类结果（`search` / `smart-search` / `timeline` / `on-this-day` / `journal list`）每个条目都带这三个字段。`title` 是文件所写的标题，无标题碎片为空字符串——**展示时改用 `display_label`**（标题、否则正文第一行的截断、否则文件名），**绝不把 `display_label` 写回文件当标题**。`kind` 由文件名决定（如 `"fragment"`）。结果文件带 note 区时另有 `matched_in`：值为 `"note"` 表示命中的词是批注，不是用户原话。
+**结果条目的 `title` / `kind` / `entry_kind` / `display_label`**：检索类结果（`search` / `smart-search` / `timeline` / `on-this-day` / `journal get` / `journal list`）每个条目都带这些字段。`title` 是文件所写的标题，无标题碎片为空字符串——**展示时改用 `display_label`**（标题、否则正文第一行的截断、否则文件名），**绝不把 `display_label` 写回文件当标题**。**判定一条文件是原始碎片还是结构化日志，以内容身份判别字段 `entry_kind` 为准**（`"fragment"` = `fragment add` 存的原话碎片；`"journal"` = `write` 写的结构化标题日志；其余值照文件种类）——它决定后续走 `fragment note`（`entry_kind == "fragment"`）还是 `edit`（`entry_kind == "journal"`）；旧 `kind` 只是文件名分类、仅向后兼容（碎片命名但并非 `fragment add` 落盘的旧结构化文件同样显示 `kind: fragment`，而 `entry_kind` 为 `journal`），不要拿它当判据。结果文件带 note 区时另有 `matched_in`：值为 `"note"` 表示命中的词是批注，不是用户原话。
 **执行约束**：使用 `smart-search` 时检查 `query_plan.sub_queries`、`query_plan.strategy` 与检索诊断，消费 `agent_instructions`、`answer_scaffold`、`filtered_results` 和 `evidence_pack`；只引用已返回或读取的来源；深度分析由宿主 agent 迭代调用 deterministic tools，不要叠加 `--synthesize` 请求工具侧合成。
 ### 工作流2.5: 聚合型自然语言查询
 
@@ -233,8 +234,8 @@ For the exact flag behavior of an installed command, run `life-index smart-searc
 2. **确认修改**：展示当前内容，明确修改范围；不清楚用户要 append、replace 还是 metadata update → 先澄清；听起来更像"新增一段人生记录" → 切回记录 vs 编辑澄清（新建默认录碎片，只有显式要求标题日志才走 `write`）
 3. **执行编辑**：`life-index edit`；edit tool 执行失败不得宣称修改已成功
 4. **如修改地点**：
-   - **结构化日志（`write` 生成，无 `kind: fragment`）**：必须同时更新 location 和 weather——先 `life-index weather --location "<新地点>" --date <该日志日期 YYYY-MM-DD>` 获取新天气；若失败，先确认当前未处于显式离线模式（未设置 `LIFE_INDEX_NO_NET=1` 且 CLI 未返回 `error.details.reason == "offline"`），非离线时才可由 Agent 手动联网查询后再一起更新（显式离线时不得联网兜底）；coupled-field prerequisite（如新地点对应天气）尚未解决时，不得把 edit 当作可安全执行；journal mutation 完成但 weather alignment 未完成时，诚实区分"编辑状态"和"字段语义对齐状态"
-   - **原始碎片（`kind: fragment`）**：`edit` 只允许事实字段 `--set-location` / `--set-date` / `--set-links`，**禁止传 `--set-weather` 或解释性字段**（会报 `E0505`）；location 修改不要求同步天气；若需更正原话/补充说明，改用 `life-index fragment note`；当天天气归每日整理稿（`digest`）处理
+   - **结构化日志（`write` 生成，无 `kind: fragment`）**（判定以 `entry_kind == "journal"` 为准，见工作流2）：必须同时更新 location 和 weather——先 `life-index weather --location "<新地点>" --date <该日志日期 YYYY-MM-DD>` 获取新天气；若失败，先确认当前未处于显式离线模式（未设置 `LIFE_INDEX_NO_NET=1` 且 CLI 未返回 `error.details.reason == "offline"`），非离线时才可由 Agent 手动联网查询后再一起更新（显式离线时不得联网兜底）；coupled-field prerequisite（如新地点对应天气）尚未解决时，不得把 edit 当作可安全执行；journal mutation 完成但 weather alignment 未完成时，诚实区分"编辑状态"和"字段语义对齐状态"
+   - **原始碎片（`kind: fragment`）**（判定以 `entry_kind == "fragment"` 为准）：`edit` 只允许事实字段 `--set-location` / `--set-date` / `--set-links`，**禁止传 `--set-weather` 或解释性字段**（会报 `E0505`）；location 修改不要求同步天气；若需更正原话/补充说明，改用 `life-index fragment note`；当天天气归每日整理稿（`digest`）处理
 5. **`E0202` fail-closed**：`edit` 返回 `E0202` 且 `details.reason` 为 `unreadable` / `not_round_trippable` / `content_key_in_frontmatter` / `no_frontmatter_block` 四种之一时，告诉用户是哪个文件、为什么（该 frontmatter 无法在不丢失内容的前提下重写）；**不要重试，也不要改用其它方式修复该文件**，除非用户明确要求（运行 `life-index edit --help` 查看重写边界规则）
 6. **补挂附件（仅结构化日志）**：用户事后提供本地文件/PDF/图片路径时，用 `life-index edit --journal "<journal_path>" --add-attachment "<local_path>"`（可重复）原地归档至 `attachments/YYYY/MM/`；摘除错误引用用 `--remove-attachment "<ref>"`（不删盘），孤儿/坏附件隔离与还原走 `life-index maintenance audit --json` → `maintenance repair --issue-id <id> --ack --apply` / `maintenance restore`；原始碎片不可编辑附件（报 `E0505`），按工作流 1 用带 `reply_to` 的碎片归档。
 

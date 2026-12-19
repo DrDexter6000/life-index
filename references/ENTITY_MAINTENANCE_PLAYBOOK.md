@@ -104,6 +104,29 @@ only for a relationship item that came from the review queue. Pass the queue
 `REVIEW_ITEM_ID` through `--id` and the payload entity through `--source-id`.
 Do not wait for the user to ask why the graph was not updated.
 
+**`--relation` 合法值随版本演进，绝不凭记忆硬编码关系清单**（canonical 集合已含
+`caregiver_of`、`neighbor_of`、`employed_by` 等，别名会自动归一到 canonical 值）：
+写前先运行 `life-index entity maintain --help`，它的帮助文本动态列出全部当前
+canonical `--relation` 值——以该清单为准。
+
+## Update Attributes (属性修订)
+
+User-stated attribute facts (address, contact details, notes) go through the
+deterministic primitive — never through direct file edits:
+
+1. Preview:
+   `life-index entity maintain --update-attributes --id ENTITY_ID --attributes '{"street": "...", "notes": "..."}' --remove-attributes old_key --preview --json`
+   (`--attributes` takes an inline JSON object or `@file.json`;
+   `--remove-attributes` repeats per key or accepts comma-separated keys;
+   either one alone is enough.)
+2. Restate the diff to the user, then apply after confirmation:
+   `life-index entity maintain --update-attributes --id ENTITY_ID --attributes '{...}' --apply --backup --json`
+   (`--preview` never mutates `entity_graph.yaml`; `--backup` is optional for
+   this operation but recommended.)
+3. The self-anchor keys (`self`, `self_source`, `self_created_at`) are refused —
+   they belong to `life-index entity --set-self` / `life-index entity --unset-self`,
+   not to this primitive.
+
 ### Queue-external observations (队列外观察义务)
 
 While writing journals or reading evidence, a new name or relationship clue is

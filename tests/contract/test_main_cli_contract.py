@@ -43,6 +43,7 @@ STABLE_COMMANDS = {
     "verify",
     "backup",
     "health",
+    "maintenance",
 }
 
 # Secondary section printed only by `--help-all` / `help --all`.
@@ -51,7 +52,6 @@ FULL_HELP_ONLY_COMMANDS = {
     "sync-skill",
     "upgrade",
     "migrate",
-    "maintenance",
     "version",
     "confirm",
     "abstract",
@@ -73,8 +73,7 @@ NOISE_COMMANDS = {
 }
 
 HELP_ALL_HINT = (
-    "Run 'life-index --help-all' to list onboarding, maintenance, "
-    "compatibility aliases, and eval commands."
+    "Run 'life-index --help-all' to list onboarding, compatibility aliases, and eval commands."
 )
 
 
@@ -271,8 +270,13 @@ class TestHelpSurface:
         )
         assert "Advanced primitives appendix:" in result.stdout
         assert "Advanced compatibility / high-risk primitives:" not in result.stdout
+        # Retired top-level flags must never reappear as entity flags; match
+        # token-exactly so the legitimate `maintain --update-attributes`
+        # primitive does not trip the retired `--update` check.
         for retired_flag in ("--seed", "--merge", "--update"):
-            assert retired_flag not in result.stdout
+            assert (
+                re.search(rf"{re.escape(retired_flag)}(?![\w-])", result.stdout) is None
+            ), f"retired top-level flag resurfaced: {retired_flag}"
         assert "  --delete" not in result.stdout
         assert "[--delete]" not in result.stdout
 

@@ -652,8 +652,12 @@ relationships:
 
 ```bash
 life-index write --data '<json>'
+life-index write --data-file '<payload.json>'
 python -m tools.write_journal --data '<json>'
 ```
+
+- `--data` 接受内联 JSON、`@entry.json`（从文件读）与 `-`（stdin）；`--data-file <path>` 从 UTF-8 JSON 文件读取 payload，三者等价
+- `write` 支持 `--json` 输出稳定 envelope（`search` / `timeline` 同样支持 `--json`）
 
 ### 参数
 
@@ -674,7 +678,7 @@ python -m tools.write_journal --data '<json>'
 | related_entries | array | ❌ | [] | 关联日志相对路径（如 `Journals/2026/03/xxx.md`） |
 | attachments | array | ❌ | [] | 附件列表；输入阶段支持本地路径自动检测，也支持显式对象输入；写入后以 frontmatter `attachments` 作为唯一 SSOT |
 
-> 离线模式：设置 `LIFE_INDEX_NO_NET=1`（自动化测试与本地门禁默认设置它）时，`write` 不发起天气自动查询，`weather_auto_filled` 为 `false`，日志正常写入并进入既有的天气确认流程。未设置该变量时行为完全不变。
+> 离线模式：设置 `LIFE_INDEX_NO_NET=1`（自动化测试与本地门禁默认设置它）时，`write` 不发起天气自动查询，`weather_auto_filled` 为 `false`，日志照常 durable 写入（`confirmation.persisted: true`，`weather` 留空），按 Save-First 确认语义展示；未设置该变量时行为完全不变。
 
 ### 附件对象格式
 
@@ -787,7 +791,10 @@ python -m tools.write_journal --data '<json>'
     "weather": "Sunny 25°C",
     "related_candidates": [],
     "journal_path": "C:/Users/.../Documents/Life-Index/Journals/2026/03/life-index_2026-03-10_001.md",
-    "supports_related_entry_approval": true
+    "supports_related_entry_approval": true,
+    "persisted": true,
+    "auto_filled_fields": ["weather"],
+    "pending_approval_candidates": false
   },
   "related_candidates": [],
   "new_entities_detected": [],
@@ -847,14 +854,16 @@ day digest）。会成为 frontmatter 键的 payload 键（除 `content` 与 `_`
 - `location` / `weather` 取 `null` 或纯空白时视同**未提供**：`prepare_journal_metadata()` 绝不把 `str(None)` 当值——`field_sources` 不会出现 `"None"` 值或虚假的 `"user"` 来源；最终地点解析为空时，`field_sources`（在 `write_journal()` 内经副本）也不保留任何过期的 `location` 键，调用方自己的字典不被改动
 - Core 不解析正文中的 `地点` / `位置` / `location` / `天气` / `weather` marker 行来覆盖或补充字段；这些行始终作为普通正文逐字保留
 
-### 写入与确认语义
+### 写入与确认语义（Save-First：保存与确认解耦）
 
-- `needs_confirmation` 应视为当前写入协议中的正常后续步骤，而不是可忽略的偶发分支
-- 任何 `success: true` 的写入结果都必须进入地点确认环节；Agent / Web 不得自行判断“这次可以不问”
+- **保存永远先行且独立成立**：`journal_commit.status == "complete"` 即日志 durable 保存，`confirmation.persisted` 固定为 `true`；任何确认环节都不改变保存状态，调用方对用户永远先表述"已保存"，绝不把保存说成"待确认后才生效"
+- **`needs_confirmation` 是条件位，不是常态门槛**：仅当地点/天气被自动补全（`confirmation.auto_filled_fields` 非空）、对应字段缺失/为空，或存在候选关联（`confirmation.pending_approval_candidates: true`）时为 `true`；用户明示地点与天气且无候选关联时为 `false`——本次写入无需任何后续确认回复，调用方干净收尾
+- **默认值按 opt-out 处理**：`confirmation.auto_filled_fields` 列出本次未经用户提供的字段（`"location"` / `"weather"`）；展示 `confirmation_message`（内含实际记录值与"无需专门回复确认"措辞）即可，不要求用户回复；用户事后要求修改时走 correction flow
+- **候选关联仅 opt-in**：`confirmation.pending_approval_candidates` 为 `true` 时，`related_candidates` 只在用户显式批准后才写回 `related_entries`；沉默绝不视为同意，不得替用户默认批准
 - Host Agent / GUI 已提交的非空结构化地点和天气优先级最高；默认地点与自动天气查询只处理对应的缺失字段
-- `location_auto_filled` 用于解释地点来源，不再作为是否执行确认环节的决策条件
-- 如果用户要求修正地点/天气，后续应进入 correction flow，而不是把原写入描述为失败
-- `confirmation` 是 machine-readable 的确认载荷；`confirmation_message` 是面向人类的展示文本
+- `location_auto_filled` / `weather_auto_filled` 用于解释字段来源；确认环节的决策字段是 `confirmation.auto_filled_fields` / `confirmation.pending_approval_candidates`
+- 如果用户要求修正地点/天气，后续应进入 correction flow（`confirm` / `edit` 原地更新已保存日志），而不是把原写入描述为失败
+- `confirmation` 是 machine-readable 的确认载荷；`confirmation_message` 是面向人类的展示文本，首行即"日志已正式落盘保存至：..."（Save-First 措辞由工具生成）
 - `confirmation.supports_related_entry_approval: true` 表示调用方可在确认阶段直接批准候选 `related_candidates` 并写回 `related_entries`
 - `related_candidates[*].rel_path` 是候选日志的稳定关联键；`candidate_id` 是写入响应内的展示/兼容 ID，不应在丢失写入时确认快照后重新计算使用
 
@@ -863,7 +872,7 @@ day digest）。会成为 frontmatter 键的 payload 键（除 `content` 与 `_`
 | 字段 | 值 | 含义 | 调用方行为 |
 |:---|:---:|:---|:---|
 | `success` | true/false | 日志是否成功写入 | false → 告知用户写入失败 |
-| `needs_confirmation` | true/false | 是否需要用户确认地点/天气 | true → 展示确认信息，等待用户回复 |
+| `needs_confirmation` | true/false | 是否还有需要用户知晓/处理的后续事项（自动补全默认值、缺失字段或候选关联）；明示地点+天气且无候选时为 false | false → 干净收尾，无需回复；true → 展示 `confirmation_message`（默认值无需回复、候选关联仅 opt-in），保存状态不变 |
 | `index_status` | complete/degraded/not_started | 索引更新状态 | degraded → 告知用户“已保存，但搜索可能暂时找不到” |
 | `side_effects_status` | complete/degraded/not_started | 附件/摘要等副作用状态 | degraded → 告知用户“已保存，但部分信息未更新” |
 | `side_effects` | array | 唯一执行记录序列；每项含 `name/phase/status/blocking`，失败项另含 `error/recovery_strategy` | 以 `journal_commit` 判断核心日志是否已 durable；只修复失败步骤，不重复写 journal |
@@ -1002,7 +1011,7 @@ python -m tools.write_journal confirm --journal "Journals/2026/03/life-index_202
 ### 写入成功 / 降级 / 修复语义
 
 - `side_effects` 中 `journal_commit.status == "complete"` 是核心 journal 已 durable saved 的唯一执行事实；`journal_path` 保持为兼容字段
-- `needs_confirmation: true` 表示“写入成功但仍需确认/修正”，**不等于写入失败**
+- `needs_confirmation: true` 表示“写入成功，仍有默认值/缺失字段/候选关联需要用户知晓或修正”，**不等于写入失败**；`false` 表示地点与天气均为用户明示且无候选关联，无需任何确认回复
 - journal commit 后的索引、摘要、metadata、pending、Index B 或候选池失败，应报告为“已保存，但仍有后续修复或可见性问题”；执行对应 `recovery_strategy`，只修复失败步骤，绝不得重试 journal write 或重复调用 write 创建同一篇日志
 - Agent 必须保留这三种区别：
   1. 写入失败
@@ -1016,7 +1025,7 @@ python -m tools.write_journal confirm --journal "Journals/2026/03/life-index_202
 | 值 | 含义 | Agent 应做什么 |
 |---|---|---|
 | `success` | 全部完成 | 告知用户成功 |
-| `success_pending_confirmation` | 日志已保存，地点/天气待确认 | 展示 `confirmation_message` 并等待用户回复 |
+| `success_pending_confirmation` | 日志已保存，仍有默认值/缺失字段/候选关联待用户知晓 | 展示 `confirmation_message`；默认值无需回复，候选关联仅 opt-in，保存已完成 |
 | `success_degraded` | 日志已保存，但索引/附件等后续操作部分失败 | 告知用户已保存但存在降级，建议后续修复 |
 | `failed` | 写入失败 | 查看 `error` 字段的 `recovery_strategy` 决定下一步 |
 
@@ -2672,6 +2681,17 @@ digest 携带的 `id` **不能**通过它解析，`--path` 也不服务 digest�
 `title` 是文件所写的标题，无标题 fragment 为空字符串（不是占位符）；展示时
 用 `display_label`（规则见 `docs/ARCHITECTURE.md` 的*条目标签规则*一节），`kind` 是文件名
 种类（如 `"fragment"`）。
+
+**`entry_kind`（内容身份判别，additive）**：`journal get` / `journal list` /
+`search`（parsed metadata 与 content 路径）/ `timeline` / `on-this-day` 的条目另带
+`entry_kind`，它是"原始碎片 vs 结构化日志"的权威判别字段：`"fragment"` = 经
+`fragment add` 落盘的新形态原话碎片；`"journal"` = 结构化标题日志（`write` 生成，
+或碎片命名但 frontmatter 无合法碎片身份的旧文件）；其余值（`digest` 等）照文件
+种类。调用方据此分流后续操作——`entry_kind == "fragment"` 走 `fragment note`
+更正、`entry_kind == "journal"` 走 `edit`。旧 `kind` 字段保持纯文件名分类不变、
+仅作向后兼容（它可能把旧结构化文件也标成 `"fragment"`），不得再单独作为
+内容身份判据。拿不到 frontmatter 的表面（如 FTS 索引行结果）保持旧 shape
+（不带 `entry_kind`），绝不猜测。
 
 ### 错误行为
 

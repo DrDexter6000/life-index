@@ -46,11 +46,21 @@ life-index fragment add --data-file fragment.json   # Windows 推荐：UTF-8 文
 4. **重试安全**：带 `source.channel` + `source.message_id` 重发同一句话会返回
    `deduplicated: true`（什么都不写）；同键不同正文返回 `E0206` 键冲突——
    此时不要重试，按 `details.existing` 处理。识别窗口是归档 `date`（省略时为
-   `expressed_at` 墙钟）所在的一个日历月（含相邻月）。
+   `expressed_at` 墙钟）所在的一个日历月（含相邻月）。**同键重发但这次带了新的
+   本地附件时**，去重仍不落库、但响应会诚实点名：`unapplied_attachments_count > 0`、
+   `unapplied_attachments`（来源路径列表）与 `dedupe_warning`（去重绝不改动已存
+   碎片；此时响应自动放弃 `--compact` 精简、回全量诊断）——把这些新附件路径如实
+   告诉用户，按"原话另记一条带 `reply_to` 的碎片"归档附件，绝不当成已保存。
 5. **读回**：用返回的 `rel_path` 执行 `journal get --path <rel_path>`（或用
    `journal get --id <id>`）；返回的 `id` 是这条碎片的持久身份，文件移动或改名
    后仍可取回，供以后 `reply_to` 引用。带更正 note 的碎片：
-   `content` 始终是原话，`notes` 数组单独给出每条更正。
+   `content` 始终是原话，`notes` 数组单独给出每条更正。读回与检索条目
+   （`journal get` / `journal list` / `search` / `timeline` / `on-this-day`）另带
+   **内容身份判别字段 `entry_kind`**：`"fragment"` = 本 playbook 存的原话碎片，
+   `"journal"` = `write` 写的结构化标题日志——判断"这是碎片还是日志"、决定用
+   `fragment note`（`entry_kind == "fragment"`）还是 `edit`（`entry_kind == "journal"`）
+   一律以它为准；旧 `kind` 字段只是文件名分类、仅向后兼容（碎片命名的旧结构化
+   文件也显示 `kind: fragment`），不要拿它当判据。
 6. **意图分流（唯一权威）**：涉及 `fragment add` 与 `write` 的意图判断（含显式写日志与历史日期补记）时，**必须先读并按 [Alfred role playbook](ALFRED_ROLE.md) 第 3 节唯一判尺执行**，本手册不重复定义分流条件。
 
 ## 回答对话里的问题（reply_to 的 prompt 形式）

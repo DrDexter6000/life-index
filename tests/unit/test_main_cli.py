@@ -472,13 +472,13 @@ class TestTieredUsage:
         "verify",
         "backup",
         "health",
+        "maintenance",
     )
     SECONDARY_COMMANDS = (
         "bootstrap",
         "sync-skill",
         "upgrade",
         "migrate",
-        "maintenance",
         "version",
         "confirm",
         "abstract",

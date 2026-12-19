@@ -230,8 +230,9 @@ def print_usage(show_all: bool = False) -> None:
     """Print usage information.
 
     The default listing is the focused host-agent menu (core daily, analysis,
-    and integrity commands). ``show_all=True`` (``--help-all`` / ``help --all``)
-    adds onboarding, maintenance, compatibility aliases, and eval commands.
+    and integrity commands, including the maintenance cycle).
+    ``show_all=True`` (``--help-all`` / ``help --all``) adds onboarding,
+    compatibility aliases, and eval commands.
     """
     print("Usage: life-index <command> [options]")
     print("       python -m tools <command> [options]")
@@ -267,16 +268,16 @@ def print_usage(show_all: bool = False) -> None:
     print("  health    Check installation health")
     print("            --data-audit  Summarize Data Doctor audit and next steps")
     print("            --cache-audit  Read-only cache version audit (JSON)")
+    print("  maintenance  Run maintenance cycle (audit / repair / restore)")
     print()
     print("Run 'life-index <command> --help' for details on a specific command.")
     if show_all:
         print()
-        print("Onboarding, maintenance, compatibility aliases, and eval:")
+        print("Onboarding, compatibility aliases, and eval:")
         print("  bootstrap  Detect install/data state and route onboarding (read-only)")
         print("  sync-skill  Synchronize SKILL.md and references into host skill directory")
         print("  upgrade   Plan/apply deterministic host-agent CLI upgrade steps")
         print("  migrate   Schema migration tool")
-        print("  maintenance  Run maintenance cycle (dry-run health checks)")
         print("  version   Show package and bootstrap manifest version info")
         print("  confirm   Apply write confirmation updates")
         print("  abstract        Alias for generate-index")
@@ -287,7 +288,7 @@ def print_usage(show_all: bool = False) -> None:
         print("  entity-graph-eval  Run graph ablation evaluation")
     else:
         print(
-            "Run 'life-index --help-all' to list onboarding, maintenance, "
+            "Run 'life-index --help-all' to list onboarding, "
             "compatibility aliases, and eval commands."
         )
     print()
