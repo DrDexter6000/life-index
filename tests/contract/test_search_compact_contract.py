@@ -206,6 +206,7 @@ def test_default_cli_search_output_is_unchanged(isolated_data_dir: Path) -> None
     assert "search_rank" in merged_item and "final_score" in merged_item
 
 
+@pytest.mark.usefixtures("optional_mcp_sdk")
 def test_default_mcp_search_output_is_unchanged(isolated_data_dir: Path) -> None:
     """The MCP search tool still returns the full envelope on the default path."""
     from tools.host_agent_channel.dispatcher import dispatch
@@ -430,6 +431,7 @@ def test_read_top_cli_run_keeps_the_full_envelope(isolated_data_dir: Path) -> No
 # ── CLI / channel / MCP compact parity ──────────────────────────────────────
 
 
+@pytest.mark.usefixtures("optional_mcp_sdk")
 def test_cli_compact_matches_channel_and_mcp_compact_payloads(
     isolated_data_dir: Path,
 ) -> None:
@@ -452,6 +454,7 @@ def test_cli_compact_matches_channel_and_mcp_compact_payloads(
     assert "\n" not in mcp_text
 
 
+@pytest.mark.usefixtures("optional_mcp_sdk")
 def test_mcp_compact_json_is_single_line_and_significantly_smaller(
     isolated_data_dir: Path,
 ) -> None:
