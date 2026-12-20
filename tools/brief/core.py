@@ -234,6 +234,9 @@ def _scan_month(
         if entry_date is None:
             continue
         metadata = parse_journal_file(path)
+        if "_error" in metadata:
+            unreadable.append(rel_path_of(path))
+            continue
         indexable = normalize_indexable_metadata(metadata) or empty_indexable_metadata()
         entries.append(
             {
@@ -437,9 +440,10 @@ def run_brief(view: str = "session", date_str: str | None = None) -> dict[str, A
             {"field": "view", "value": view},
             "pass --view session or --view day",
         )
+    now = _now()
     target: date
     if date_str is None:
-        target = _now().date()
+        target = now.date()
     else:
         try:
             target = date.fromisoformat(parse_calendar_day(date_str, field="date"))
@@ -451,7 +455,6 @@ def run_brief(view: str = "session", date_str: str | None = None) -> dict[str, A
                 "pass --date as a real calendar day in YYYY-MM-DD form",
             )
 
-    now = _now()
     steward, profile, sections_error = _session_sections()
     if sections_error is not None:
         return sections_error

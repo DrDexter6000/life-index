@@ -728,3 +728,18 @@ class TestCliSurface:
         assert "Strictly read-only" in result.stdout
         assert "life-index brief" in result.stdout
         assert "--view" in result.stdout
+
+    def test_unreadable_file_in_recent_7_days_marks_scan_incomplete(self, sandbox):
+        from tools.brief.core import run_brief
+
+        bad_file = sandbox / "Journals" / "2026" / "03" / "life-index_2026-03-08_001.md"
+        bad_file.parent.mkdir(parents=True, exist_ok=True)
+        bad_file.write_bytes(b"\xff\xfe\xfd")
+
+        result = run_brief(view="day", date_str="2026-03-08")
+
+        assert result["success"] is True
+        recent = result["recent_7_days"]
+        assert recent["scan_complete"] is False
+        assert "Journals/2026/03/life-index_2026-03-08_001.md" in recent["unreadable_paths"]
+        assert recent["entries"] == []
