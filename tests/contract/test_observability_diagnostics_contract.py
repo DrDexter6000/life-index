@@ -322,6 +322,19 @@ class TestSmartSearchExplainDiagnostics:
 # ── Index --explain contract ──
 
 
+def _mock_index_b_refresh():
+    """Patch the CLI's Index B refresh so contract tests never scan real data."""
+    return patch(
+        "tools.build_index.__main__._refresh_index_b_for_index_cli",
+        side_effect=lambda *, incremental: {
+            "success": True,
+            "fresh": True,
+            "artifact": "index-b",
+            "incremental": incremental,
+        },
+    )
+
+
 class TestIndexExplainDiagnostics:
     """``index --explain`` output contains deterministic diagnostics."""
 
@@ -348,16 +361,17 @@ class TestIndexExplainDiagnostics:
                     "tools.build_index.__main__.get_cache_stats",
                     return_value={"total_entries": 42, "rebuild_hint": ""},
                 ):
-                    with patch(
-                        "builtins.print",
-                        side_effect=lambda *a, **kw: captured.write(str(a[0])) if a else None,
-                    ):
-                        from tools.build_index.__main__ import main
+                    with _mock_index_b_refresh():
+                        with patch(
+                            "builtins.print",
+                            side_effect=lambda *a, **kw: captured.write(str(a[0])) if a else None,
+                        ):
+                            from tools.build_index.__main__ import main
 
-                        try:
-                            main()
-                        except SystemExit:
-                            pass
+                            try:
+                                main()
+                            except SystemExit:
+                                pass
 
         result = json.loads(captured.getvalue())
         assert "diagnostics" in result, "explain output missing diagnostics"
@@ -385,16 +399,17 @@ class TestIndexExplainDiagnostics:
                 "tools.build_index.__main__.build_all",
                 return_value=mock_build_result,
             ):
-                with patch(
-                    "builtins.print",
-                    side_effect=lambda *a, **kw: captured.write(str(a[0])) if a else None,
-                ):
-                    from tools.build_index.__main__ import main
+                with _mock_index_b_refresh():
+                    with patch(
+                        "builtins.print",
+                        side_effect=lambda *a, **kw: captured.write(str(a[0])) if a else None,
+                    ):
+                        from tools.build_index.__main__ import main
 
-                    try:
-                        main()
-                    except SystemExit:
-                        pass
+                        try:
+                            main()
+                        except SystemExit:
+                            pass
 
         result = json.loads(captured.getvalue())
         assert "diagnostics" not in result
@@ -430,16 +445,17 @@ class TestIndexExplainDiagnostics:
                     "tools.build_index.__main__.get_cache_stats",
                     return_value={"total_entries": 0, "rebuild_hint": ""},
                 ):
-                    with patch(
-                        "builtins.print",
-                        side_effect=lambda *a, **kw: captured.write(str(a[0])) if a else None,
-                    ):
-                        from tools.build_index.__main__ import main
+                    with _mock_index_b_refresh():
+                        with patch(
+                            "builtins.print",
+                            side_effect=lambda *a, **kw: captured.write(str(a[0])) if a else None,
+                        ):
+                            from tools.build_index.__main__ import main
 
-                        try:
-                            main()
-                        except SystemExit:
-                            pass
+                            try:
+                                main()
+                            except SystemExit:
+                                pass
 
         result = json.loads(captured.getvalue())
         assert "diagnostics" in result

@@ -111,5 +111,6 @@ def test_rebuild_returns_report_with_correct_counts(
         "root_index_rebuilt": True,
         "by_topic_pages_changed": 0,
         "by_topic_links_dropped": 0,
+        "by_topic_links_upserted": 3,
         "errors": [],
     }

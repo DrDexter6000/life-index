@@ -624,11 +624,11 @@ class TestHealthCheckIndexTree:
         assert payload["data"]["status"] != "unhealthy"
 
         it_check = next(c for c in payload["data"]["checks"] if c["name"] == "index_tree")
-        assert it_check["status"] in ("warning", "info")
+        # Index B health is never critical: an out-of-scope archive is "ok"
+        # (empty tree), a stale one is a warning, a check error is "info".
+        assert it_check["status"] in ("ok", "warning", "info")
 
-    def test_index_tree_issue_suggests_runnable_generate_all_months_command(
-        self, tmp_path, monkeypatch
-    ):
+    def test_index_tree_issue_suggests_runnable_index_command(self, tmp_path, monkeypatch):
         from tools import health as health_mod
 
         data_dir = tmp_path / "life-index-data"
@@ -643,11 +643,38 @@ class TestHealthCheckIndexTree:
         check = health_mod._check_index_tree()
 
         assert check["status"] == "warning"
-        assert check["suggested_command"] == "life-index generate-index --all-months"
+        assert check["suggested_command"] == "life-index index"
         assert check["side_effect"] == "write"
         assert "derived" in check["side_effect_note"]
-        assert "life-index generate-index --all-months" in check["issue"]
-        assert "run 'life-index generate-index'" not in check["issue"]
+        assert "life-index index" in check["issue"]
+
+    def test_index_tree_health_ok_when_index_b_fresh_despite_legacy_index_absent(
+        self, tmp_path, monkeypatch
+    ):
+        """Index B freshness is the health truth: legacy Index A is not consulted."""
+        import tools.build_index.__main__ as index_cli
+
+        from tools import health as health_mod
+
+        data_dir = tmp_path / "life-index-data"
+        journal_dir = data_dir / "Journals" / "2026" / "03"
+        journal_dir.mkdir(parents=True)
+        (journal_dir / "life-index_2026-03-14_001.md").write_text(
+            "---\ndate: 2026-03-14\ntitle: Test\n---\n\n# Test\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(data_dir))
+
+        # `life-index index` refreshes Index B (never legacy index_YYYY-MM.md).
+        monkeypatch.setattr("sys.argv", ["life-index-index", "--json"])
+        index_cli.main()
+
+        assert not (journal_dir / "index_2026-03.md").exists()
+        check = health_mod._check_index_tree()
+        assert check["status"] == "ok"
+        assert check["freshness_status"] == "all_fresh"
+        assert check["suggested_command"] is None
+        assert check["issues"] == []
 
     def test_health_help_does_not_run_health_checks(self, monkeypatch, capsys):
         """health --help must return usage text before running detectors/checks."""

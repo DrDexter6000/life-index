@@ -1092,10 +1092,17 @@ class TestDeletedDigestClearsGeneratedIndexes:
 
         assert monthly["success"] is True
         assert monthly["updated"] is True
-        assert not month_index.exists(), "an obsolete empty index is removed cleanly"
+        assert month_index.exists(), "an obsolete empty index is preserved, never unlinked"
+        month_content = month_index.read_text(encoding="utf-8")
+        assert "entries: 0" in month_content
+        assert "digests: 0" in month_content
+        assert "digest_2026-04-01.md" not in month_content
         assert yearly["success"] is True
         year_index = journals_dir / "2026" / "index_2026.md"
-        assert not year_index.exists()
+        assert year_index.exists(), "an obsolete year index is preserved, never unlinked"
+        year_content = year_index.read_text(encoding="utf-8")
+        assert "entries: 0" in year_content
+        assert "digests: 0" in year_content
         assert "digest_2026-04-01.md" not in "".join(
             path.read_text(encoding="utf-8") for path in journals_dir.rglob("index_*.md")
         )
@@ -1113,7 +1120,10 @@ class TestDeletedDigestClearsGeneratedIndexes:
         report = rebuild_index_tree()
 
         assert report["errors"] == []
-        assert not month_index.exists()
+        assert month_index.exists(), "the obsolete month index is preserved, never unlinked"
+        content = month_index.read_text(encoding="utf-8")
+        assert "entries: 0" in content
+        assert "digest_2026-04-01.md" not in content
 
     def test_clearing_keeps_a_user_written_review_body(self, sandbox: Path) -> None:
         from tools.generate_index import generate_monthly_index
@@ -1129,6 +1139,7 @@ class TestDeletedDigestClearsGeneratedIndexes:
         result = generate_monthly_index(2026, 4)
 
         assert result["success"] is True
+        assert month_index.exists()
         content = month_index.read_text(encoding="utf-8")
         assert review in content
         assert "digests: 0" in content
@@ -1216,4 +1227,8 @@ class TestDeletedDigestClearsGeneratedIndexes:
         res = generate_root_index()
         assert res["success"] is True
         assert res["updated"] is True
-        assert not root_index.exists()
+        assert root_index.exists(), "the root index is preserved, never unlinked"
+        content = root_index.read_text(encoding="utf-8")
+        assert "total_entries: 0" in content
+        assert "[2026](Journals/2026/index_2026.md)" not in content
+        assert "digest_2026-04-01.md" not in content

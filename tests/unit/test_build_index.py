@@ -3,6 +3,8 @@
 Unit tests for tools/build_index/__init__.py
 """
 
+import json
+
 import pytest
 from pathlib import Path
 from unittest.mock import patch, MagicMock
@@ -345,11 +347,23 @@ class TestBuildAll:
 class TestIndexCliNonBlockingDefault:
     """CLI-level contract for onboarding-safe index defaults."""
 
+    @staticmethod
+    def _fake_index_b_refresh(recorder: list | None = None):
+        """An Index B refresh mock so CLI tests never scan real user data."""
+
+        def fake_refresh(*, incremental: bool) -> dict:
+            if recorder is not None:
+                recorder.append(incremental)
+            return {"success": True, "fresh": True, "artifact": "index-b"}
+
+        return fake_refresh
+
     def test_index_cli_default_uses_fts_only_without_background(self, monkeypatch, capsys):
         import tools.build_index.__main__ as index_cli
 
         monkeypatch.delenv("LIFE_INDEX_INDEX_FTS_ONLY", raising=False)
         calls: list[dict[str, object]] = []
+        index_b_calls: list[bool] = []
 
         def fake_build_all(**kwargs):
             calls.append(kwargs)
@@ -363,18 +377,27 @@ class TestIndexCliNonBlockingDefault:
 
         monkeypatch.setattr("sys.argv", ["life-index-index", "--json"])
         monkeypatch.setattr(index_cli, "build_all", fake_build_all)
+        monkeypatch.setattr(
+            index_cli,
+            "_refresh_index_b_for_index_cli",
+            self._fake_index_b_refresh(index_b_calls),
+        )
         monkeypatch.setattr(index_cli, "ensure_dirs", lambda: None)
         index_cli.main()
 
-        payload = capsys.readouterr().out
+        payload = json.loads(capsys.readouterr().out)
         assert calls == [{"incremental": True, "fts_only": True, "vec_only": False}]
-        assert '"semantic_status": "disabled"' in payload
+        assert payload["semantic_status"] == "disabled"
+        assert index_b_calls == [True], "the default run also refreshes Index B"
+        assert payload["index_b"]["success"] is True
+        assert payload["success"] is True
 
     def test_index_cli_fts_only_does_not_start_background(self, monkeypatch, capsys):
         import tools.build_index.__main__ as index_cli
 
         monkeypatch.delenv("LIFE_INDEX_INDEX_FTS_ONLY", raising=False)
         started = {"called": False}
+        index_b_calls: list[bool] = []
 
         def fake_build_all(**kwargs):
             return {
@@ -391,6 +414,11 @@ class TestIndexCliNonBlockingDefault:
 
         monkeypatch.setattr("sys.argv", ["life-index-index", "--fts-only", "--json"])
         monkeypatch.setattr(index_cli, "build_all", fake_build_all)
+        monkeypatch.setattr(
+            index_cli,
+            "_refresh_index_b_for_index_cli",
+            self._fake_index_b_refresh(index_b_calls),
+        )
         monkeypatch.setattr(index_cli, "ensure_dirs", lambda: None)
         monkeypatch.setattr(
             index_cli,
@@ -401,9 +429,11 @@ class TestIndexCliNonBlockingDefault:
 
         index_cli.main()
 
-        payload = capsys.readouterr().out
+        payload = json.loads(capsys.readouterr().out)
         assert started["called"] is False
-        assert '"semantic_status": "disabled"' in payload
+        assert index_b_calls == [], "--fts-only skips the Index B refresh entirely"
+        assert "index_b" not in payload
+        assert payload["semantic_status"] == "disabled"
 
     def test_index_cli_env_fts_only_does_not_start_background(self, monkeypatch, capsys):
         import tools.build_index.__main__ as index_cli
@@ -426,6 +456,11 @@ class TestIndexCliNonBlockingDefault:
         monkeypatch.setenv("LIFE_INDEX_INDEX_FTS_ONLY", "1")
         monkeypatch.setattr("sys.argv", ["life-index-index", "--json"])
         monkeypatch.setattr(index_cli, "build_all", fake_build_all)
+        monkeypatch.setattr(
+            index_cli,
+            "_refresh_index_b_for_index_cli",
+            self._fake_index_b_refresh(),
+        )
         monkeypatch.setattr(index_cli, "ensure_dirs", lambda: None)
         monkeypatch.setattr(
             index_cli,
@@ -439,6 +474,44 @@ class TestIndexCliNonBlockingDefault:
         payload = capsys.readouterr().out
         assert started["called"] is False
         assert '"semantic_status": "disabled"' in payload
+
+    def test_index_cli_index_b_failure_fails_json_run_with_exit_1(self, monkeypatch, capsys):
+        """An Index B refresh failure must fail the run and exit non-zero."""
+        import tools.build_index.__main__ as index_cli
+
+        monkeypatch.delenv("LIFE_INDEX_INDEX_FTS_ONLY", raising=False)
+
+        def fake_build_all(**kwargs):
+            return {
+                "success": True,
+                "fts": {"success": True, "duration_seconds": 0.01},
+                "vector": None,
+                "semantic_status": "disabled",
+                "duration_seconds": 0.01,
+            }
+
+        def failing_refresh(*, incremental: bool) -> dict:
+            return {
+                "success": False,
+                "fresh": False,
+                "artifact": "index-b",
+                "error": "simulated index-b failure",
+                "recovery": "life-index index-tree materialize --json",
+            }
+
+        monkeypatch.setattr("sys.argv", ["life-index-index", "--json"])
+        monkeypatch.setattr(index_cli, "build_all", fake_build_all)
+        monkeypatch.setattr(index_cli, "_refresh_index_b_for_index_cli", failing_refresh)
+        monkeypatch.setattr(index_cli, "ensure_dirs", lambda: None)
+
+        with pytest.raises(SystemExit) as exc_info:
+            index_cli.main()
+
+        assert exc_info.value.code == 1
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["success"] is False
+        assert payload["index_b"]["success"] is False
+        assert any("index-tree materialize" in warning for warning in payload.get("warnings", []))
 
 
 class TestShowStats:

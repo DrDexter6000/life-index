@@ -3,9 +3,12 @@
 
 from __future__ import annotations
 
+import contextlib
+import os
 import re
 import hashlib
 import json
+import uuid
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
@@ -595,9 +598,17 @@ def _write_text(path: Path, text: str, *, dry_run: bool) -> None:
     if dry_run:
         return
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_name(path.name + ".tmp")
-    tmp_path.write_text(text, encoding="utf-8")
-    tmp_path.replace(path)
+    # A per-call unique sibling temp name: two concurrent writers publishing
+    # the same doc must never collide on a fixed ``.tmp`` path (one writer's
+    # replace would then swap in the other's half-written bytes).
+    tmp_path = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        tmp_path.write_text(text, encoding="utf-8")
+        tmp_path.replace(path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp_path.unlink()
+        raise
 
 
 def _build_doc_specs(
@@ -725,6 +736,46 @@ def _scope_in_range(scope_key: str, date_from: str | None, date_to: str | None) 
     return True
 
 
+def _scope_fully_in_window(scope_key: str, date_from: str | None, date_to: str | None) -> bool:
+    """Whether one scope's document is entirely derivable from the window.
+
+    A month doc only covers its own month, so any window covering the month
+    fully re-derives it. A year doc summarizes every month of its year and the
+    root doc summarizes the whole archive, so they are only re-derivable when
+    the window spans them completely (years: all twelve months; root: never).
+    """
+    if scope_key == "root":
+        return False
+    if scope_key.startswith("month:"):
+        return True
+    if scope_key.startswith("year:"):
+        year = scope_key[len("year:") :]
+        if date_from is not None and f"{year}-01" < date_from:
+            return False
+        if date_to is not None and f"{year}-12" > date_to:
+            return False
+        return True
+    return True
+
+
+def _scope_owned_by_window(scope_key: str, date_from: str | None, date_to: str | None) -> bool:
+    """Whether a full-archive manifest may hand one scope record to the window.
+
+    When a scoped materialization merges into a full-archive manifest, only
+    the records whose documents the window fully spans may be refreshed or
+    dropped: months inside the window (each month doc is atomic), and years
+    whose every month the window covers. Root records, partially-covered year
+    records, and out-of-window records keep the archive's own values.
+    """
+    if scope_key == "root":
+        return False
+    if scope_key.startswith("month:"):
+        return _scope_in_range(scope_key, date_from, date_to)
+    if scope_key.startswith("year:"):
+        return _scope_fully_in_window(scope_key, date_from, date_to)
+    return False
+
+
 def _unlink_obsolete_scope_docs(
     data_dir: Path,
     manifest: dict[str, Any] | None,
@@ -831,12 +882,24 @@ def _compare_freshness(
     if not isinstance(scopes, dict):
         scopes = {}
 
+    # A full-archive manifest covers every window in the archive, so a scoped
+    # check reading one is never a range mismatch. The reverse (a full-archive
+    # check reading a narrowed manifest) stays stale.
+    request_is_scoped = date_from is not None or date_to is not None
+    manifest_is_full_archive = bool(
+        manifest is not None
+        and manifest.get("date_from") is None
+        and manifest.get("date_to") is None
+    )
+
     for spec in specs:
         recorded = scopes.get(spec.key)
         reason = ""
         if manifest is None:
             reason = "manifest_missing"
-        elif manifest.get("date_from") != date_from or manifest.get("date_to") != date_to:
+        elif (
+            manifest.get("date_from") != date_from or manifest.get("date_to") != date_to
+        ) and not (request_is_scoped and manifest_is_full_archive):
             reason = "range_mismatch"
         elif manifest.get("schema_version") != INDEX_B_MANIFEST_SCHEMA_VERSION:
             reason = "schema_version_mismatch"
@@ -844,10 +907,28 @@ def _compare_freshness(
             reason = "scope_missing"
         elif not spec.path.exists():
             reason = "doc_missing"
+        elif (
+            request_is_scoped
+            and manifest_is_full_archive
+            and not _scope_fully_in_window(spec.key, date_from, date_to)
+        ):
+            # The root doc and a partially-covered year doc summarize sources
+            # beyond the window, so the scoped run cannot re-derive them: the
+            # full-archive record itself stands (its presence, the manifest
+            # schema version and the doc's existence were just verified).
+            pass
         elif recorded.get("source_hash") != _source_hash(spec.entries, spec.digests, spec.skipped):
             reason = "source_hash_mismatch"
         elif recorded.get("canonicalization_hash") != canonicalizer.canonicalization_hash:
             reason = "canonicalization_hash_mismatch"
+        elif request_is_scoped and manifest_is_full_archive:
+            try:
+                on_disk_hash = _sha256_text(spec.path.read_text(encoding="utf-8"))
+            except OSError:
+                reason = "doc_missing"
+            else:
+                if recorded.get("doc_hash") != on_disk_hash:
+                    reason = "doc_hash_mismatch"
         elif recorded.get("doc_hash") != _sha256_text(spec.text):
             reason = "doc_hash_mismatch"
 
@@ -958,10 +1039,54 @@ def build_materialize_payload(
     )
     stale_scope_set = set(freshness["stale_scopes"])
 
+    # A scoped materialization running against an on-disk full-archive manifest
+    # must never narrow that manifest's declared window or drop its
+    # out-of-window scope records, and writing the scoped root doc would
+    # misrepresent the full archive with narrowed totals. Only month scopes
+    # and year scopes the window fully spans are rewritten; everything else
+    # (root doc, partial-year docs, out-of-window scope records) is preserved.
+    merge_into_full_archive = bool(
+        (start is not None or end is not None)
+        and manifest is not None
+        and manifest.get("date_from") is None
+        and manifest.get("date_to") is None
+        and isinstance(manifest.get("scopes"), dict)
+    )
+    writable_specs = (
+        [spec for spec in specs if _scope_fully_in_window(spec.key, start, end)]
+        if merge_into_full_archive
+        else specs
+    )
+    if merge_into_full_archive:
+        # Re-render merged scopes with full-archive headers (None/None) so a
+        # subsequent full-archive freshness check sees an exact doc_hash match.
+        full_header_specs = _build_doc_specs(
+            data_dir=data_dir,
+            output_dir=_output_dir,
+            entries=entries,
+            digests=digests,
+            digest_skipped=digest_skipped,
+            years=years,
+            months_by_year=months_by_year,
+            date_from=None,
+            date_to=None,
+            canonicalizer=canonicalizer,
+        )
+        full_by_key = {spec.key: spec for spec in full_header_specs}
+        writable_specs = [full_by_key.get(spec.key, spec) for spec in writable_specs]
+        specs = [
+            (
+                full_by_key.get(spec.key, spec)
+                if _scope_owned_by_window(spec.key, start, end)
+                else spec
+            )
+            for spec in specs
+        ]
+
     written_docs: list[str] = []
     skipped_fresh_docs: list[str] = []
 
-    for spec in specs:
+    for spec in writable_specs:
         if incremental and spec.key not in stale_scope_set:
             skipped_fresh_docs.append(spec.rel_path)
             continue
@@ -972,9 +1097,17 @@ def build_materialize_payload(
     # last digest of a digest-only month, say) has its obsolete Index B doc
     # removed, so no stale pointers stay readable on disk. Any scope whose
     # unlink failed stays recorded in the new manifest so the next freshness /
-    # ensure check still sees it as stale and retries cleanup.
+    # ensure check still sees it as stale and retries cleanup. When merging
+    # into a full-archive manifest, the scoped run may only clean up scopes
+    # its window fully spans: a partially-covered year doc still serves the
+    # archive and must never be unlinked by a narrowed run.
+    removable_scopes = [
+        key
+        for key in freshness["removed_scopes"]
+        if not merge_into_full_archive or _scope_owned_by_window(key, start, end)
+    ]
     unlinked_docs, failed_cleanup_scopes = _unlink_obsolete_scope_docs(
-        data_dir, manifest, freshness["removed_scopes"], dry_run=dry_run
+        data_dir, manifest, removable_scopes, dry_run=dry_run
     )
 
     new_manifest = _build_manifest(
@@ -984,6 +1117,27 @@ def build_materialize_payload(
         specs=specs,
         canonicalizer=canonicalizer,
     )
+    if (
+        merge_into_full_archive
+        and manifest is not None
+        and isinstance(manifest.get("scopes"), dict)
+    ):
+        # Merge the narrowed run's records into the archive's own scope map:
+        # the window stays None/None, untouched out-of-window records survive,
+        # and the skipped root record keeps describing the root doc on disk.
+        # Only records the window fully spans are refreshed (or dropped when
+        # this run no longer produces them — their docs were unlinked above).
+        prev_scopes: dict[str, Any] = manifest["scopes"]
+        merged_scopes: dict[str, Any] = dict(prev_scopes)
+        for key in list(merged_scopes):
+            if _scope_owned_by_window(key, start, end) and key not in new_manifest["scopes"]:
+                merged_scopes.pop(key)
+        for key, record in new_manifest["scopes"].items():
+            if _scope_owned_by_window(key, start, end):
+                merged_scopes[key] = record
+        new_manifest["scopes"] = merged_scopes
+        new_manifest["date_from"] = None
+        new_manifest["date_to"] = None
     if manifest is not None and isinstance(manifest.get("scopes"), dict):
         prev_scopes = manifest["scopes"]
         for key in sorted(failed_cleanup_scopes):

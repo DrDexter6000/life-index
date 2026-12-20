@@ -270,19 +270,17 @@ def _clear_obsolete_month_index(
 ) -> Optional[str]:
     """Clear one month index whose month now holds no entries and no digests.
 
-    Returns ``None`` when there is nothing stale to clear, else the action: a
-    file with no user-written review is removed (the obsolete empty index has
-    no reason to stay), and a file with a non-placeholder review keeps that
-    review verbatim while its derived sections are emptied.
+    Returns ``None`` when there is nothing stale to clear, else the action.
+    The file is never deleted: an obsolete index is always rewritten in place
+    with empty derived sections (``entries: 0``, ``digests: 0``, no stale
+    pointers) and its user-written review, when present, is carried over
+    verbatim — an absent ``Journals/`` tree or an unmounted volume must never
+    be able to erase a file through a regeneration.
     """
     if not _index_needs_cleanup(index_path):
         return None
     if dry_run:
-        return "review_kept" if review_body is not None else "removed"
-    if review_body is None:
-        with contextlib.suppress(OSError):
-            index_path.unlink()
-        return "removed"
+        return "review_kept" if review_body is not None else "rewritten"
     _write_index_atomic(
         index_path,
         generate_monthly_index_content(year, month, [], [], review_body=review_body),
@@ -297,15 +295,15 @@ def _clear_obsolete_year_index(
     *,
     dry_run: bool,
 ) -> Optional[str]:
-    """Clear one year index whose year now holds no entries and no digests."""
+    """Clear one year index whose year now holds no entries and no digests.
+
+    Like the month variant, the file is rewritten with empty derived sections
+    instead of being removed.
+    """
     if not _index_needs_cleanup(index_path):
         return None
     if dry_run:
-        return "review_kept" if review_body is not None else "removed"
-    if review_body is None:
-        with contextlib.suppress(OSError):
-            index_path.unlink()
-        return "removed"
+        return "review_kept" if review_body is not None else "rewritten"
     _write_index_atomic(
         index_path,
         generate_yearly_index_content(year, [], [], review_body=review_body),
@@ -1065,7 +1063,8 @@ def generate_monthly_index(year: int, month: int, dry_run: bool = False) -> Dict
     carried over verbatim (see :func:`_existing_review_body`); the file is
     published through :func:`_write_index_atomic`. A month that now holds no
     entries and no admitted digests has its obsolete generated index cleared
-    (removed when it carries no user-written review).
+    by rewriting it with empty derived sections — the file itself is never
+    deleted.
     """
     result: Dict[str, Any] = {
         "success": False,
@@ -1139,9 +1138,9 @@ def generate_yearly_index(year: int, dry_run: bool = False) -> Dict[str, Any]:
     """Generate yearly index file.
 
     An existing ``## 年度回顾`` body is carried over verbatim, an obsolete month
-    index of a now-empty month is cleared, and a year that now holds no entries
-    and no admitted digests has its obsolete generated index cleared (removed
-    when it carries no user-written review).
+    index of a now-empty month is cleared (rewritten empty, never deleted), and
+    a year that now holds no entries and no admitted digests has its obsolete
+    generated index cleared the same way.
     """
     result: Dict[str, Any] = {
         "success": False,
@@ -1253,29 +1252,51 @@ def generate_root_index(dry_run: bool = False) -> Dict[str, Any]:
         fallback_journals: list[Dict[str, Any]] = []
 
         journals_dir = _get_journals_dir()
-        admitted_digests: List["AdmittedDigest"] = (
-            list(_scan_digest_admission().admitted) if journals_dir.exists() else []
-        )
-        if journals_dir.exists():
-            for year_dir in sorted(journals_dir.iterdir(), reverse=True):
-                if not year_dir.is_dir() or not year_dir.name.isdigit():
-                    continue
-                journals, summary = _read_year_summary(year_dir, admitted_digests)
-                fallback_journals.extend(journals)
-                yearly_summaries.append(summary)
+        if not journals_dir.exists():
+            # Fail closed: a missing journals tree (unmounted volume, not yet
+            # created) is not evidence that the archive is empty, so an
+            # existing root index is never touched. A brand-new data directory
+            # without a root index still succeeds as a no-op.
+            result["success"] = True
+            if output_path.is_file():
+                result["output_path"] = str(output_path)
+                result["message"] = (
+                    f"Journals 目录缺失（可能未挂载或尚未创建），既有根索引保持原样：{output_path}"
+                )
+            else:
+                result["message"] = "没有日志记录"
+            return result
+        admitted_digests: List["AdmittedDigest"] = list(_scan_digest_admission().admitted)
+        for year_dir in sorted(journals_dir.iterdir(), reverse=True):
+            if not year_dir.is_dir() or not year_dir.name.isdigit():
+                continue
+            journals, summary = _read_year_summary(year_dir, admitted_digests)
+            fallback_journals.extend(journals)
+            yearly_summaries.append(summary)
 
         total_entries = sum(summary["entries"] for summary in yearly_summaries)
         total_digests = sum(_int_value(summary.get("digests")) for summary in yearly_summaries)
         result["journal_count"] = total_entries
         result["digest_count"] = total_digests
         if total_entries == 0 and total_digests == 0:
+            # The archive holds no entries and no admitted digests: an existing
+            # root index is rewritten with empty derived content (no stale year
+            # or digest links) instead of being deleted — a regeneration never
+            # removes a user-visible file.
             if output_path.is_file():
-                if not dry_run:
-                    with contextlib.suppress(OSError):
-                        output_path.unlink()
+                content = generate_root_index_content(
+                    yearly_summaries=[],
+                    topic_summaries=[],
+                    total_entries=0,
+                    date_range="",
+                )
                 result["output_path"] = str(output_path)
                 result["updated"] = True
-                result["message"] = f"已无日志记录，过期根索引已清理：{output_path}"
+                if not dry_run:
+                    _write_index_atomic(output_path, content)
+                    result["message"] = f"已无日志记录，根索引已重写为空派生内容：{output_path}"
+                else:
+                    result["message"] = f"[预览] 将重写根索引为空派生内容：{output_path}"
             else:
                 result["message"] = "没有日志记录"
             result["success"] = True
@@ -1337,6 +1358,191 @@ def generate_root_index(dry_run: bool = False) -> Dict[str, Any]:
     return result
 
 
+def _by_topic_page_guard_error(
+    page_path: Path,
+    *,
+    data_dir: Path,
+    resolved_data_dir: Path,
+    resolved_journals_dir: Path,
+) -> Optional[Dict[str, Any]]:
+    """The refusal error for an unsafe by-topic page, or ``None`` when writable.
+
+    Shared by the prune and live-sync passes: a page that is itself a symbolic
+    link, or whose resolved path is inside the journals tree or outside the
+    data directory, may never be rewritten — by-topic may only hold real
+    derived pages.
+    """
+    rel_path = page_path.relative_to(data_dir).as_posix()
+    if page_path.is_symlink():
+        return _write_failed_response(
+            f"by-topic 页面是符号链接，未改动：{rel_path}",
+            {"path": rel_path},
+            "by-topic 只能包含派生页面；请检查该链接指向的内容",
+        )
+    resolved_page = page_path.resolve()
+    if resolved_page.is_relative_to(resolved_journals_dir) or not resolved_page.is_relative_to(
+        resolved_data_dir
+    ):
+        return _write_failed_response(
+            f"by-topic 页面解析到派生区域之外，未改动：{rel_path}",
+            {"path": rel_path},
+            "by-topic 只能包含派生页面；请检查 by-topic 是否链接/接入了 Journals 或其他数据",
+        )
+    return None
+
+
+def _by_topic_row_needs_upsert(
+    index_file: Path,
+    entry_lines: list[str],
+    journal_filename: str,
+    rel_path: str,
+) -> bool:
+    """Whether a by-topic page lacks an up-to-date row block for this journal.
+
+    Read-only mirror of the write-time upsert decision
+    (``tools.write_journal.index_updater._upsert_index_entry``): a missing page
+    needs its first row, a page without a matching row block needs an append,
+    a page with duplicated or diverging row blocks needs a replacement, and a
+    page whose single matching block is already byte-identical needs nothing.
+    Raises ``OSError`` / ``UnicodeDecodeError`` on an unreadable page so the
+    caller can refuse it exactly like the prune step.
+    """
+    from ..write_journal.index_updater import _split_index_blocks, entry_matches_journal
+
+    if not index_file.exists():
+        return True
+    content = index_file.read_text(encoding="utf-8")
+    matching_blocks = [
+        block
+        for is_entry, block in _split_index_blocks(content)
+        if is_entry and entry_matches_journal(block[0], journal_filename, rel_path)
+    ]
+    return not (len(matching_blocks) == 1 and matching_blocks[0] == entry_lines)
+
+
+def _sync_live_by_topic_links(*, dry_run: bool) -> tuple[int, list[Dict[str, Any]]]:
+    """Backfill by-topic rows for live journals the derived pages are missing.
+
+    ``by-topic/*.md`` pages gain their rows at write time, so a bulk import, a
+    restored backup, or a hand edit that renamed a topic leaves live journals
+    whose ``topic`` / ``project`` / ``tags`` values have no row anywhere. This
+    pass replays the writer's own upsert
+    (``tools.write_journal.index_updater`` — the SSOT by-topic row writer,
+    imported lazily to mirror the reverse lazy import ``update_index`` already
+    makes into this package) for every live fragment: one up-to-date row per
+    live journal, every hand-written non-row line preserved byte-for-byte, and
+    a page whose row already matches is never rewritten.
+
+    Safety mirrors :func:`_prune_stale_by_topic_links` (shared guard): a
+    symbolic-link page, a page resolving into the journals tree or outside the
+    data directory, and an undecodable page are never written; each is
+    reported and the remaining pages still proceed. ``dry_run`` reaches the
+    same verdict with zero writes.
+
+    Returns ``(rows_upserted, errors)``.
+    """
+    from ..lib.journal_files import JournalFileKind, iter_journal_files_of_kind
+    from ..lib.path_contract import safe_relative_path
+    from ..lib.text_normalize import normalize_text_list
+    from ..write_journal.index_updater import (
+        _build_entry,
+        build_index_filename,
+        update_project_index,
+        update_tag_indices,
+        update_topic_index,
+    )
+
+    journals_dir = _get_journals_dir()
+    if not journals_dir.exists():
+        return (0, [])
+    data_dir = _get_user_data_dir()
+    by_topic_dir = data_dir / "by-topic"
+
+    live: list[tuple[Path, Dict[str, Any]]] = []
+    for journal_file in iter_journal_files_of_kind(journals_dir, kinds=(JournalFileKind.FRAGMENT,)):
+        metadata = parse_frontmatter(journal_file)
+        if metadata:
+            live.append((journal_file, metadata))
+    if not live:
+        return (0, [])
+
+    resolved_data_dir = data_dir.resolve()
+    resolved_journals_dir = journals_dir.resolve()
+    rows_upserted = 0
+    errors: list[Dict[str, Any]] = []
+    for journal_file, metadata in live:
+        fields = _entry_label_fields(metadata, journal_file)
+        data: Dict[str, Any] = {
+            "date": fields["date"],
+            "title": fields["title"],
+            "content": metadata.get("_body", ""),
+            "abstract": metadata.get("abstract", ""),
+            "summary": metadata.get("summary", ""),
+        }
+        entry = _build_entry(data, journal_file)
+        entry_lines = entry.splitlines()
+        journal_name = journal_file.name
+        rel_path = safe_relative_path(journal_file, data_dir)
+
+        targets: list[tuple[Path, str, Any]] = []
+        seen_files: set[Path] = set()
+        for topic_value in normalize_text_list(metadata.get("topic")):
+            if not topic_value:
+                continue
+            page = by_topic_dir / build_index_filename("topic", topic_value)
+            if page not in seen_files:
+                seen_files.add(page)
+                targets.append((page, "topic", topic_value))
+        project_value = metadata.get("project")
+        if project_value:
+            page = by_topic_dir / build_index_filename("project", project_value)
+            if page not in seen_files:
+                seen_files.add(page)
+                targets.append((page, "project", project_value))
+        for tag_value in normalize_text_list(metadata.get("tags")):
+            if not tag_value:
+                continue
+            page = by_topic_dir / build_index_filename("tag", tag_value)
+            if page not in seen_files:
+                seen_files.add(page)
+                targets.append((page, "tag", tag_value))
+
+        for page, kind, value in targets:
+            guard_error = _by_topic_page_guard_error(
+                page,
+                data_dir=data_dir,
+                resolved_data_dir=resolved_data_dir,
+                resolved_journals_dir=resolved_journals_dir,
+            )
+            if guard_error is not None:
+                errors.append(guard_error)
+                continue
+            try:
+                needs_upsert = _by_topic_row_needs_upsert(page, entry_lines, journal_name, rel_path)
+            except (OSError, UnicodeDecodeError):
+                page_rel = page.relative_to(data_dir).as_posix()
+                errors.append(
+                    _write_failed_response(
+                        f"by-topic 页面无法读取，未改动：{page_rel}",
+                        {"path": page_rel},
+                        "请检查文件编码与权限；该页面保持原样",
+                    )
+                )
+                continue
+            if not needs_upsert:
+                continue
+            rows_upserted += 1
+            if dry_run:
+                continue
+            if kind == "topic":
+                update_topic_index(value, journal_file, data)
+            elif kind == "project":
+                update_project_index(value, journal_file, data)
+            else:
+                update_tag_indices(value, journal_file, data)
+    return (rows_upserted, errors)
+
+
 def _prune_stale_by_topic_links(*, dry_run: bool) -> tuple[int, int, list[Dict[str, Any]]]:
     """Drop stale rows from the derived by-topic pages.
 
@@ -1370,26 +1576,14 @@ def _prune_stale_by_topic_links(*, dry_run: bool) -> tuple[int, int, list[Dict[s
     errors: list[Dict[str, Any]] = []
     for page_path in sorted(by_topic_dir.glob("*.md")):
         rel_path = page_path.relative_to(data_dir).as_posix()
-        if page_path.is_symlink():
-            errors.append(
-                _write_failed_response(
-                    f"by-topic 页面是符号链接，未改动：{rel_path}",
-                    {"path": rel_path},
-                    "by-topic 只能包含派生页面；请检查该链接指向的内容",
-                )
-            )
-            continue
-        resolved_page = page_path.resolve()
-        if resolved_page.is_relative_to(resolved_journals_dir) or not resolved_page.is_relative_to(
-            resolved_data_dir
-        ):
-            errors.append(
-                _write_failed_response(
-                    f"by-topic 页面解析到派生区域之外，未改动：{rel_path}",
-                    {"path": rel_path},
-                    "by-topic 只能包含派生页面；请检查 by-topic 是否链接/接入了 Journals 或其他数据",
-                )
-            )
+        guard_error = _by_topic_page_guard_error(
+            page_path,
+            data_dir=data_dir,
+            resolved_data_dir=resolved_data_dir,
+            resolved_journals_dir=resolved_journals_dir,
+        )
+        if guard_error is not None:
+            errors.append(guard_error)
             continue
         try:
             text = page_path.read_bytes().decode("utf-8")
@@ -1437,6 +1631,7 @@ def rebuild_index_tree(dry_run: bool = False) -> Dict[str, Any]:
         "root_index_rebuilt": False,
         "by_topic_pages_changed": 0,
         "by_topic_links_dropped": 0,
+        "by_topic_links_upserted": 0,
         "errors": [],
     }
 
@@ -1506,6 +1701,12 @@ def rebuild_index_tree(dry_run: bool = False) -> Dict[str, Any]:
     report["by_topic_pages_changed"] = pages_changed
     report["by_topic_links_dropped"] = links_dropped
     report["errors"].extend(prune_errors)
+
+    # Prune first, then backfill: a page is cleaned of dead rows before the
+    # live journals' rows are reconstructed into it.
+    rows_upserted, sync_errors = _sync_live_by_topic_links(dry_run=dry_run)
+    report["by_topic_links_upserted"] = rows_upserted
+    report["errors"].extend(sync_errors)
 
     return report
 

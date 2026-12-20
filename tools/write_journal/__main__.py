@@ -447,7 +447,10 @@ def _cmd_write(args: argparse.Namespace) -> int:
 
             with trace.step("auto_index") as idx_step:
                 try:
-                    index_result = build_all(incremental=True, fts_only=False)
+                    # SQLite only: write_journal already refreshed Index B
+                    # (deterministic navigation) as a post_commit side effect,
+                    # so --auto-index must not rebuild it a second time.
+                    index_result = build_all(incremental=True, fts_only=True)
                     result["index_result"] = index_result
 
                     if not index_result.get("success"):

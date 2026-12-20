@@ -70,7 +70,7 @@ class TestWriteAutoIndex:
         )
 
         assert exit_code == 0
-        build_mock.assert_called_once_with(incremental=True, fts_only=False)
+        build_mock.assert_called_once_with(incremental=True, fts_only=True)
 
     def test_write_auto_index_result_contains_index_result(
         self, monkeypatch: pytest.MonkeyPatch

@@ -7,12 +7,50 @@ Life Index - Build Index Tool - CLI Entry Point
 import argparse
 import json
 import sys
+from typing import Any
 
 from . import build_all, show_stats, check_index
 from ..lib.config import ensure_dirs
 from ..lib.metadata_cache import get_cache_stats
 from ..lib.observability import build_provenance_envelope
 from ..lib.trace import Trace
+
+# Recovery hint for a failed Index B refresh (the deterministic navigation
+# store under .life-index/index-b/, refreshed after the SQLite build).
+INDEX_B_RECOVERY_HINT = "life-index index-tree materialize --json"
+
+
+def _refresh_index_b_for_index_cli(*, incremental: bool) -> dict[str, Any]:
+    """Refresh Index B (deterministic navigation) as part of ``life-index index``.
+
+    ``build_all`` is strictly SQLite (``.index/``) — search preflights with
+    ``derived_index_only=True`` never touch ``.life-index/index-b/`` — so the
+    CLI refreshes Index B right after a full ``index`` run: one command then
+    repairs both derived stores. Never raises; a failure is reported
+    structurally so the caller can fail the run with a recovery hint.
+    """
+    try:
+        from ..index_tree.materialize import build_freshness_payload, build_materialize_payload
+
+        build_materialize_payload(incremental=incremental)
+        fresh = bool(build_freshness_payload().get("fresh"))
+        if not fresh:
+            return {
+                "success": False,
+                "fresh": False,
+                "artifact": "index-b",
+                "error": "Index B remained stale after materialization",
+                "recovery": INDEX_B_RECOVERY_HINT,
+            }
+        return {"success": True, "fresh": True, "artifact": "index-b"}
+    except Exception as exc:
+        return {
+            "success": False,
+            "fresh": False,
+            "artifact": "index-b",
+            "error": str(exc),
+            "recovery": INDEX_B_RECOVERY_HINT,
+        }
 
 
 def main() -> None:
@@ -118,6 +156,19 @@ Examples:
                 vec_only=args.vec_only,
             )
 
+        # Index B (deterministic navigation) is refreshed by the full `index`
+        # repair command only: --fts-only keeps the run strictly SQLite, and
+        # the deprecated --vec-only builds nothing but the legacy no-op path.
+        if not args.fts_only and not args.vec_only:
+            with trace.step("index_b"):
+                index_b_result = _refresh_index_b_for_index_cli(incremental=not args.rebuild)
+                result["index_b"] = index_b_result
+                if not index_b_result.get("success"):
+                    result["success"] = False
+                    result.setdefault("warnings", []).append(
+                        f"Index B refresh failed; run '{INDEX_B_RECOVERY_HINT}' to retry"
+                    )
+
     if args.with_semantic:
         result.setdefault("warnings", []).append(
             "deprecated_noop: --with-semantic is accepted but ignored; index builds FTS only."
@@ -168,6 +219,10 @@ Examples:
         result["schema_version"] = provenance_envelope["schema_version"]
         result["provenance"] = provenance_envelope["provenance"]
         print(json.dumps(result, indent=2, ensure_ascii=False))
+        # A failed build must fail the process in JSON/explain mode too: the
+        # envelope is printed first, then the exit code carries the verdict.
+        if not result["success"]:
+            sys.exit(1)
     elif not result["success"]:
         sys.exit(1)
 

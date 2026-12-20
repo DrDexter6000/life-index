@@ -34,7 +34,7 @@ from tools.lib.paths import get_journals_dir, get_user_data_dir
 from tools.lib.program_identity import get_package_version, get_program_commit
 
 HEALTH_SCHEMA_VERSION = "m16.health.v0"
-INDEX_TREE_REBUILD_COMMAND = "life-index generate-index --all-months"
+INDEX_TREE_REBUILD_COMMAND = "life-index index"
 CHRONIC_HEALTH_CHECKS = {"virtual_env", "data_directory", "entity_graph", "index_tree"}
 CHANGELOG_POINTER = "CHANGELOG.md"
 DIRTY_WORKTREE_WARNING = (
@@ -517,7 +517,14 @@ def _build_entity_maintenance(
 
 
 def _check_index_tree() -> Dict[str, Any]:
-    """Check Index Tree freshness using existing check_index_tree_freshness()."""
+    """Check Index B freshness via the read-only materialize freshness payload.
+
+    Index B (``.life-index/index-b/``) is the canonical deterministic
+    navigation, so health reads its own freshness contract
+    (``build_freshness_payload``, zero writes) instead of the legacy debug
+    tree (``tools.index_tree.navigation.check_index_tree_freshness`` stays
+    intact for the legacy ``nodes``/``lens``/``shadow`` debug commands).
+    """
     check: Dict[str, Any] = {
         "name": "index_tree",
         "status": "ok",
@@ -528,38 +535,46 @@ def _check_index_tree() -> Dict[str, Any]:
     }
 
     try:
-        from tools.index_tree.navigation import check_index_tree_freshness
+        from tools.index_tree.materialize import build_freshness_payload
 
-        result = check_index_tree_freshness(level="month")
-        check["freshness_status"] = result.get("status")
-        check["total_nodes"] = result.get("total_nodes", 0)
-        issues = result.get("issues", [])
+        result = build_freshness_payload()
+        entry_count = int(result.get("entry_count") or 0)
+        digest_count = int(result.get("digest_count") or 0)
+        fresh_scopes = result.get("fresh_scopes") or []
+        stale_scopes = result.get("stale_scopes") or []
+        removed_scopes = result.get("removed_scopes") or []
+        reasons = result.get("reasons") or {}
 
-        if result.get("status") == "empty_tree":
-            check["status"] = "info"
-            check["issue"] = f"Index Tree is empty — run '{INDEX_TREE_REBUILD_COMMAND}' to build"
-            check["suggested_command"] = INDEX_TREE_REBUILD_COMMAND
-            check["side_effect"] = "write"
-            check["side_effect_note"] = DERIVED_INDEX_NOTE
-        elif issues:
+        if entry_count == 0 and digest_count == 0:
+            check["status"] = "ok"
+            check["freshness_status"] = "empty_tree"
+            check["total_nodes"] = 0
+            check["issues"] = []
+        elif result.get("fresh") is True:
+            check["status"] = "ok"
+            check["freshness_status"] = "all_fresh"
+            check["total_nodes"] = len(fresh_scopes)
+            check["issues"] = []
+        else:
             check["status"] = "warning"
+            check["freshness_status"] = "has_issues"
+            check["total_nodes"] = len(fresh_scopes) + len(stale_scopes)
+            issues = [
+                {"node_id": scope, "freshness": reasons.get(scope, "stale")}
+                for scope in stale_scopes
+            ]
+            issues.extend(
+                {"node_id": scope, "freshness": "removed_scope"} for scope in removed_scopes
+            )
             check["issues"] = issues
-            stale_count = sum(1 for i in issues if i.get("freshness") == "stale")
-            missing_count = sum(1 for i in issues if i.get("freshness") == "missing_index")
-            parts = []
-            if stale_count:
-                parts.append(f"{stale_count} stale")
-            if missing_count:
-                parts.append(f"{missing_count} missing")
             check["issue"] = (
-                f"Index Tree has {' and '.join(parts)} nodes — run "
-                f"'{INDEX_TREE_REBUILD_COMMAND}'"
+                f"Index B is not fresh ({len(stale_scopes)} stale/removed scope(s), "
+                f"{len(removed_scopes)} removed) — run '{INDEX_TREE_REBUILD_COMMAND}' to "
+                "refresh the deterministic navigation"
             )
             check["suggested_command"] = INDEX_TREE_REBUILD_COMMAND
             check["side_effect"] = "write"
             check["side_effect_note"] = DERIVED_INDEX_NOTE
-        else:
-            check["status"] = "ok"
     except Exception as e:
         check["status"] = "info"
         check["issue"] = f"Could not check Index Tree: {e}"
