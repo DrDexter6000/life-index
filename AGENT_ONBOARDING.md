@@ -136,10 +136,6 @@ Retrieval is keyword (FTS5) + Entity Graph — there is no semantic/vector index
 
 ## 5. Completion Report
 
-After all `safe_next_steps` finish, report status, route, install and data
-locations, steps executed, applicable health/skill-delivery status, and warnings.
-
-If a command fails, include its exact command, exit code, stdout, and stderr.
-
-Do not write test entries in the real data directory. If a user asks for a smoke
-test, use an explicit temporary `LIFE_INDEX_DATA_DIR` sandbox.
+After all `safe_next_steps` finish, report status, route, install and data locations, steps executed, applicable health/skill-delivery status, and warnings. If a command fails, include its exact command, exit code, stdout, and stderr.
+Do not write test entries in the real data directory; if a user asks for a smoke test, use an explicit temporary `LIFE_INDEX_DATA_DIR` sandbox.
+On a fresh install or new host once `sync-skill` succeeds (`delivered=true`), immediately step into the delivered `SKILL.md` and `references/ONBOARDING_PLAYBOOK.md` so Alfred greets the user in person right after the install summary (reporting archive status, offering to rename himself, and aligning interaction mode + nightly digest schedule).

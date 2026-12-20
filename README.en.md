@@ -13,7 +13,7 @@
 </div>
 
 <p align="center">
-  <a href="https://github.com/DrDexter6000/life-index/actions/workflows/backstop.yml"><img src="https://img.shields.io/github/actions/workflow/status/DrDexter6000/life-index/backstop.yml?branch=main&label=CI" alt="CI"></a>
+  <a href="https://github.com/DrDexter6000/life-index/actions/workflows/backstop.yml"><img src="https://img.shields.io/github/actions/workflow/status/DrDexter6000/life-index/backstop.yml?branch=main&label=Backstop%20(advisory)" alt="Backstop CI (advisory)"></a>
   <img src="https://img.shields.io/badge/Retrieval-Keyword_+_Index_Tree_+_Entity_Graph-78206E" alt="Retrieval: Keyword + Index Tree + Entity Graph, no Vector RAG">
   <img src="https://img.shields.io/badge/python-≥3.11-3776AB?logo=python&logoColor=white" alt="Python ≥3.11">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue" alt="License"></a>
@@ -24,10 +24,11 @@
 </p>
 
 <p align="center">
-  <a href="#why-life-index-exists">Core Capabilities</a>  •
-  <a href="#four-promises">Our USP</a>  •
-  <a href="https://github.com/DrDexter6000/life-index-gui">Visual GUI</a>  •
+  <a href="#a-day-with-life-index-just-talk-to-alfred">Daily Flow</a>  •
   <a href="#quick-start">Quick Start</a>  •
+  <a href="#why-life-index-exists">Why It Exists</a>  •
+  <a href="#four-promises--data-safety-guarantees">Data Safety & Promises</a>  •
+  <a href="https://github.com/DrDexter6000/life-index-gui">Visual GUI</a>  •
   <a href="#vision--architecture">Vision & Architecture</a>  •
   <a href="#design-decisions">Design Decisions</a>
 </p>
@@ -36,33 +37,60 @@
 
 ## TL;DR
 
-Life Index is an **agent-native, local-first** life archive — it stores every fragment of your life as plain Markdown and keeps it searchable, traceable, and never silently overwritten.
+Life Index is an **agent-native, local-first** personal life archive — it stores your everyday words, photos, and memories verbatim as plain Markdown readable in any text editor 50 years from now, while turning your host AI Agent into a personal archivist who records, organizes, and recalls on your behalf.
 
-- **Write**: life fragments → Markdown + YAML, readable in any text editor, good for 50 years
-- **Search**: Keyword + **Index Tree** (your life-directory navigation) + Entity Graph — **offline · zero-token · auditable · rebuildable**
-- **Atoms**: 20+ carefully crafted CLI atomic tools, built ground-up on agent-native principles
-- **The 2.0 daily flow (fragment-first + Day Digest + logical backlinks)**: high-frequency capture defaults to `fragment add` (your own words, stored verbatim); `digest write` turns a day's fragments into a Day Digest; `digest link` / `digest candidates` build logical links between entries; read-only `backlinked_by` shows what references an entry
-- **One-call briefing**: `life-index brief --view session|day` hands the host agent a read-only session-start or end-of-day briefing in a single call (zero writes, zero locks, zero subprocesses)
-- **Two-projection live indexing**: SQLite (`.index/`) + Index B (`.life-index/index-b/`) stay fresh across writes; one `life-index index` repairs both. The human-readable Markdown indexes (`INDEX.md`, `index_YYYY-MM.md`, `by-topic/`) are generated on demand via `life-index generate-index` and are never auto-deleted
-- **Optional thin MCP projection**: `pip install "life-index[mcp]"` exposes 6 tools (`health`, `journal_get`, `search`, `attachment_inspect`, `fragment_add`, `brief`) alongside the progressive-disclosure `SKILL.md`
-- **Orchestration (the script lives in LI, the thinking lives in the Agent)**: Life Index ships a deterministic agent playbook (`SKILL.md` + smart-search scaffold) that tells your host Agent how to sequence — classify the query first, then suggest which workflow and which tools/facets to use. The actual semantic understanding and LLM reasoning belong to your host Agent (**Hermes** / OpenClaw / Claude / Codex). LI hands over the *how-to*; it does not do the thinking.
-- **Trade-offs**: **local-first, no cloud storage**; **no bundled LLM, no embedding model, no in-tool vector RAG** by default — [why?](#design-decisions)
-- **Position**: not a knowledge base, not Agent memory — the digital legacy you leave to the future
+- **Capture verbatim, synthesize nightly**: Send quick thoughts or photos to your steward **Alfred** — stored word-for-word as plain Markdown and indexed immediately for instant search. An optional nightly schedule distills the day's fragments into a Day Digest with location, weather, mood, and historical backlinks.
+- **Auditable recall, zero bundled LLM**: Core search runs offline on **SQLite FTS5 + Entity Graph (alias & kinship expansion) + rebuildable directory navigation** at zero token cost. Semantic reasoning and multi-hop synthesis stay in your host Agent (**no bundled LLM, no embedding model, no in-tool Vector RAG** — [why?](#design-decisions)).
+- **Data safety enforced in code**: Create-only writes (never silently overwrite), byte-level `.revisions/` snapshots before edits, isolated append-only notes that never touch original text, verbatim quote checks on digests, reversible `.trash/` quarantine, and data stored separately at `~/Documents/Life-Index/`.
+- **CLI-first + optional thin MCP**: Full capability over CLI; optional 6-tool MCP projection (`pip install "life-index[mcp]"`) where only `fragment_add` can write and all maintenance/destructive actions stay CLI-only.
 
 ```bash
-# Record a life (zero LLM, zero network): your own words become one fragment
+# Capture a verbatim fragment (zero LLM, zero network, not a single word rewritten)
 life-index fragment add --data '{"text":"Finally wrapped up the search cleanup today."}'
+# On Windows PowerShell with non-ASCII text, pass a UTF-8 (no BOM) file via --data-file note.json
 
-# A titled, summarised journal entry (only when you explicitly ask for one)
-life-index write --data '{"title":"Missing the Diaper Hero","content":"...","date":"2026-03-04T19:43:02"}'
-
-# Search a life (Keyword + Index Tree + Entity Graph, offline, reproducible)
+# Offline deterministic recall (Keyword + Entity Graph expansion, auditable coverage)
 life-index search --query "Tuan Tuan"
-# -> hits every relevant entry you ever wrote, with a trace_id and an auditable ranking
 ```
 
+---
+
+## A Day With Life Index: Just Talk to Alfred
+
+The defining experience shift in 2.0 is **Alfred** — your personal life-archive steward (renamable anytime) who maintains your lasting instructions and evolving profile alongside your journals.
+
+Right after installation and skill sync, **onboarding seamlessly hands the baton to Alfred** — he greets you in person, reports whether you are starting fresh or bringing an existing archive, and walks you through picking your **interaction style** (warm companion vs. quiet boundary, never pushing a default) and setting up your **nightly review schedule** (when supported by your host; manual trigger otherwise). From then on, the skill works globally in any ordinary chat: just say **`Hello Alfred`** (or prefix `/life-index` if automatic matching ever misses):
+
+| What you say (one entry point; Alfred is renamable) | Automatic experience mode | What happens under the hood |
+| :--- | :--- | :--- |
+| **"Hello Alfred, note this…"**<br>*(quick thoughts, photos, attachments)* | **Fragment Stream (default high-frequency)** | Stored **verbatim** without rewriting a word and **indexed immediately for instant search**; local original photos / GUI uploads preserve EXIF capture time & GPS (if a chat app strips EXIF, the tool flags it); your nightly schedule distills the day into a Day Digest with location, weather, mood, and backlinks |
+| **"Hello Alfred, write a journal…"**<br>*(full prose, reflection, backfilling a day)* | **Structured Journal (full metadata)** | Creates a titled entry with location, weather, tags, mood, and related-entry suggestions, keeping search and navigation indexes fresh immediately |
+| **"Hello Alfred, how many times have I gone home since moving here — and how did my mindset shift?"** | **Fuzzy Recall & Cross-Year Synthesis** | Life Index supplies non-truncating deterministic recall, Entity Graph expansion, and directory navigation while your Agent interprets fuzzy intent, gathers clues across years, and cites **exact source entries** so you can verify every line |
+
 <details>
-<summary>🎨 Visual GUI (Separate Public Repo)</summary>
+<summary>💬 Illustrative day: what everyday interaction looks like (click to expand)</summary>
+
+<br>
+
+*(Illustrative dialogue; real responses include exact journal file paths and source citations.)*
+
+- **☀️ Capture on the fly (verbatim fragments + original attachments)**
+  > **You**: "Hello Alfred, note this: just walked around the old town with my kid — bright sunshine, she laughed her head off splashing in the creek." *(attaches local original photos)*  
+  > **Alfred**: Saved verbatim as today's fragment (keeping each photo's original capture time and location cues), without rewriting a single word.
+
+- **🌙 Nightly synthesis (configured during first-meeting onboarding, or triggered manually)**
+  > **Alfred**: "Picked up 3 fragments today and drafted your Day Digest — location, weather, and mood are at the top to check, and I linked it to last summer's first creek trip. Ready to save?"
+
+- **🔍 Ask fuzzy, open-ended questions anytime (cross-year clues, grounded in sources)**
+  > **You**: "Hello Alfred, since moving here for work, how many times have I gone back home — and how did my state of mind shift each time?"  
+  > **Alfred**: Cross-checked your fragments and journals across the last two years, listed all 4 trips with timelines and your verbatim quotes, and attached the source path for every entry so you can verify directly.
+
+</details>
+
+> 🎨 Want a magazine-style visual reader or mobile lossless photo capture with live location? The companion visual layer is evolving in [`life-index-gui`](https://github.com/DrDexter6000/life-index-gui).
+
+<details>
+<summary>🎨 Visual GUI (click to expand live hero demo & separate public repo)</summary>
 
 <br>
 
@@ -82,6 +110,107 @@ The GUI does not replace the CLI and does not add its own intelligence layer; AI
 
 ---
 
+## Quick Start
+
+**Prerequisites**: **Python 3.11+**; for natural-language use, any host Agent that can run CLI commands or skills (or MCP). `sync-skill` auto-detects `.claude`, `.codex`, `.hermes`, and `.agents` skill roots; other hosts can pass `--host-skill-dir` explicitly or connect via optional MCP. Your data stays completely separate at **`~/Documents/Life-Index/`** (override via `LIFE_INDEX_DATA_DIR`).
+
+### Option 1: 3-Step CLI Quick Start (working in 3 minutes)
+
+```bash
+# 1. Install (zero LLM, zero heavy model dependencies)
+pip install life-index
+# Optional: install the thin 6-tool MCP projection (launch via: python -P -m tools.mcp_projection)
+# pip install "life-index[mcp]"
+
+# 2. Record your first verbatim fragment and search it right away
+#    (On Windows PowerShell with non-ASCII text, pass a UTF-8 no-BOM file with --data-file)
+life-index fragment add --data '{"text":"First fragment in Life Index"}'
+life-index search --query "First fragment"
+
+# 3. Sync the skill into your host Agent (then greet "Hello Alfred" in any chat)
+life-index sync-skill --install --host-home ~ --json
+```
+
+### Option 2: Hand Installation to Your Agent (recommended for non-technical users)
+
+> 💡 Copy and paste the prompt below directly to your Agent. Its strict wording exists for one reason: to make sure installation and upgrades follow a read-only diagnostic plan and **never delete your existing journals or disturb your Python environment**. Once synced, the Agent hands off to Alfred automatically.
+
+<details>
+<summary>🗣️ Click to expand: agent installation prompt (powered by AGENT_ONBOARDING.md)</summary>
+
+<br>
+
+Paste the following to your Agent (Claude Code, Codex, Hermes, or any host that can read docs and run commands):
+
+```text
+Please read and strictly follow `AGENT_ONBOARDING.md` in this repository to complete Life Index installation, initialization, and verification:
+https://github.com/DrDexter6000/life-index/blob/main/AGENT_ONBOARDING.md
+
+Requirements:
+1. Read `AGENT_ONBOARDING.md` first; if there is no Life Index command or checkout locally yet, obtain a runnable `bootstrap` via Section 3A
+2. Run `life-index bootstrap --json` or, inside a checkout, `python -m tools bootstrap --json`
+3. Before recreating `.venv`, running `health`, adopting a checkout, deleting any directory, or classifying fresh install / upgrade / repair, read the bootstrap JSON first
+4. If a local checkout is discovered, assess it with bootstrap's `--checkout-path` / `--checkout-origin` rules; adopt it only when `safe_to_adopt: true`
+5. Handle `needs_human` first, then follow `execution_policy` and `safe_next_steps` in order; do not treat "clean slate" / "fresh install" / "start from scratch" as permission to delete existing journal data
+6. All Python/CLI commands must use the virtual environment path specified by the document
+7. If any step fails, stop immediately and report the exact error
+8. Report back clearly in English per the document, and once skill sync succeeds, hand off to Alfred for first-meeting onboarding
+```
+
+</details>
+
+<details>
+<summary>⌨️ Common commands & editable source install (click to expand)</summary>
+
+<br>
+
+```bash
+# Editable install from source (developers)
+git clone https://github.com/DrDexter6000/life-index.git
+cd life-index
+python3 -m venv .venv
+.venv/bin/pip install -e .    # Windows: .venv\Scripts\pip install -e .
+```
+
+| Action | Command |
+| :--- | :--- |
+| Full command list / per-command help | `life-index --help` / `life-index <command> --help` |
+| Version + commit | `life-index --version` |
+| Verbatim fragment / structured journal | `life-index fragment add` / `life-index write` |
+| Search / one-call read-only briefing | `life-index search --query "..."` / `life-index brief --view session` |
+| Day Digest & logical backlinks | `life-index digest write` / `life-index digest link` |
+| Photo EXIF timeline import / single probe | `life-index import --source media.photo_timeline` / `life-index attachment inspect` |
+| Repair both SQLite and navigation indexes | `life-index index` (full rebuild: `--rebuild`) |
+| Generate human-readable Markdown indexes on demand | `life-index generate-index` |
+| Complete restorable local backup (plaintext + SHA-256 manifest) | `life-index backup --dest <dir> --full` |
+| Launch optional 6-tool MCP server (stdio) | `python -P -m tools.mcp_projection` (requires `life-index[mcp]`) |
+| Run unit tests | `python -m pytest tests/unit/ -v` |
+
+> **Safe debugging**: for manual testing or smoke checks, always set a temporary `LIFE_INDEX_DATA_DIR` sandbox instead of touching real user data. To remove only the delivered agent skill without touching journals, run `life-index sync-skill --uninstall --host-home ~`.
+
+</details>
+
+<details>
+<summary>🔍 Troubleshooting (click to expand)</summary>
+
+<br>
+
+**Skill trigger is unreliable** → start with `"/life-index" + intent` or `Hello Alfred` (e.g. `/life-index note this: ...`)
+
+**Garbled non-ASCII text on Windows PowerShell** → Windows PowerShell 5.1 pipes default to non-UTF-8; write a UTF-8 (no BOM) JSON file and pass `--data-file <file>`, or use MCP `fragment_add`
+
+**Tool error (`ModuleNotFoundError`)** → make sure you use `.venv/bin/python` (not system Python); inside a host skill directory, read its `LAUNCHER.json` (`AGENT_ONBOARDING.md` lives in the repository, not the skill directory, and is for install/upgrade/repair diagnosis); or run `life-index bootstrap --json` to classify the install
+
+**Fresh install shows degraded health** → for a brand-new / empty-data install, a pre-init `degraded` is expected, not a failure; if `safe_next_steps` includes index or skill-artifact commands, run them in order and re-run health
+
+**A legacy integration still passes `--semantic*`** → it is a compatibility no-op; it will not install a model, build a vector index, or change results. Core retrieval is Keyword + Index Tree + Entity Graph; for "search by meaning," let your host Agent rewrite the query and run multi-pass retrieval
+
+**Upgrading to a new version** → run `life-index bootstrap --json` first and follow `execution_policy` and `safe_next_steps`; always re-run `life-index sync-skill` from the upgraded install afterward
+
+</details>
+
+---
+
 ## Why Life Index Exists
 
 Everyone is building memory for AI.
@@ -94,15 +223,14 @@ Your knowledge base manages what you have learned. Your Agent remembers what you
 > Your Agent remembers last week's decision — until a scoring rule decides it is "no longer relevant."
 > That decision that changed your life ten years ago — do you still remember how it felt?
 
-| | **Life Index** | **Knowledge Base** (Notion/Obsidian) | **Agent Memory** (Mem0/Zep) |
-|:---|:---|:---|:---|
-| **Core question** | "How did I feel back then?" | "What do I know?" | "What did I just say?" |
-| **How it evolves** | **Append-only — every mental growth ring remains** | Refactored — old versions get overwritten | Scored and evicted — memories disappear |
-| **Shelf life** | **Permanent — as legacy** | Long-term, but reorganized with your thinking | Short-lived, useful until it is not |
-| **Ownership** | **Entirely yours** — local Markdown never expires | Mostly yours, but the format follows the tool | Provider-owned, cleanable at any time |
-| **Cost of failure** | None — plain text remains readable | Export pain and format lock-in | Gone instantly, often without warning |
+| | **Life Index** | **Knowledge Base** (Notion / Obsidian) | **Agent Memory** (Mem0 / Zep, etc.) |
+| :--- | :--- | :--- | :--- |
+| **Core question** | "How did I feel back then?" | "What do I know right now?" | "What did I just say?" |
+| **How it evolves** | **Append-only — every mental growth ring remains** | Continuously refactored and rewritten as thinking evolves | Scored, compressed, and evicted over time |
+| **Shelf life** | **Permanent — engineered as legacy** | Long-term, organized around current knowledge | Short-lived working context |
+| **Relation to Agents** | **Deterministic atomic tool layer built for Agents** (enum errors, quote checks, zero bundled LLM) | Built primarily for human editing (Obsidian is also local Markdown, without immutable-original & Agent contracts) | Compresses memory inside the Agent loop (cloud or self-hosted), prioritizing task utility over verbatim history |
 
-Life Index does one thing: **it keeps the fragments of your life searchable, traceable, and never silently overwritten.**
+Life Index guards one thing: **keeping the fragments of your life searchable, traceable, and never silently overwritten.**
 
 ### A Father's Starting Point
 
@@ -133,7 +261,7 @@ links: []
 attachments: [{"filename": "2yo_Tuantuan.jpg", "rel_path": "../../../attachments/2026/03/2yo_Tuantuan.jpg", "description": "Tuan Tuan at age two"}]
 ---
 
-# Missing My Little Diaper Hero
+# Missing the Diaper Hero
 
 While looking through old files, I saw photos of Tuan Tuan when she was little, around age two, still our diaper hero.
 
@@ -145,7 +273,7 @@ But truly, that diaper hero who once stole my soul has grown up. The time that b
 I want our family to stay forever in the days when Tuan Tuan was two — and I also want her to grow up and see a wider, more beautiful world.
 Anyway, little one, Dad misses you.
 
-![Tuan Tuan at age two](attachments/2026/03/2yo_Tuantuan.jpg)
+![Tuan Tuan at age two](../../../attachments/2026/03/2yo_Tuantuan.jpg)
 ```
 
 <p align="center">
@@ -158,18 +286,28 @@ Anyway, little one, Dad misses you.
 
 ---
 
-## Four Promises
+## Four Promises & Data Safety Guarantees
 
-Life Index CLI Core does two things: **write a life (`write`) and search a life (`search`)**. Around that center, we make four promises — **written into the [CHARTER](./CHARTER.md), externally auditable, and only ever strengthened, never weakened**. If Life Index ever breaks one of them, quote this section back at us.
+Around **writing a life + searching a life**, we make four promises locked in the [CHARTER](./CHARTER.md) — only ever strengthened, never weakened — backed directly by code and automated gates:
 
 | | Promise | In one line |
-|:---:|:---|:---|
-| **P1** | **Growth Rings** | Every entry stays. Edits are retrospective revisions, never silent overwrites. |
-| **P2** | **Complete Without LLM · Stronger With** | CLI Core does write + search without calling any LLM; an Agent's orchestration only makes it stronger. |
+| :---: | :--- | :--- |
+| **P1** | **Growth Rings** | Every entry stays; edits keep byte-level revisions and notes never alter original text. |
+| **P2** | **Complete Without LLM · Stronger With** | CLI Core records and searches with zero LLM calls; Agent orchestration only makes it stronger. |
 | **P3** | **Plain Markdown Forever** | If Life Index disappears tomorrow, your data still opens in any text editor. |
 | **P4** | **Engineered for 50 Years** | It began as a father's letter to his daughter, engineered to outlive its author. |
 
-> Each promise has a matching **falsification condition** (what counts as a breach) locked in the CHARTER. Open the panel below for the engineering form and the runnable test anchor of each.
+### How Your Data Is Protected in Code (Auditable, Not Just Slogans)
+
+- **Physical anti-overwrite**: `fragment add` and `write` stage to a same-directory temp file, `fsync`, and publish via create-only `os.link` so existing entries are never overwritten; `edit` runs a lossless round-trip serialization guard (`E0202` fail-closed) and archives prior bytes into `.revisions/` before replacing.
+- **Zero-edit fragment notes**: When you clarify or correct a fragment later, `fragment note` leaves your original words byte-for-byte untouched and appends an isolated note block with a random boundary; search even reports `matched_in: "original" | "note" | "both"`.
+- **Anti-hallucination hard gate on digests**: `digest write` verifies every quote attributed to a fragment exists **verbatim** in that fragment (rejecting with `E0904` otherwise), requires explicit `written_by` attribution on AI-proposed descriptive fields, and keeps digests strictly isolated from the verbatim FTS pool.
+- **Reversible cleanup, fault injection & machine-enforced no-LLM**: No CLI command physically deletes your journals; maintenance quarantines items into `.trash/maintenance/` with SHA-256 restore. The write pipeline is backed by 20+ fault-injection scenarios, 380+ test files, and an AST-level static no-LLM gate (`.github/scripts/check_l2_no_llm.py`).
+- **Four honest boundaries to know upfront**:
+  1. **Plaintext backup & encryption responsibility**: `life-index backup` creates **plaintext copies + a SHA-256 recovery manifest** (use `life-index backup --dest <dir> --full` for verified complete disaster recovery; unmanifested incremental/legacy backup directories also restore present standing documents, `entity_graph.yaml`, and `.revisions/`, without SHA-256 manifest verification). **The tool does not encrypt backups** — encrypt locally before syncing anywhere to the cloud.
+  2. **Offline boundary**: `fragment add` and `search` are 100% offline (`search` may refresh rebuildable `.index/` only, never touching source data). `write` queries Open-Meteo when location is set without weather, `bootstrap`/`upgrade` check PyPI versions, and `source_url` downloads remote attachments — set `LIFE_INDEX_NO_NET=1` to disable weather and version network calls.
+  3. **Schema migration boundary**: `edit`, `digest`, `alfred.md`, `user_profile.md`, and `migrate --apply` all preserve pre-rewrite bytes under `.revisions/`; `migrate --apply` drops retired v2 fields during deterministic schema upgrades, so running `backup --full` first is still recommended.
+  4. **Human-readable index cleanup boundary**: `INDEX.md`, `index_YYYY.md`, `index_YYYY-MM.md`, and `by-topic/` are never auto-deleted and preserve human-written review prose; `Entities/*.md` are regenerable entity profile pages whose stale pages may be pruned on explicit `generate-index`.
 
 <details>
 <summary>Open · Constraint carriers and falsification conditions</summary>
@@ -186,14 +324,14 @@ Life Index CLI Core does two things: **write a life (`write`) and search a life 
 
 > The industry habit is to publish a polished **end-to-end + LLM-synthesized** score, making it look like the retrieval system's own ability. Life Index does the opposite — **CLI Core proves its own floor; LLM enhancement is explicit opt-in**: search results come from deterministic code (auditable, reproducible, zero-token, fully offline); switching between Claude / GPT / DeepSeek / a local Llama changes nothing on the CLI Core side. **The LLM is frosting, not foundation; the foundation already stands.**
 > · **Constraint**: [CHARTER](./CHARTER.md) §1.5 + §1.9 + §1.10 + §1.11 (§1.11 is in the §5.3 non-weakenable list)
-> · **Current verification surface**: 20+ CLI commands · automated unit, contract, and integration test suite · public synthetic token-match blocker · private quality eval is advisory evidence only
+> · **Current verification surface**: 20+ CLI commands · automated unit, contract, and integration test suite · public synthetic token-match blocker (sentinel on scan path + full recall-first contract suite) · private quality eval is advisory evidence only
 > · **Falsification**: (a) a default L2 retrieval path adds precision-threshold truncation that drops token-match candidates; (b) any default-path module implicitly bundles an LLM / initializes a provider client / reads an API key; (c) the default path introduces an embedding model or vector-index build — any one is a breach.
 
 **P3 · Plain Markdown Forever**
 
-> The SQLite indexes and derived caches under `.index/` are all rebuildable. Your journals, attachments, and frontmatter are readable in any text editor, with no Life Index present. **Software may vanish; the data does not.**
+> The SQLite indexes under `.index/` and the navigation projection under `.life-index/index-b/` are all rebuildable. Your journals, attachments, entity graph, and standing documents open in any text editor with no Life Index present. **Software may vanish; the data does not.**
 > · **Constraint**: [CHARTER](./CHARTER.md) §1.1 + §1.2 + §1.6 (all in the §5.3 non-weakenable list)
-> · **Falsification**: user-originated content is stored only in a non-Markdown format, or `.index/` cannot be fully rebuilt from `Journals/`.
+> · **Falsification**: user-originated content is stored only in a non-Markdown format, or `.index/` and `.life-index/index-b/` cannot be fully rebuilt from source data.
 
 **P4 · Engineered for 50 Years**
 
@@ -204,101 +342,12 @@ Life Index CLI Core does two things: **write a life (`write`) and search a life 
 </details>
 
 > *Even if Life Index remains a lonely repository with one developer, one user, and zero stars forever, I will keep working on it. Because that user is me, and what it preserves is what I want to leave for my daughter.*
->
-> *Tuan Tuan, this one is for you.*
 
 ### What We Deliberately Don't Do
 
-To keep the four promises above, Life Index deliberately gives up a batch of "industry defaults":
+**✕ Cloud storage · ✕ Rich-text editing · ✕ Real-time collaboration · ✕ Bundled LLM / embedding model · ✕ In-tool Vector RAG · ✕ AI that thinks for you**
 
-**✕ Cloud sync · ✕ Rich-text editing · ✕ Real-time collaboration · ✕ Bundled LLM / embedding model by default · ✕ In-tool Vector RAG · ✕ AI that thinks for you**
-
-For the detailed reasoning behind these trade-offs, see → [Design Decisions](#design-decisions).
-
----
-
-## Quick Start
-
-<details>
-<summary>🗣️ End users: hand the project to your Agent to install (click to expand)</summary>
-
-<br>
-
-Paste the following to your Agent (**Hermes**, OpenClaw, Claude Desktop, Codex, etc.):
-
-```text
-Please read and strictly follow `AGENT_ONBOARDING.md` in this repository to complete Life Index installation, initialization, and verification:
-https://github.com/DrDexter6000/life-index/blob/main/AGENT_ONBOARDING.md
-
-Requirements:
-1. Read `AGENT_ONBOARDING.md` first; if there is no Life Index command or checkout locally yet, obtain a runnable `bootstrap` via the document's minimal install snippet
-2. Run `life-index bootstrap --json` or, inside a checkout, `python -m tools bootstrap --json`
-3. Before recreating `.venv`, running `health`, adopting a checkout, deleting any directory, or classifying fresh install / upgrade / repair, read the bootstrap JSON first
-4. If a local checkout is discovered, assess it with bootstrap's `--checkout-path` / `--checkout-origin` rules; adopt it only when `safe_to_adopt: true`
-5. Handle `needs_human` first, then follow `execution_policy` and `safe_next_steps` in order; do not treat "clean slate" / "fresh install" / "start from scratch" as permission to delete existing journal data
-6. All Python/CLI commands must use the virtual environment path specified by the document
-7. If any step fails, stop immediately and report the exact error
-8. Report back using the format required by the document
-```
-
-</details>
-
-<details>
-<summary>🖥️ Developers: clone + venv install (click to expand)</summary>
-
-<br>
-
-```bash
-git clone https://github.com/DrDexter6000/life-index.git
-cd life-index
-
-# Create virtual environment + editable install (no LLM, no embedding model by default)
-python3 -m venv .venv
-.venv/bin/pip install -e .    # Windows: .venv\Scripts\pip install -e .
-```
-
-</details>
-
-<details>
-<summary>⌨️ Developer commands (click to expand)</summary>
-
-<br>
-
-| Action | Command |
-|:---|:---|
-| Activate virtual environment | `source .venv/bin/activate` (Windows: `.venv\Scripts\activate`) |
-| Full command list | `life-index --help` |
-| Version + commit | `life-index --version` |
-| High-frequency capture (verbatim fragments) | `life-index fragment add` |
-| Session-start / end-of-day read-only briefing | `life-index brief --view session` / `life-index brief --view day` |
-| Repair both retrieval projections | `life-index index` |
-| Generate human-readable Markdown indexes on demand | `life-index generate-index` |
-| Per-command flags / payload fields / examples / error codes | `life-index <command> --help` |
-| Full CLI and envelope contract | `docs/API.md` |
-| Run unit tests | `python -m pytest tests/unit/ -v` |
-
-> **Safe debugging**: for manual testing/acceptance, set a temporary `LIFE_INDEX_DATA_DIR` and use copied sandbox data instead of operating on the real user directory.
-
-</details>
-
-<details>
-<summary>🔍 Troubleshooting (click to expand)</summary>
-
-<br>
-
-**Skill trigger is unreliable** → use `"/life-index" + intent keyword` (e.g. `/life-index write journal: ...`)
-
-**Tool error (`ModuleNotFoundError`)** → make sure you use `.venv/bin/python` (not system Python); inside a host skill directory, read its `LAUNCHER.json` (`AGENT_ONBOARDING.md` lives in the repository, not the skill directory, and is for install/upgrade/repair diagnosis); or run `life-index bootstrap --json` to classify the install.
-
-**Fresh install shows degraded health** → for a brand-new / empty-data install, a pre-init `degraded` is expected, not a failure; if `safe_next_steps` includes index or skill-artifact commands, run them in order and re-run health.
-
-**A legacy integration still passes `--semantic*`** → it is a compatibility no-op; it will not install a model, build a vector index, or change results. Core retrieval is Keyword + Index Tree + Entity Graph; for "search by meaning," let your host Agent rewrite the query and run multi-pass retrieval.
-
-**Virtual environment corrupted (after a Python upgrade / system migration)** → first confirm `bootstrap --json` has identified the current directory as the intended install target, then recreate the code environment without touching user data.
-
-**Upgrading to a new version** → run the onboarding bootstrap gate first, then follow the returned `execution_policy` and `safe_next_steps`.
-
-</details>
+For the reasoning behind these trade-offs, see → [Design Decisions](#design-decisions).
 
 ---
 
@@ -323,7 +372,7 @@ That is not science fiction — it is the long horizon of Life Index. And the fi
 
 <br>
 
-> From the moment we are born, the brain is a physically degraded, carbon-based multimodal model.
+> From the moment we are born, the brain is a carbon-based multimodal system slowly shaped by time.
 >
 > It spends a lifetime collecting fragmented training data through five sensory channels,
 > doing unsupervised learning in the dreamscapes of memory,
@@ -364,8 +413,8 @@ That is not science fiction — it is the long horizon of Life Index. And the fi
                    ▼
 ┌──────────────────────────────────────┐
 │    ~/Documents/Life-Index/           │
-│    Plain Markdown + YAML             │   <- your digital legacy
-│    INDEX.md -> yearly -> monthly -> entries
+│    Plain Markdown + YAML + Graph     │   <- your digital legacy (source of truth)
+│    Journals/ · attachments/ · .revisions/ │
 │    Readable by any text editor       │
 │    50 year lifespan                  │
 └──────────────────────────────────────┘
@@ -375,20 +424,16 @@ That is not science fiction — it is the long horizon of Life Index. And the fi
 
 ### Two Things × Two Layers
 
-Life Index fits into a 2×2 matrix — the vertical axis is the **two things** it does (write + search), the horizontal axis is the **two layers** that do them (deterministic CLI Core + your Agent's enhancement):
-
-| | **L2 · CLI Core**<br>Deterministic · offline · zero LLM · zero token | **L3 · Agentic Enhancement**<br>Your Agent · your LLM · your API key |
-|:---|:---|:---|
-| **✍️ write**<br>record life | Markdown + YAML write<br>Attachment management / incremental index<br>Entity Graph maintenance | Frontmatter drafting<br>Sentiment / entity / tag suggestions<br>Weather / location enrichment<br>Editing suggestions |
-| **🔍 search**<br>retrieve life | FTS5 keyword search<br>Index Tree host navigation<br>Entity Graph deterministic expansion<br>`--semantic*` compatibility no-op | Query rewrite / intent detection<br>Multi-pass retrieval orchestration<br>Evidence filtering / summary / explanation<br>Citation assembly / report writing |
-
-**How to read it**: the left column is the deterministic capability Life Index provides ([CHARTER](./CHARTER.md) §1.5 + §1.11); the right column is the language and reasoning work your Agent does with its own LLM. Life Index does not bundle an embedding model or maintain an in-tool vector RAG; "search by meaning" happens in the right column.
+| | **L2 · CLI Core**<br>Deterministic · zero LLM · zero token | **L3 · Agentic Enhancement**<br>Your Agent · your LLM · your API key |
+| :--- | :--- | :--- |
+| **✍️ write**<br>record life | Verbatim fragments (`fragment add`), isolated notes (`fragment note`) & structured revisions<br>Day Digest quote verification & logical backlinks (`digest write` / `link`)<br>Lossless attachments, EXIF extraction, optional weather lookup (`LIFE_INDEX_NO_NET=1` disables) & live index updates | Day Digest drafting & `related_entries` link judgment<br>Sentiment / entity / tag suggestions<br>Editing and reflection suggestions |
+| **🔍 search**<br>retrieve life | FTS5 keyword search (`retrieval_coverage.v1`, non-truncating) & read-only `backlinked_by` queries<br>Rebuildable directory navigation (auto-fresh on writes)<br>Entity Graph alias & kinship deterministic expansion<br>One-call physically read-only `brief --view session` / `day` | Query rewrite / intent detection<br>Multi-pass retrieval orchestration<br>Evidence filtering / summary / explanation<br>Source-cited answers & reports |
 
 > *The intelligence is yours; the memory is yours; Life Index is the protocol layer where they meet.*
 
 ### Roadmap
 
-**CLI Core's current stable line** is in daily use — not a prototype, not a demo, but a system validated by an automated unit, contract, and integration test suite, green CI, and real personal use; the current package version is owned by `life-index --version` and [CHANGELOG.md](./CHANGELOG.md). **From 2.0 on, every write keeps both retrieval projections fresh (SQLite `.index/` + Index B `.life-index/index-b/`), one `life-index index` repairs both, and the human-readable Markdown indexes are generated on demand and never auto-deleted. The foundation is laid; the GUI experience layer now lives in its own public repository, while this CLI repo keeps the deterministic tool layer and the CLI/GUI relationship entry point (GUI 2.0 integration contract: [`docs/GUI_2_0_CONTRACT.md`](./docs/GUI_2_0_CONTRACT.md)).**
+**CLI Core's current stable line** is in daily personal use; the current package version is owned by `life-index --version` and [CHANGELOG.md](./CHANGELOG.md). **The foundation is laid; the GUI experience layer evolves in its own public repository over the executable [GUI 2.0 integration contract](./docs/GUI_2_0_CONTRACT.md).**
 
 <details>
 <summary>🧱 The foundation already built (CLI Core, click to expand)</summary>
@@ -396,23 +441,17 @@ Life Index fits into a 2×2 matrix — the vertical axis is the **two things** i
 <br>
 
 | Capability | Status | Notes |
-|:---|:---:|:---|
-| Journal write / edit | ✅ | Structured Markdown + YAML, with auto weather/sentiment/entity tagging |
-| Two-projection live indexing | ✅ | SQLite (`.index/`) + Index B (`.life-index/index-b/`) stay fresh across writes; one `life-index index` repairs both |
-| Fragments + day digests + logical backlinks | ✅ | `fragment add` for verbatim capture; `digest write` / `link` / `candidates` for day-level synthesis and links; read-only `backlinked_by` |
-| One-call read-only briefing (brief) | ✅ | `brief --view session\|day` returns session-start / end-of-day briefings with zero writes; the 6th MCP capability |
-| Optional thin MCP projection (6 tools) | ✅ | `life-index[mcp]`: `health`, `journal_get`, `search`, `attachment_inspect`, `fragment_add`, `brief` |
-| Layered life retrieval | ✅ | Keyword exact match + Entity Graph expansion; Agent optionally handles pre-search orchestration and post-search expression |
-| Index Tree host navigation | ✅ | `ensure → discover → navigate` three-step navigation; browse your life directory by time / topic / tag facet |
-| Smart-search orchestrator | ✅ | Emits an agent-ready deterministic scaffold; query rewrite and refinement done by the host agent, no LLM in the tool |
-| Search quality evaluation (eval) | ✅ | Public synthetic Core contracts and the sentinel block deterministic regressions; local/private, noise, and quality metrics are advisory evidence only |
-| Entity Graph + quality audit + maintenance | ✅ | Alias resolution, relationship inference, duplicate/orphan detection + Agent-interview repair |
-| One-page install / upgrade (bootstrap) | ✅ | `bootstrap --json` emits a deterministic execution_policy + freshness check; reliably delivers SKILL into the host skill library |
-| Data doctor | ✅ | `maintenance audit` is the single source for data-integrity detection; `verify` is the read-only check |
-| Schema migration | ✅ | Chain migration framework, deterministic backfill + Agent semantic enrichment |
-| Per-operation observability | ✅ | trace_id + step timings + status diagnostics on every operation |
-| Backup / integrity verification | ✅ | Encrypted backup + data consistency checks |
-| Cross-platform | ✅ | Windows / macOS / Linux, Python 3.11+ |
+| :--- | :---: | :--- |
+| Verbatim fragments + isolated notes + revisions | ✅ | `fragment add` / `note` leave original words untouched; `write` / `edit` guard round-trip fidelity and archive `.revisions/` |
+| Day digests + logical backlinks | ✅ | `digest write` verbatim quote verification + `written_by` attribution; `digest link` / `candidates` & read-only `backlinked_by` |
+| One-call read-only briefing (`brief`) | ✅ | `brief --view session` / `day` returns session-start / end-of-day facts with zero writes, zero locks, zero subprocesses |
+| Live dual-projection indexing + unified repair | ✅ | Writes keep SQLite (`.index/`) and rebuildable navigation trees (`.life-index/index-b/`) fresh; one `life-index index` repairs both |
+| Optional thin MCP projection (6 tools) | ✅ | `life-index[mcp]` (`python -P -m tools.mcp_projection`): only `fragment_add` writes; `health` / `journal_get` / `brief` / `attachment_inspect` are physically read-only; `search` refreshes `.index/` only |
+| Photo EXIF timeline import & probe | ✅ | `import --source media.photo_timeline` extracts JPG/PNG/HEIC EXIF into day-grouped archives; `attachment inspect` probes local or archived files read-only |
+| Recall-first search + Entity Graph expansion | ✅ | Non-truncating candidate retrieval; kinship/role expansion, dynamic tokenizer dictionary injection, single-char suppression, FTS5 escaping |
+| Data doctor + reversible quarantine + backup | ✅ | `maintenance audit` / `verify`; `.trash/maintenance/` SHA-256 restore; plaintext full/incremental backup + SHA-256 manifest (complete restore via `--full`) |
+| One-page diagnostic onboarding (`bootstrap`) | ✅ | Read-only diagnosis emitting `execution_policy` & `safe_next_steps`; `sync-skill` delivers skills and `LAUNCHER.json` |
+| Cross-platform design & gate coverage | ✅ | Designed for Windows / macOS / Linux (Python 3.11+); authoritative local `scripts/gate.py` tests Windows + WSL Linux, GitHub advisory Backstop runs Linux |
 
 </details>
 
@@ -424,8 +463,8 @@ Life Index fits into a 2×2 matrix — the vertical axis is the **two things** i
 On top of a solid CLI Core + GUI, more modules will grow — each a combination of **stable record format + deterministic retrieval + Entity Graph enrichment + host-Agent orchestration**:
 
 | Module | Codename | Description |
-|:---|:---|:---|
-| EXIF photo timeline | **Light Rings** | Extract time/place/scene from photos; build a new user a 5-year visual ring of growth in a day |
+| :--- | :--- | :--- |
+| Visual photo rings (GUI) | **Light Rings** | Build cross-year visual maps and magazine reviews in the GUI on top of the CLI's EXIF timeline |
 | Social history import | **Retrograde** | Parse official platform export zips and bring 20 years of posts into Life Index |
 | Childhood memory entry | **Time Traveler** | Those precious childhood fragments can be recorded now |
 | Memoir generation | **Memoir Engine** | Weave fragmented journals into a coherent narrative; your life, as a book |
@@ -452,7 +491,7 @@ Fifty years spans at least three hardware generations, several operating-system 
 
 ## Design Decisions
 
-> A few of Life Index's key trade-offs — none of them technical debt, all **evidence-backed, architecturally consistent, deliberate choices**. The main line gives the conclusion; here is the "why."
+> A few of Life Index's key trade-offs — none of them technical debt, all **evidence-backed, architecturally consistent, deliberate choices**.
 
 <details>
 <summary>🧭 Why no in-tool vector RAG (click to expand)</summary>
@@ -461,36 +500,36 @@ Fifty years spans at least three hardware generations, several operating-system 
 
 Many people's first question about Life Index: it's a personal retrieval system in 2026 — why is the default search still keyword, not vector semantics?
 
-It is a deliberate choice, with four layers of reasoning, from architecture to measurement:
+It is a deliberate choice, with four layers of reasoning:
 
 **① Architecture — intelligence belongs to the host Agent; the tool does deterministic primitives only.**
-Life Index is agent-native: it gives the host Agent auditable, reproducible, zero-token, fully-offline deterministic primitives; "understanding meaning" should be done by an ever-stronger host Agent. Stuffing semantics inside the tool inserts a silently-fallible probabilistic layer between the Agent and the data — and the Agent is already good at this.
+Life Index gives the host Agent auditable, reproducible, zero-token, offline deterministic primitives; "understanding meaning" belongs to an ever-stronger host Agent. Stuffing semantics inside the tool inserts a silently fallible probabilistic layer between the Agent and the data.
 
-**② Retrieval — default keyword-only honest floor; vectors stay out of the default path.**
-The retrieval layer's promise to you is "don't miss any fragment of your life" ([CHARTER §1.11](./CHARTER.md)), which requires the default to be **recall-first**: faithfully return every token-match candidate, without relevance-threshold truncation at the source. Vector retrieval is inherently noisy and structurally tensions with recall-first.
+**② Retrieval — recall-first keyword floor; vectors stay out of the default path.**
+The retrieval layer's promise is "don't miss any fragment of your life" ([CHARTER §1.11](./CHARTER.md)), requiring **recall-first** behavior: faithfully return every token-match candidate without relevance-threshold truncation. Vector retrieval is inherently noisy and pulls against recall-first.
 
 **③ Verification — the public blocker protects recall-first without publishing private-corpus fingerprints.**
-The repository's synthetic token-match assertion blocks deletion of real matches. Local/private quality eval remains advisory evidence for observing ranking, noise, and nDCG; it cannot override Core truth, and public guidance does not publish private query counts, exact metrics, or failure facts.
+The repository's synthetic token-match blocker prevents deletion of real matches alongside the full recall-first contract suite. Local/private quality eval remains advisory evidence for observing ranking behavior and never overrides Core truth.
 
-**④ Engineering — the default install is lighter, faster, more offline.**
-Enabling semantic retrieval needs a ~**1.3 GB** ML stack (torch + CUDA) and drags first-time install to ~**16 minutes**. We split it into an opt-in extra; the default install is instant and fully offline.
-
-> **This is not anti-RAG.** What we precisely did: pulled the heavy model stack out of the default install, retired the in-tool LLM/RAG orchestration path, and locked the default search shape to keyword-only (written into [CHARTER §1.11 / §3.2 amendment](./CHARTER.md), in the §5.3 non-weakenable list). The `--semantic*` flags remain as compatibility no-ops — old calls don't error, but nothing is downloaded, indexed, or changed.
->
-> *A clear shift in retrieval engineering in recent years: hand "expand the query by meaning" to the LLM (done by the host Agent), and "structured expansion" to the knowledge graph. Life Index's Entity Graph + Agent orchestration land exactly on that path. Give meaning to the Agent, relations to the graph — faster, leaner, and more accurate.*
+**④ Engineering — lighter, faster, offline install.**
+In-tool semantic retrieval used to pull a ~**1.3 GB** ML stack (torch + CUDA) and drag first-time install to ~**16 minutes**. That dependency stack has been removed completely; default install is instant and offline. `--semantic*` flags remain only as compatibility no-ops.
 
 </details>
 
 <details>
-<summary>🤖 Agent-Native, not Agent-First (click to expand)</summary>
+<summary>🤖 Agent-Native & AaaU: Agent as a User (click to expand)</summary>
 
 <br>
 
-> Agent-First means "we consider what Agents need." Agent-Native means "the system was born in the language Agents speak."
+> Agent-First means "remembering Agents later." Agent-Native means "the system speaks an Agent's tongue from line one." **AaaU (Agent as a User)** goes one step further: **since your host Agent operates the CLI every day on your behalf, treat the Agent's ergonomics as a real UX discipline.**
 
-Life Index's CLI is not a human command-line tool with AI bolted on — its structured signal system, confirmation workflows, and enum-style error codes are an Agent's native tongue from the first line. An Agent does not parse vague natural-language errors; it receives enum values and deterministic recovery paths.
+Life Index has two users: you decide what matters and what stays, while your host Agent calls the CLI daily to capture, organize, retrieve, and audit. Rather than bolting AI onto a human CLI:
 
-But Agent-Native does not mean Agent-only: we give Agents what they need most — **precise machine interfaces** — and humans what they need most — **natural-language conversation and a visual experience**.
+- **Defaults and guidance over memorization**: rules the Agent once had to memorize are pushed into sensible defaults, one-call read-only briefings (`brief`), a lean progressive-disclosure `SKILL.md`, and enum error codes that state what to do next.
+- **Friction fixed in the tool, not patched in prompts**: every rough edge surfaced in real journaling (bloated context, redundant index upkeep, Windows PowerShell encoding traps, extra round-trips) is fixed directly in the CLI. **Your Agent starts where ours left off, while a human still owns the memories, sets the direction, and decides what stays.**
+- **Built-in ethical restraint**: interaction style choices never mark a recommended default, option-card clicks never fabricate fake user fragments, and casual chat is never silently archived.
+
+We give Agents **precise, low-friction machine interfaces**, and give humans **natural-language conversation and a magazine-grade visual experience**.
 
 </details>
 
@@ -505,31 +544,39 @@ Prefer manual maintenance over automation traps.
 Prefer reliability over performance.
 ```
 
-Vector-threshold tuning, model installs, index caches, noise gating — all easily become the "automation trap" of the second line. Keyword + Index Tree + Entity Graph is simple, auditable, and faster and more deterministic than hybrid.
+Vector-threshold tuning, heavy model installs, and silent summary overwrites all easily become the "automation trap" of the second line. Keyword + Entity Graph + rebuildable directory navigation is simple, auditable, and reproducible.
 
 </details>
 
 <details>
-<summary>🔒 Data Sovereignty: Your Soul Does Not Belong in the Mikoshi (click to expand)</summary>
+<summary>🔒 Data Sovereignty & Directory Layout: Must Back Up vs. Rebuildable (click to expand)</summary>
 
 <br>
 
-Life Index is local-first and keeps program and data fully separated. User journals live under your own user directory:
+Life Index is local-first and keeps program and data completely separated under your user directory:
 
 ```
 ~/Documents/Life-Index/
-├── INDEX.md                     # Root index — your life map
-├── Journals/                    # Journals by year/month
+│
+│  -- Must back up (source of truth; survives without Life Index) --
+├── Journals/                    # Fragments, structured journals & day digests (YYYY/MM/)
 │   └── 2026/03/...
-├── attachments/                 # Photos, videos, voice notes
-├── by-topic/                    # Topic index, orthogonal to the time tree
-├── .index/                      # Machine retrieval layer (FTS5 + metadata cache, not human-readable, rebuildable)
-└── .life-index/index-b/         # Index B navigation projection (rebuildable; kept fresh across writes alongside .index/)
+├── attachments/                 # Original photos, videos, voice notes (lossless bytes)
+├── entity_graph.yaml            # People / places / topics entity graph & aliases
+├── alfred.md / user_profile.md  # Optional standing steward & user profiles
+├── .revisions/                  # Byte-level snapshots before revisions
+├── .trash/maintenance/          # Reversible quarantine (SHA-256 restore)
+├── .life-index/config.yaml      # Optional user config (and ingest ledgers)
+│
+│  -- Rebuildable at any time (derived state) --
+├── .index/ & .cache/            # SQLite FTS5, relation graph & metadata cache (auto-fresh)
+├── .life-index/index-b/         # Rebuildable directory navigation projection (auto-fresh)
+└── INDEX.md / by-topic/ / Entities/  # On-demand human Markdown (`generate-index`)
 ```
 
-`Journals/` is the source of truth; delete `.index/`, run `life-index index --rebuild`, and all retrieval rebuilds. **The data does not depend on any Life Index runtime** — program and data are fully decoupled, which is exactly what makes "no cloud storage" possible.
+Delete `.index/`, `.cache/`, or `.life-index/index-b/` at any time and run `life-index index --rebuild` to rebuild all retrieval and navigation projections cleanly (**do not delete the entire `.life-index/` folder, as it also holds your optional `config.yaml`**).
 
-> **Life Index strongly recommends local backups** — protect your **Relic**, and do not voluntarily feed your **Engram** into a corporation's **Mikoshi**.
+> **Backup reminder**: run `life-index backup --dest <dir> --full` to create a complete restorable plaintext backup with a SHA-256 recovery manifest. **The tool does not encrypt backups** — encrypt locally before uploading to any third-party cloud service.
 
 </details>
 
@@ -538,22 +585,24 @@ Life Index is local-first and keeps program and data fully separated. User journ
 ## Documentation
 
 | Document | When to read |
-|:---|:---|
-| **[CHARTER.md](./CHARTER.md)** | **Project constitution — invariants and non-weakenable promises (the legal layer of the four promises)** |
-| **[SKILL.md](./SKILL.md)** | Agent skill definition, tool interfaces, workflows |
-| **[API.md](./docs/API.md)** | Tool parameters and response contracts |
+| :--- | :--- |
+| **[CHARTER.md](./CHARTER.md)** | **Project constitution — invariants and non-weakenable promises** |
+| **[SKILL.md](./SKILL.md)** | Agent skill definition, triggers, and daily workflows |
+| **[AGENT_ONBOARDING.md](./AGENT_ONBOARDING.md)** | Agent install, upgrade, repair, and handoff guide |
+| **[CHANGELOG.md](./CHANGELOG.md)** | Release history and upgrade compatibility notes |
+| **[API.md](./docs/API.md)** | CLI parameters, response envelopes, and error contracts |
 | **[GUI_2_0_CONTRACT.md](./docs/GUI_2_0_CONTRACT.md)** | Executable GUI 2.0 → CLI integration contract |
-| **[ARCHITECTURE.md](./docs/ARCHITECTURE.md)** | Architecture and key decisions (ADR) |
-| **[ENTITY_GRAPH.md](./docs/ENTITY_GRAPH.md)** | Entity Graph operating contract |
+| **[ARCHITECTURE.md](./docs/ARCHITECTURE.md)** | Implementation architecture, data formats, and ADRs |
+| **[ENTITY_GRAPH.md](./docs/ENTITY_GRAPH.md)** | Entity Graph operating and alias-expansion contract |
 | **[VERSIONING.md](./docs/VERSIONING.md)** | Versioning and release policy |
 
 ## Contributing
 
-Life Index is still personally driven, but the idea has already outgrown "a father writing logs for his daughter." If you are a creator, therapist, family historian, agent-native engineer, or quantified-self practitioner, the [four promises](#four-promises) may describe exactly the tool you have been missing.
+Life Index is driven by real daily use, and the idea has outgrown "a father writing logs for his daughter." If you are a creator, therapist, family historian, agent-native engineer, or quantified-self practitioner, contributions are welcome:
 
-- **Module development** — the highest-impact contribution. Each [future module](#roadmap) is a self-contained unit, following [CHARTER §1.9](./CHARTER.md) agent-native principles with no LLM held by default.
+- **Module development** — each [future module](#roadmap) is a self-contained unit following [CHARTER §1.9](./CHARTER.md) agent-native principles with no bundled LLM.
 - **Open an Issue** — share your use case, report a bug, or propose a module direction.
-- **Translation / share your story** — help more people understand the project in their own language; if Life Index helped you preserve a moment that mattered, we would like to hear it.
+- **Translation / share your story** — help more people read this in their own language; if Life Index helped preserve a moment that mattered, we would love to hear it.
 
 ## License
 
@@ -563,8 +612,8 @@ Plain-language summary: local use, personal journaling, and running Life Index o
 
 ---
 
-> *"I want our family to stay forever in the days when Tuan Tuan was two — and I also want her to grow up and see a wider, more beautiful world.*
-> *Anyway, little one, Dad misses you. Tuan Tuan, this one is for you."*
->
+> *"I want our family to stay forever in the days when Tuan Tuan was two — and I also want her to grow up and see a wider, more beautiful world.*  
+> *Anyway, little one, Dad misses you."*  
 > *— from the first Life Index entry, March 4, 2026*
-> *This is not a record of her growth. It is a record of my love for her.*
+>
+> *Tuan Tuan, this one is for you. This is not a record of her growth. It is a record of my love for her.*

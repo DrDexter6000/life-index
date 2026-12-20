@@ -30,7 +30,7 @@
 
 ## 循环
 
-1. **找活**：每日定时复盘首选一次只读 `life-index brief --view day --json`（或 MCP `brief(view="day")`），一步拿到 `digest_status`（今日/昨日待整理态与积压天数）、自动跨月 `recent_7_days`、`standing_ages`、`archive_activity` 与历史同日线索；单独排查历史范围仍可用 `life-index digest pending`（可加 `--range 2026-03-01..2026-03-31`）。
+1. **找活**：每日定时复盘首选一次只读 `life-index brief --view day --json`（或 MCP `brief(view="day")`），一步拿到 `digest_status`（今日/昨日待整理态、近 1–2 天刚补录或加注过的 `recently_touched` 历史 `pending`/`stale` 日期、`ingested_today_count` 与陈年积压 `backlog_pending_dates`）、自动跨月 `recent_7_days`、`standing_ages`、`archive_activity` 与历史同日线索；单独排查历史范围仍可用 `life-index digest pending`（可加 `--range 2026-03-01..2026-03-31`，每条 `pending` 带 `latest_ingested_date`，每条 `stale` 带 `latest_activity_date`）。
    - `pending`：还没有 digest、且至少有一条**未覆盖的原始碎片**的天——只含结构化
      `write` journal 的天**不进** `pending`（对它显式 `digest prepare` /
      `digest write` 仍然可用）；已被一条遗留日界 digest 合法覆盖的碎片也不重复触发；
@@ -47,9 +47,7 @@
      意味着归档视图不完整或有损坏的原始碎片——把这些 problem 如实报告给用户，
      **绝不把缺失的覆盖面当成"没有待写"**；`scan.unreadable_paths` 点名列不出/
      读不出的路径。
-   哪一天该写由你判断（比如今天还没过完，你可以等）。**若作为每日定时回顾执行，只处理
-   当前归属日（及如有遗漏的昨天，最多近 1–2 天）；遇到大量历史积压日期时不要自动批量
-   补写，仅在汇报末尾轻提积压天数即可。**
+   哪一天该写由你判断（比如今天还没过完，你可以等）。**若作为每日定时回顾执行，优先处理当前归属日、如有遗漏的昨天，以及 `digest_status.recently_touched` 中近 1–2 天内刚补录或加过更正批注的历史日期（单晚设合理上限如最多 5 天，超出部分在回复末尾一句轻问是否接着整理）；遇到更早未碰过的陈年积压（`backlog_pending_dates`）时绝不自动批量补写，仅在汇报末尾轻提积压天数即可。**
 2. **拿材料**：`life-index digest prepare --date 2026-03-07`。只读，不取锁、不建目录。
    返回里：
    - `snapshot`：写请求必须**原样回传**的对象，不要改、不要自己拼；
@@ -129,8 +127,8 @@
   （否则 `E0001`）。Core 只校验形状并原样存读，绝不推断、修改或拥有这些解释。
 - **日级 `location` 与 `weather` 提案（先落盘、再自然确认）**：严格按
   [Alfred role playbook](ALFRED_ROLE.md) 第 7 节的三档优先级提案日级 `location`
-  （当日碎片线索 `fragments[].location`/原文城市 → 近期未结束的外出/行程城市 →
-  `user_profile.md` 已确认常驻城市，拿不准是否返程则留空）。确定 `location` 后，
+  （当日碎片线索 `fragments[].location`/原文/EXIF 城市优先；近期外出行程与
+  `user_profile.md` 常驻城市兜底**仅适用于当下/近几日，严禁把今日常驻城市套用到更早历史日期**——历史日期缺同时代地点线索时 `location` 与 `weather` 一律留空）。确定 `location` 后，
   若碎片已有 `fragments[].weather` 则沿用，否则默认按 [Weather flow](WEATHER_FLOW.md)
   调用 `life-index weather --location "<地点>" --date YYYY-MM-DD` 补齐当天 `weather`
   （离线或查询失败留空，绝不阻断 `digest write`）。与 `mood` 相同，先主动落盘并在

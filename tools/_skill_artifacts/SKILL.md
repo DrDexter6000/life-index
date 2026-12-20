@@ -1,10 +1,12 @@
 ---
 name: life-index
-description: "Personal life archive: the user's own words kept as fragments, day digests, standing documents (alfred.md for lasting instructions and unfinished matters, user_profile.md for the user's profile), and deterministic keyword/entity retrieval. Use when the user wants something recorded or recalled, gives a lasting instruction, parks or closes a matter, or asks what is still pending: 'log this', 'record journal', 'search logs', 'what is still open', '记一下', '记日志', '写日记', '搜索记录', '以后都这样', '先挂着', '还有什么事挂着'. Features: Entity Graph search, attachment handling."
+description: "Personal life archive with steward Alfred (renamable): the user's own words kept as fragments, day digests, standing documents (alfred.md for lasting instructions and unfinished matters, user_profile.md for the user's profile), and deterministic keyword/entity retrieval. Use when the user greets Alfred ('Hello Alfred', '你好 Alfred'), wants something recorded or recalled, gives a lasting instruction, parks or closes a matter, or asks what is still pending: 'log this', 'record journal', 'search logs', 'what is still open', '记一下', '记日志', '写日记', '搜索记录', '以后都这样', '先挂着', '还有什么事挂着'. Features: Entity Graph search, attachment handling."
 user-invocable: true
 disable-model-invocation: false
 metadata: {"clawdbot":{"emoji":"📖","requires":{"bins":["python"]}}}
 triggers:
+  - "Hello Alfred"
+  - "你好 Alfred"
   - "/life-index"
   - "记日志"
   - "写日记"
@@ -45,7 +47,7 @@ triggers:
 
 - **正交分流（形态 → 时间 → 批拆）**：
   - **形态**：用户原话 / 随口说 / 倾诉 → `fragment add`（一字不改、无标题、无确认）；明确点名“写日志 / 写日记 / 写复盘”、明确补记历史某天的日志，或成品长文 → `write`；拿不准默认 `fragment add`，不必反问。
-  - **时间**：当下或历史只是日期参数（`fragment add` 的 `expressed_at` 是真实说话时刻，补录历史月份另传显式 `date`；`write` 用 `date`），不改变形态。
+  - **时间**：当下或历史只是日期参数（`fragment add` 的归属日由显式 `date` 决定、省略时取 `expressed_at` 墙钟，`expressed_at` 保持真实说话/写下时刻不伪造；`write` 在 JSON payload 传 `date`；历史日期禁套今日常驻城市），不改变形态。
   - **批拆**：多天成批、无逐张口述的原图/文件夹 → `import`（[Photo import playbook](references/PHOTO_IMPORT_REVIEW_PLAYBOOK.md) 按 EXIF 自动分天，不再按 ≤3/4+ 张硬切）；单次事件多张照片有口述仍归一条碎片或日志。
 - **零废话快路径纪律**：
   - **编码与 MCP**：Windows 下**绝不使用无防护 PowerShell 管道（`--data -`）传中文**（PowerShell 5.1 默认 ASCII 会静默存成 `???` 且报成功）；CLI 写无 BOM UTF-8 临时文件并用 `--data-file <file>` 传入。若已连接可选 Life Index MCP 投影，优先直接调用 MCP `fragment_add`（批量带 `compact: true`）、`attachment_inspect`、`journal_get`、`brief`（会话/当日只读简报快照）与 `search`（日常发现带 `compact: true`），直接拿原生单行 UTF-8 JSON，零 shell 引号或临时文件（本地文件/目录路径请传绝对路径——相对本地路径按 MCP 服务工作目录解析；归档 `attachments/...` 引用仍按已配置数据目录解析；若宿主仅暴露部分工具，回退同源 CLI）；否则用直接 CLI 加 UTF-8 `--data-file`。

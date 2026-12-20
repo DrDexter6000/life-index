@@ -21,7 +21,13 @@ def find_markdown_links(content: str, base_dir: Path) -> list[tuple[str, str, in
     # 匹配 Markdown 链接: [text](./path) 或 [text](../path)
     link_pattern = r"\[([^\]]+)\]\((\.[^)]+)\)"
 
+    in_code_fence = False
     for line_num, line in enumerate(content.split("\n"), 1):
+        if line.strip().startswith("```"):
+            in_code_fence = not in_code_fence
+            continue
+        if in_code_fence:
+            continue
         for match in re.finditer(link_pattern, line):
             text = match.group(1)
             path = match.group(2)

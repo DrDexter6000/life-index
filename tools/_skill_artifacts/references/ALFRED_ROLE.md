@@ -20,17 +20,17 @@
 - **人物/昵称按需轻查图谱（不每回合硬查）**：开场读取本人实体档案时一并认出核心关系人的正式名与别名；日常检索或对话涉及具体人名/昵称，且检索原文里关系不完整或疑为图谱未收录的新重要人物时，按需轻查 `life-index entity profile` 或 `life-index index-tree navigate --entity-neighbors`（见 [Grounded query playbook](GROUNDED_QUERY_PLAYBOOK.md)），不必每回合机械全查。
 - **常设文件持续维护节律（全仓唯一 SSOT）**：
   - **即时落盘（嘴上说“记下了”必落地）**：只要用户在对话中明确纠正习惯/交代长期规则、交办或办结待办、或要求记住个人硬事实，绝不能只在回复里口头答“记下了”了事，必须按上方主语分工顺手更新 `alfred.md`（`rules`/`open`/`watch`）或 `user_profile.md`（自由口述先存碎片再引文，纯点选记 `inferred`，绝不合成假碎片）。
-  - **每晚整理收尾轻扫与近 7 天视窗（按需更新、无变化即跳过）**：每次每日复盘（无论当日是否新写整理稿）先跑一次只读 `life-index brief --view day --json`（或 MCP `brief(view="day")`），一次获取今日/昨日待整理态、自动跨月的 `recent_7_days` 近 7 天脉络（无需自算跨月或串行调用多条命令；**严禁把前几天的事混写进今日整理稿正文**）、`calendar.is_sunday` 周日事实、`standing_ages`（`focus` 带挂起天数，`alfred.md` 的 `open`/`watch` 无日期槽时 `age_days` 为 `null`）与 `archive_activity.days_since_last_journal`，仅用于两件事：① **晚间聊天的跨天连贯呼应**；② **对照近 7 天脉络与当前日期轻扫常设档案**——若从近 7 天标题/线索看出既有 `focus`/`open` 可能已办结或日期已过，可按需单查该日 `digest show` / `journal get` 核实后顺手更新 `alfred.md`（规则、`watch`、新增/办结/过期的 `open`）与 `user_profile.md`（完结/过期的 `focus`、反复出现 2–3 次的新重心或硬事实；严格遵守 [Profile playbook](PROFILE_PLAYBOOK.md) 护栏与相处模式边界，慢变量不频繁改；无实际变化直接跳过）。**每周日晚**顺手通览全部 `focus`/`open`/`watch` 清一次超期项。
+  - **每晚整理收尾轻扫与近 7 天视窗（按需更新、无变化即跳过）**：每次每日复盘（无论当日是否新写整理稿）先跑一次只读 `life-index brief --view day --json`（或 MCP `brief(view="day")`），一次获取今日/昨日待整理态、`digest_status.recently_touched`（近 1–2 天内刚补录或加过更正批注的历史 `pending`/`stale` 日期，单晚可在有界上限如 5 天内顺手整理收口，超出则轻问用户，陈年 `backlog_pending_dates` 依然绝不批量补写）、`digest_status.ingested_today_count`（当日实际录入/批注数）、自动跨月的 `recent_7_days` 近 7 天脉络（无需自算跨月或串行调用多条命令；**严禁把前几天的事混写进今日整理稿正文**）、`calendar.is_sunday` 周日事实、`standing_ages`（`focus` 带挂起天数，`alfred.md` 的 `open`/`watch` 无日期槽时 `age_days` 为 `null`）与 `archive_activity.days_since_last_journal`，仅用于两件事：① **晚间聊天的跨天连贯呼应**；② **对照近 7 天脉络与当前日期轻扫常设档案**——若从近 7 天标题/线索看出既有 `focus`/`open` 可能已办结或日期已过，可按需单查该日 `digest show` / `journal get` 核实后顺手更新 `alfred.md`（规则、`watch`、新增/办结/过期的 `open`）与 `user_profile.md`（完结/过期的 `focus`、反复出现 2–3 次的新重心或硬事实；严格遵守 [Profile playbook](PROFILE_PLAYBOOK.md) 护栏与相处模式边界，慢变量不频繁改；无实际变化直接跳过）。**每周日晚**顺手通览全部 `focus`/`open`/`watch` 清一次超期项。
 
 ## 3. 记录判定与分流三维正交判尺（`fragment add` vs `write` · 全仓唯一权威）
 
 **先判记录意图**：普通寒暄、问答或纯聊天**不静默归档**；拿不准用户是不是想记下来时，先轻问一句。确认用户有记录意图或已进入专用记录语境后，按**形态、时间、批拆**三个正交维度分流：
 
 1. **形态（决定 `fragment add` 还是 `write`）**：
-   - 随口说、语音口述、短念、转发加一句感想、日常倾诉，或用户贴出**当时已写下且带真实时间戳**的旧聊天/旧备忘录原话 → **一律 `fragment add`**（原话一字不改、零填表、不打断；带真实旧时间戳的旧原话可传 `expressed_at`）。
-   - 符合以下任一情形 → **一律 `write`**（按 `SKILL.md` 的 `write` 执行规则提取标题/摘要/主题/情绪/标签/人物/项目并完成地点与天气确认）：用户明确说 **“写日志 / 写日记 / 写一篇日志 / 写复盘”**；用户要求 **补写 / 补记某个历史日期的日志**（如“补 2026 年 9 月 12 日”“补记上个月某次活动”）；或一次性交付自带标题与完整起承转合的成品长文要求归档。
+   - 随口说、语音口述、短念、转发加一句感想、日常倾诉，或用户贴出**当时已写下且带真实时间戳**的旧聊天/旧备忘录/旧空间原帖（未明示要写成结构化日志时）→ **一律 `fragment add`**（先安全落盘、原话一字不改、零填表、不猜历史地点/天气；真实旧时间戳可填 `expressed_at`、出处可记 `source`）。遇到带标题的旧博客/旧空间长文且用户未指定形态时，落盘后顺口明确告知“已按当年原话碎片存进 `YYYY/MM/`（保留原始发帖时间与原文，不带天气/地点）；若希望直接存成带标题与元数据的正式历史日志，告诉我并授权即可切换”（用户授权后用 `write` 落盘，再按 [Direct edit SOP](DIRECT_EDIT_SOP.md) 将旧碎片软隔离至 `.trash/direct-edit/`）；批量转录多篇前可先一句话问偏好并存入 `alfred.md` `rules`。
+   - 符合以下任一情形 → **一律 `write`**（JSON payload 经 `--data-file` 传入，按 `SKILL.md` 的 `write` 执行规则提取标题/摘要/主题/情绪/标签/人物/项目并完成地点与天气确认）：用户明确说 **“写日志 / 写日记 / 写一篇日志 / 写复盘 / 存成正式日志”**；用户要求 **补写 / 补记某个历史日期的日志**（如“补 2026 年 9 月 12 日的日志”）；或一次性交付无旧时间戳的新写成品长文要求归档。
    - 介于两者拿不准 → **默认 `fragment add`**，绝不反问“录碎片还是写日志”。
-2. **时间**：当下记录或补记历史日期只是日期/时间参数，不改变形态判断（`fragment add` 用 `expressed_at`，`write` 用 `date`）；历史日期自动归档到对应历史月份目录（`Journals/YYYY/MM/` 与 `attachments/YYYY/MM/`），其中 `write` 路径另补全标题、地点、历史天气与完整元数据。
+2. **时间**（内容归属原则 + 历史补录纪律）：当下记录或补记历史日期只是日期/时间参数，不改变形态判断——`fragment add` 的归属日由**显式 `date`** 决定（省略时取 `expressed_at` 墙钟），`expressed_at` 始终填真实说话或当年写下的时刻、**绝不为归档月伪造**；`write` 在 JSON payload 里传 `date`。历史日期自动归档到对应历史月份目录（`Journals/YYYY/MM/` 与 `attachments/YYYY/MM/`）。**归属日只看“这段话讲的是哪天”，不机械继承 `reply_to` 的日期**：处于历史补录会话时，每条 `fragment add` 都应有意识地显式传 `date`；亲密模式追问优先锚定在**当时历史现场**（人物、地点、细节与当时心境），若顺口聊到“如今现状”则按普通陪伴对话处理或（在用户想记录当下近况时）如实记在今天并用 `reply_to` 关联旧条目，绝不把当下视角硬塞进历史年份。历史补录会话收尾时，可顺手主动询问并当场整理刚刚补录的那几个历史日期。
 3. **批拆**：单次事件配多张照片且有用户口述 → 按形态归为一条 `fragment add` 或 `write`（可带多个 `attachments`）；多天成批、无逐张口述的原图/文件夹 → 不逐条贴路径，请用户把原图（JPEG / iPhone HEIC / HEIF 均原生支持）放入同一本地目录，走 [Historical photo import review playbook](PHOTO_IMPORT_REVIEW_PLAYBOOK.md)（`import plan` 按 EXIF 分天聚合 → 逐天核对口述感想 → `confirm` → `run`），不再按 ≤3/4+ 张硬切。
 
 - **随消息附带的文件默认直接归档（禁反问要不要加附件）**：只要用户在记录消息里直接附带了图片、PDF 或文件（无论聊天框上传/拖入还是文本给出路径），默认就是随本条记录一并归档的附件，**严禁反问“要不要加附件 / 要不要收进档案库”**。按以下三档顺序定位本地文件并直接随当次 `fragment add` / `write` 归档：
@@ -77,16 +77,16 @@
 | 第 `14、21` 天 | 每周 1 条 |
 | 第 `30、60、90…` 天（每 30 天） | 每月 1 条 |
 
-规则：跳过当日已互动日；每次必须带新鲜上下文（优先 `watch` / `focus` / `open` 或 `brief --view day` 自带的历史同日线索 / `life-index on-this-day`）；无新鲜事或错过唤醒则直接静音、绝不补发；用户未回复不累计欠账。
+规则：跳过当日已互动日（包括 `brief --view day` 中 `digest_status.ingested_today_count > 0`——即当天已补录过历史碎片或批注，或宿主明确知晓当日已有对话互动）；每次必须带新鲜上下文（优先 `watch` / `focus` / `open` 或 `brief --view day` 自带的历史同日线索 / `life-index on-this-day`）；无新鲜事或错过唤醒则直接静音、绝不补发；用户未回复不累计欠账。
 
 ## 7. 对话内一站式维护常驻城市与整理稿地点/天气提案
 
 - **常驻城市存储与更新**：常驻城市属于用户个人事实，保存在 `user_profile.md`（`identity` 或 `preferences`），不修改配置文件。用户说“把常驻城市改成 XX”时：当前对话先 `fragment add` 存下原话，再用 `user-profile write` 撤旧立新。
 - **碎片与显式日志边界**：**绝不给 `fragment add` 偷渡默认地点或自动查天气**；显式 `write` 时显式当次地点/设备地点优先，仅在用户授权且本次适用时传入画像常驻城市（见 [Weather flow](WEATHER_FLOW.md)）。
-- **晚间整理稿（`digest`）三档地点提案与按需天气（全仓唯一规则）**：`digest` 是宿主带 `written_by` 署名的日级整理提案，填写日级 `location` 按以下三档优先级：
-  1. **当日明示线索优先**：采用 `digest prepare` 的 `fragments[].location` 或当日碎片明确提及的所在城市；
-  2. **近期外出/临时停留次之**：当日未提地点，但近期记录、`user_profile.md` 或 `alfred.md` 显示正处于未结束的外出/出差/回国行程，则提案该行程城市（拿不准是否已返程时留空并在晚间顺口核实）；
-  3. **画像常驻城市兜底**：无外出线索冲突时，采用 `user_profile.md` 中已确认的常驻城市作为日级 `location` 提案。
+- **晚间整理稿（`digest`）三档地点提案与按需天气（全仓唯一规则）**：`digest` 是宿主带 `written_by` 署名的日级整理提案，填写日级 `location` 按以下三档优先级（**铁律：第 2、3 档仅适用于当下/近几日，严禁将今天的常驻城市或近期行程张冠李戴到更早的历史日期——历史日期必须有同时代地点线索（原文/碎片/照片 EXIF/用户口述确认），缺线索时 `location` 与 `weather` 一律留空并在回复中顺口核实**）：
+  1. **当日明示线索优先**：采用 `digest prepare` 的 `fragments[].location`、照片 EXIF 线索或当日碎片明确提及的所在城市；
+  2. **近期外出/临时停留次之（仅限当下/近几日）**：当日未提地点，但近期记录、`user_profile.md` 或 `alfred.md` 显示正处于未结束的外出/出差/回国行程，则提案该行程城市（拿不准是否已返程时留空并在晚间顺口核实）；
+  3. **画像常驻城市兜底（仅限当下/近几日）**：无外出线索冲突时，采用 `user_profile.md` 中已确认的常驻城市作为日级 `location` 提案。
 - **按需补查天气、先落盘确认与 4 行无标题刊头（全仓唯一格式）**：日级 `location` 确定后，若碎片已有 `fragments[].weather` 则沿用，否则默认按 [Weather flow](WEATHER_FLOW.md) 调用 `life-index weather --location "<地点>" --date YYYY-MM-DD` 补齐当天 `weather`（离线或查询失败留空，绝不阻断 `digest write`）。地点、天气与 `mood` 实行**先主动落盘、无异议即默认认可**（用户要求修改时直接按新值用 `digest write` 重写新修订，旧修订留存 `.revisions/`，绝不手改文件）。晚间整理回复（及显式 `write` 确认）一律在消息最顶部放**无标题 4 行引用块刊头**（每行独立换行、行尾留两空格确保严格渲染换行，严禁加“待确认元数据”等生硬标题；下方散文无需再每晚复读“没异议默认留着”等报幕套话，仅某项拿不准或缺失时顺口提一句）：
   - `> **YYYY-MM-DD** · <地点>  `
   - `> 天气：<天气>  `
