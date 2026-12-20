@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -121,6 +122,9 @@ class DigestFile:
     anything else is reported, never silently repaired. ``descriptive`` is the
     optional day-level descriptive metadata the file carries
     (:func:`tools.lib.schema.digest_descriptive_fields`), exactly as stored.
+    ``related_entries`` is the structural relation list, read as stored and
+    empty when the file carries no such key (the stored form omits an empty
+    relation list entirely).
     """
 
     path: Path
@@ -137,6 +141,7 @@ class DigestFile:
     written_by: Any
     written_at: Any
     problems: tuple[dict[str, Any], ...]
+    related_entries: tuple[str, ...] = ()
 
     @property
     def descriptive(self) -> dict[str, Any]:
@@ -262,6 +267,7 @@ def read_digest_bytes(raw: bytes, path: Path, *, rel_path: str | None = None) ->
     metadata, body = parse_frontmatter(content)
     problems = digest_problems(metadata, filename_date=digest_date_from_filename(path))
     inputs = metadata.get("inputs")
+    related_entries = metadata.get("related_entries")
     return DigestFile(
         path=path,
         rel_path=rel,
@@ -281,6 +287,11 @@ def read_digest_bytes(raw: bytes, path: Path, *, rel_path: str | None = None) ->
         written_by=metadata.get("written_by"),
         written_at=metadata.get("written_at"),
         problems=tuple(problems),
+        related_entries=(
+            tuple(item for item in related_entries if isinstance(item, str))
+            if isinstance(related_entries, list)
+            else ()
+        ),
     )
 
 
@@ -321,6 +332,7 @@ def digest_metadata(
     written_by: dict[str, str] | None,
     written_at: str,
     descriptive: Mapping[str, Any] | None = None,
+    related_entries: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """The exact front-matter mapping of one digest revision.
 
@@ -329,8 +341,10 @@ def digest_metadata(
     the caller supplied, flat top-level, exactly as normalized) follow, where
     the shared serializer places them in its ``FIELD_ORDER``; the rest follow
     :data:`_DIGEST_KEY_ORDER`. ``written_by`` is omitted entirely when the
-    caller supplied none. With no descriptive fields the layout of the
-    10-field digest is unchanged.
+    caller supplied none. ``related_entries`` is omitted entirely when the
+    caller supplied none or an empty list — an empty relation list is stored
+    by omission, never as a key. With no descriptive fields and no relations
+    the layout of the 10-field digest is unchanged.
     """
     values: dict[str, Any] = {
         "kind": DIGEST_KIND,
@@ -349,6 +363,8 @@ def digest_metadata(
     if descriptive:
         for key, value in descriptive.items():
             metadata[key] = value
+    if related_entries:
+        metadata["related_entries"] = list(related_entries)
     for key in _DIGEST_KEY_ORDER:
         if key in values:
             metadata[key] = values[key]
@@ -449,6 +465,47 @@ def search_exclusion_side_effect() -> dict[str, Any]:
     )
 
 
+# Recovery for a failed relation projection: the digest is committed, so the
+# relations are rebuildable derived state.
+RELATION_SYNC_RECOVERY_STRATEGY = "life-index index --rebuild"
+
+
+def sync_digest_relations_side_effect(
+    rel_path: str, related_entries: Sequence[str]
+) -> dict[str, Any]:
+    """One ``metadata_relations`` ``post_commit`` record of a committed digest.
+
+    Runs outside the journals lock: opens the metadata cache and atomically
+    replaces this digest's outgoing relation rows (``replace_entry_relations``).
+    A failure is recorded, never raised — the digest itself is already
+    committed, and the recovery strategy is ``life-index index --rebuild``.
+    """
+    from ..lib.metadata_cache import init_metadata_cache, replace_entry_relations
+
+    try:
+        conn = init_metadata_cache()
+        try:
+            replace_entry_relations(conn, rel_path, list(related_entries))
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001 - the projection must never raise past this point
+        record = side_effect(
+            "metadata_relations",
+            phase="post_commit",
+            status=SideEffectExecutionStatus.FAILED,
+            blocking=False,
+        )
+        record["error"] = str(exc)
+        record["recovery_strategy"] = RELATION_SYNC_RECOVERY_STRATEGY
+        return record
+    return side_effect(
+        "metadata_relations",
+        phase="post_commit",
+        status=SideEffectExecutionStatus.COMPLETE,
+        blocking=False,
+    )
+
+
 def publish_create_only(temp_path: Path, final_path: Path) -> None:
     """Publish staged bytes via a hard link; fail if the name already exists."""
     os.link(temp_path, final_path)
@@ -466,6 +523,7 @@ __all__ = [
     "DigestFileReadError",
     "InvalidDigestInput",
     "NO_PREVIOUS_REVISION",
+    "RELATION_SYNC_RECOVERY_STRATEGY",
     "closed_key_violations",
     "digest_day",
     "digest_filename",
@@ -485,5 +543,6 @@ __all__ = [
     "search_exclusion_side_effect",
     "side_effect",
     "success_envelope",
+    "sync_digest_relations_side_effect",
     "verify_rendered_digest",
 ]

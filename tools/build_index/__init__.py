@@ -50,6 +50,49 @@ SEMANTIC_INDEX_DEPRECATED_NOOP_WARNING = (
     "but ignored; index now builds FTS only."
 )
 
+DIGEST_ADMISSION_INCOMPLETE_WARNING = (
+    "digest_admission_scan_incomplete: entry_relations was not rebuilt from"
+    " day digests; existing relations are kept (recovery: life-index index"
+    " --rebuild once every digest directory is readable)"
+)
+
+
+def _digest_relation_extras(result: Dict[str, Any]) -> list[tuple[str, list[str]]] | None:
+    """Admitted day digests' ``related_entries`` as relation-rebuild extras.
+
+    ``None`` when the digest admission scan could not list the whole archive:
+    the caller then keeps the stored ``entry_relations`` untouched instead of
+    wiping them for a partial view, and the build result carries a warning.
+    """
+    from ..digest.admission import scan_digest_admission
+
+    admission_scan = scan_digest_admission()
+    if not admission_scan.complete:
+        warning = (
+            f"{DIGEST_ADMISSION_INCOMPLETE_WARNING}"
+            f" unreadable_paths={list(admission_scan.unreadable_paths)}"
+        )
+        logger.warning(f"  ⚠ {warning}")
+        result["warnings"].append(warning)
+        return None
+    return [
+        (digest.rel_path, list(digest.file.related_entries))
+        for digest in admission_scan.admitted
+        if digest.file.related_entries
+    ]
+
+
+def _rebuild_entry_relations_with_digests(conn: sqlite3.Connection, result: Dict[str, Any]) -> None:
+    """Rebuild ``entry_relations`` from journals plus admitted day digests.
+
+    A no-op when the digest admission scan was incomplete (the stored
+    relations are never wiped for a partial view).
+    """
+    extra_relations = _digest_relation_extras(result)
+    if extra_relations is None:
+        return
+    rebuild_entry_relations(conn, extra_relations=extra_relations)
+
 
 def build_all(
     incremental: bool = True,
@@ -99,7 +142,7 @@ def build_all(
                 update_cache_for_all_journals()
                 relation_conn = init_metadata_cache()
                 try:
-                    rebuild_entry_relations(relation_conn)
+                    _rebuild_entry_relations_with_digests(relation_conn, result)
                 finally:
                     relation_conn.close()
             elif not derived_index_only:
@@ -113,6 +156,19 @@ def build_all(
                 except (sqlite3.Error, OSError) as exc:
                     logger.warning(f"  ✗ Metadata cache refresh failed: {exc}")
                     result["warnings"].append(f"metadata_cache_refresh_failed: {exc}")
+                # The relation table is rebuilt on the incremental path too,
+                # so journal->entry backlinks (digests included) match the
+                # rows this build just reconciled. An incomplete digest scan
+                # keeps the stored relations instead of wiping them.
+                try:
+                    relation_conn = init_metadata_cache()
+                    try:
+                        _rebuild_entry_relations_with_digests(relation_conn, result)
+                    finally:
+                        relation_conn.close()
+                except (sqlite3.Error, OSError) as exc:
+                    logger.warning(f"  ✗ Entry relations rebuild failed: {exc}")
+                    result["warnings"].append(f"entry_relations_rebuild_failed: {exc}")
 
             # Update the FTS index. Snapshot the pending queue first: every
             # queued path is force-read by the scan (its signature cannot be

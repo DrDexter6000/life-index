@@ -39,6 +39,7 @@ from ..lib.errors import ErrorCode
 from ..lib.file_lock import FileLock, LockTimeoutError, get_journals_lock_path
 from ..lib.frontmatter import frontmatter_rewrite_blocker
 from ..lib.help_fields import FieldHelp
+from ..lib.journal_files import classify_entry_kind
 from ..lib.journal_rewrite import normalize_lf
 from ..lib.quote_check import quote_in_original
 from ..lib.revisions import (
@@ -49,8 +50,11 @@ from ..lib.revisions import (
 from ..lib.schema import (
     DIGEST_INPUT_PATH_RE,
     DIGEST_LIST_DESCRIPTIVE_FIELDS,
+    DIGEST_RELATED_ENTRIES_MAX,
     DIGEST_SCALAR_DESCRIPTIVE_FIELDS,
     VALID_TOPICS,
+    digest_self_relation_path,
+    validate_canonical_relation_target,
 )
 from ..lib.search_config import FILE_LOCK_TIMEOUT_DEFAULT
 from ..lib.staging import fsync_directory, stage_bytes, unlink_quietly
@@ -79,6 +83,7 @@ from .files import (
     search_exclusion_side_effect,
     side_effect,
     success_envelope,
+    sync_digest_relations_side_effect,
     verify_rendered_digest,
 )
 from .prepare import (
@@ -155,6 +160,13 @@ _DESCRIPTIVE_LIST_FIELDS: tuple[FieldHelp, ...] = (
     FieldHelp("people", "array", "optional", "non-empty list of non-empty single-line strings"),
 )
 
+_RELATED_ENTRIES_RULE = (
+    "canonical live paths to link"
+    " (Journals/YYYY/MM/life-index_YYYY-MM-DD_N.md or digest_YYYY-MM-DD.md,"
+    f" max {DIGEST_RELATED_ENTRIES_MAX}); omit the key on a rewrite to keep"
+    " the stored links, send [] to clear them"
+)
+
 DIGEST_WRITE_FIELDS: tuple[FieldHelp, ...] = (
     FieldHelp("date", "string", "required", "the digest's day, YYYY-MM-DD"),
     FieldHelp(
@@ -162,6 +174,7 @@ DIGEST_WRITE_FIELDS: tuple[FieldHelp, ...] = (
     ),
     *_DESCRIPTIVE_SCALAR_FIELDS,
     *_DESCRIPTIVE_LIST_FIELDS,
+    FieldHelp("related_entries", "array", "optional", _RELATED_ENTRIES_RULE),
     FieldHelp(
         "written_by",
         "object",
@@ -195,12 +208,18 @@ class WriteRequest:
     fields the caller supplied (absent keys omitted, ``topic`` normalized to
     ``list[str]``, scalars trimmed): the exact shape serialized to the stored
     frontmatter, replay-compared, and never re-derived.
+
+    ``related_entries`` is the three-state structural relation list:
+    ``None`` (key omitted) preserves the existing digest's stored links on a
+    rewrite, an explicit list replaces them, and an empty tuple clears them
+    (stored by omission).
     """
 
     day: str
     body: str
     written_by: dict[str, str] | None
     descriptive: dict[str, Any]
+    related_entries: tuple[str, ...] | None
     snapshot_day_boundary: str
     snapshot_inputs: tuple[dict[str, str], ...]
     snapshot_existing: dict[str, Any] | None
@@ -396,6 +415,61 @@ def _validate_descriptive(data: dict[str, Any]) -> dict[str, Any]:
     return descriptive
 
 
+def _validate_related_entries(value: Any, day: str) -> tuple[str, ...] | None:
+    """The three-state ``related_entries`` payload field.
+
+    Absent (``None``) preserves the existing digest's stored links on a
+    rewrite; an explicit list replaces it, and every item must be a canonical
+    live relation target (:func:`validate_canonical_relation_target`) — at
+    most :data:`DIGEST_RELATED_ENTRIES_MAX`, no duplicates, and never the
+    digest's own canonical path. An empty list clears the links (stored by
+    omission). This is a structural field, not a descriptive one: it never
+    requires ``written_by``.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, list):
+        raise _invalid(
+            "related_entries must be a list of canonical relation target paths;"
+            " omit the key to keep the stored links on a rewrite",
+            {"field": "related_entries", "value": value},
+        )
+    items: list[str] = []
+    seen: set[str] = set()
+    self_path = digest_self_relation_path(day)
+    for index, item in enumerate(value):
+        if not isinstance(item, str):
+            raise _invalid(
+                f"related_entries[{index}] must be a string",
+                {"field": f"related_entries[{index}]", "value": item},
+            )
+        problem = validate_canonical_relation_target(item)
+        if problem is not None:
+            raise _invalid(
+                f"related_entries[{index}] {problem}",
+                {"field": f"related_entries[{index}]", "value": item},
+            )
+        if item == self_path:
+            raise _invalid(
+                f"related_entries[{index}] is this digest's own path;"
+                " a digest must not link to itself",
+                {"field": f"related_entries[{index}]", "value": item},
+            )
+        if item in seen:
+            raise _invalid(
+                f"related_entries[{index}] is listed twice: {item}",
+                {"field": "related_entries", "reason": "duplicate_path", "path": item},
+            )
+        seen.add(item)
+        items.append(item)
+    if len(items) > DIGEST_RELATED_ENTRIES_MAX:
+        raise _invalid(
+            f"related_entries allows at most {DIGEST_RELATED_ENTRIES_MAX} items",
+            {"field": "related_entries", "reason": "too_many", "count": len(items)},
+        )
+    return tuple(items)
+
+
 def _validate_snapshot_inputs(value: Any) -> tuple[dict[str, str], ...]:
     if not isinstance(value, list):
         raise _invalid(
@@ -567,11 +641,13 @@ def validate_request(data: Any) -> WriteRequest:
     if "snapshot" not in data:
         raise _invalid("snapshot is required", {"field": "snapshot"})
     boundary, inputs, existing = _validate_snapshot(data["snapshot"])
+    related_entries = _validate_related_entries(data.get("related_entries"), day)
     return WriteRequest(
         day=day,
         body=body,
         written_by=written_by,
         descriptive=descriptive,
+        related_entries=related_entries,
         snapshot_day_boundary=boundary,
         snapshot_inputs=inputs,
         snapshot_existing=existing,
@@ -699,12 +775,31 @@ def _stored_input_triples(digest: DigestFile) -> set[tuple[Any, Any, Any]]:
     return {(item.get("path"), item.get("id"), item.get("sha256")) for item in digest.inputs}
 
 
+def effective_related_entries(
+    request: WriteRequest, existing: DigestFile | None
+) -> tuple[str, ...]:
+    """The final ``related_entries`` this request stores.
+
+    Three states: a payload that omits the key preserves the existing digest's
+    stored links (empty on a first write), an explicit list replaces them, and
+    an empty list clears them.
+    """
+    if request.related_entries is not None:
+        return tuple(request.related_entries)
+    if existing is None:
+        return ()
+    return tuple(existing.related_entries)
+
+
 def is_replay(request: WriteRequest, existing: DigestFile | None, day_boundary: str) -> bool:
     """Whether this exact request is what the existing digest already stores.
 
     The optional descriptive fields are part of the comparison: a pure
     metadata edit (say, a corrected ``mood`` over an otherwise identical
-    request) is a new revision, never an idempotent replay.
+    request) is a new revision, never an idempotent replay. The effective
+    ``related_entries`` are compared too, so a request that changes only the
+    relation list is a new revision, while an identical retry (including one
+    that omits the key over stored links) stays a replay.
     """
     if existing is None:
         return False
@@ -718,6 +813,8 @@ def is_replay(request: WriteRequest, existing: DigestFile | None, day_boundary: 
     if (existing.written_by or None) != request.written_by:
         return False
     if existing.descriptive != request.descriptive:
+        return False
+    if tuple(existing.related_entries) != effective_related_entries(request, existing):
         return False
     if existing.body != request.body:
         return False
@@ -814,6 +911,43 @@ def snapshot_differences(
     )
 
 
+def _covered_fragment_refusal(
+    request: WriteRequest, snapshot: DaySnapshot
+) -> dict[str, Any] | None:
+    """Refuse an explicit relation list that links a raw fragment of this day.
+
+    A raw ``fragment`` input is already covered by the digest narrative, so
+    linking it as ``related_entries`` would double-count the same file. A
+    same-day structured ``journal`` entry (a fragment-named file without the
+    new-form fragment frontmatter) is allowed: it is the user's own separate
+    entry. Only an explicit non-empty relation list is checked — an omitted
+    key preserves whatever the previous revision stored.
+    """
+    if not request.related_entries:
+        return None
+    requested = set(request.related_entries)
+    covered = [
+        item.rel_path
+        for item in snapshot.inputs
+        if item.rel_path in requested
+        and classify_entry_kind(item.path, item.metadata) == "fragment"
+    ]
+    if not covered:
+        return None
+    return error_envelope(
+        ErrorCode.INVALID_INPUT,
+        "related_entries must not link a raw fragment of this day:"
+        " the digest already covers it (quote it in the body instead)",
+        {
+            "field": "related_entries",
+            "reason": "covered_fragment",
+            "paths": sorted(covered),
+        },
+        "Remove the day's raw fragments from related_entries; a structured"
+        " journal entry of the same day is allowed; nothing was written",
+    )
+
+
 # ---------------------------------------------------------------------------
 # Command entry
 # ---------------------------------------------------------------------------
@@ -846,11 +980,18 @@ def write_digest(data: Any) -> dict[str, Any]:
         )
     if result.get("success") and result.get("deduplicated") is False:
         # CHARTER v1.19.0 C3/D4: a committed digest write refreshes the
-        # derived projections (monthly/yearly/root indexes and Index B)
-        # non-blockingly, outside the journals lock. The digest itself is
-        # already committed; a refresh failure degrades the outcome, never
-        # the write. An idempotent replay skips the refresh entirely.
+        # derived projections (monthly/yearly/root indexes, Index B, and the
+        # outgoing relation rows) non-blockingly, outside the journals lock.
+        # The digest itself is already committed; a refresh failure degrades
+        # the outcome, never the write. An idempotent replay skips the
+        # refresh entirely.
         result["side_effects"].extend(_post_commit_refresh_side_effects(request.day))
+        stored_related = result.get("related_entries")
+        if isinstance(stored_related, list):
+            digest_rel_path = rel_path_of(digest_path(request.day))
+            result["side_effects"].append(
+                sync_digest_relations_side_effect(digest_rel_path, stored_related)
+            )
         result.update(derive_write_statuses(result["side_effects"], needs_confirmation=False))
     timer.stop()
     result["metrics"] = timer.to_dict()
@@ -1028,6 +1169,10 @@ def _write_locked(request: WriteRequest, timer: Timer) -> dict[str, Any]:
             "Run `digest prepare` again and rewrite the digest from its new snapshot",
         )
 
+    coverage_refusal = _covered_fragment_refusal(request, snapshot)
+    if coverage_refusal is not None:
+        return coverage_refusal
+
     parse = parse_quotes(request.body)
     check = check_quote_claims(parse, snapshot.inputs)
     if check.refusal is not None:
@@ -1120,6 +1265,7 @@ def _prepare_write(
         written_by=request.written_by,
         written_at=written_at,
         descriptive=request.descriptive,
+        related_entries=list(effective_related_entries(request, existing)),
     )
     new_bytes = render_digest(metadata, request.body)
     reason = verify_rendered_digest(new_bytes, metadata, request.body)
@@ -1299,6 +1445,7 @@ def _replay_envelope(request: WriteRequest, existing: DigestFile) -> dict[str, A
             "day_boundary": existing.day_boundary,
             "written_at": existing.written_at,
             "written_by": existing.written_by,
+            "related_entries": list(existing.related_entries),
             "inputs": list(stored_inputs),
             "inputs_total": len(stored_inputs),
             "quoted_ids": quoted_ids,
@@ -1340,6 +1487,7 @@ def _success_envelope(
             "day_boundary": day_boundary,
             "written_at": outcome.written_at,
             "written_by": request.written_by,
+            "related_entries": list(outcome.metadata.get("related_entries") or []),
             "inputs": stored_inputs,
             "inputs_total": len(stored_inputs),
             "quoted_ids": check.quoted_ids,
@@ -1359,6 +1507,7 @@ __all__ = [
     "WriteRequest",
     "check_quote_claims",
     "claim_report",
+    "effective_related_entries",
     "is_replay",
     "resolve_marker",
     "snapshot_differences",

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Life Index - Digest Tool - CLI Entry Point.
 
-Four subcommands: ``pending`` (read-only work list), ``prepare`` (read-only
-snapshot of one day), ``write`` (publish the day's digest) and ``show``
-(read-only: serve a stored digest or one stored earlier revision).
+Subcommands: ``pending`` (read-only work list), ``prepare`` (read-only
+snapshot of one day), ``write`` (publish the day's digest), ``show``
+(read-only: serve a stored digest or one stored earlier revision) and
+``link`` (edit one stored digest's ``related_entries``).
 
 Every invocation prints exactly one JSON object on stdout and exits 0 on
 success / 1 on a refusal. The dump falls back to ``ensure_ascii=True`` when the
@@ -23,6 +24,7 @@ from ..lib.help_fields import render_field_help
 from ..lib.json_output import add_json_compat_flag, emit_json
 from ..lib.stdin_text import read_stdin_utf8
 from .files import error_envelope
+from .link import link_digest
 from .pending import pending_digests
 from .prepare import prepare_day
 from .show import show_digest
@@ -98,6 +100,20 @@ def _cmd_write(args: argparse.Namespace) -> int:
 def _cmd_show(args: argparse.Namespace) -> int:
     """Execute digest show (read-only: no lock, no writes, no directories)."""
     result = show_digest(date_text=args.date, id_text=args.id, revision_text=args.revision)
+    emit_json(result)
+    return 0 if result.get("success") else 1
+
+
+def _cmd_link(args: argparse.Namespace) -> int:
+    """Execute digest link (write command, inside the journals lock)."""
+    ensure_dirs()
+    result = link_digest(
+        date_text=args.date,
+        add=args.add,
+        remove=args.remove,
+        expected_revision=args.expected_revision,
+        expected_file_sha256=args.expected_file_sha256,
+    )
     emit_json(result)
     return 0 if result.get("success") else 1
 
@@ -245,6 +261,11 @@ _SHOW_EPILOG = (
     "                each quote's verified is true / false / source_unknown /\n"
     "                source_ambiguous / source_missing, checked against the\n"
     "                fragments as they are now\n"
+    "    related_entries  the digest's stored structural links, as stored\n"
+    "    backlinked_by    rel_paths whose related_entries point at this digest;\n"
+    "                null when the relation index is missing or unreadable\n"
+    "                (relation_index_status says ok / missing / unavailable);\n"
+    "                consulted strictly read-only, never creates the index\n"
     "    revisions   stored earlier revisions with their own file_sha256\n"
     "    stale       whether the live day differs from the digest's inputs under\n"
     "                that digest's own stored day_boundary (stale_reasons names\n"
@@ -269,6 +290,58 @@ _SHOW_EPILOG = (
     "           is unknown, not missing\n"
 )
 
+_LINK_EPILOG = (
+    "Edit one stored day digest's related_entries links. Write command, inside\n"
+    "the journals lock: metadata-only — only revision, written_at and\n"
+    "related_entries change; the body bytes, inputs, day_boundary, written_by,\n"
+    "descriptive fields and schema_version stay exactly as stored, and stale,\n"
+    "legacy-boundary and legacy 10-field digests (without written_by) are all\n"
+    "linkable. The day's fragments are never re-scanned.\n"
+    "\n"
+    "Rules:\n"
+    "    --add paths must be canonical live targets (Journals/YYYY/MM/\n"
+    "    life-index_YYYY-MM-DD_N.md or digest_YYYY-MM-DD.md), must exist on\n"
+    "    disk, must not be the digest itself, and must not be a raw fragment\n"
+    "    the digest already covers (a same-day structured journal is allowed);\n"
+    "    --remove paths are never checked, so broken or legacy links stay\n"
+    "    cleanable\n"
+    "    both --add a b and --add a --add b work; a path in both --add and\n"
+    "    --remove is refused; the final list is capped at 10 entries and is\n"
+    "    never truncated automatically\n"
+    "    an idempotent request (final list equals the stored list) writes\n"
+    "    nothing, bumps no revision, and still refreshes the relation index\n"
+    "    (revision_change_kind \"none\", deduplicated true)\n"
+    "\n"
+    "Fields worth reading in the response:\n"
+    "    added / removed        what actually changed, in request order\n"
+    "    related_entries        the final stored list\n"
+    "    revision_change_kind   \"relation_only\" (real update) or \"none\"\n"
+    "                           (idempotent no-op)\n"
+    "    side_effects           revision_publish / journal_commit (commit), then\n"
+    "                           legacy_indices, index_b and metadata_relations\n"
+    "                           (post_commit, non-blocking)\n"
+    "\n"
+    "Examples:\n"
+    "    life-index digest link --date 2026-03-07 --add <fragment-or-digest-rel-path>\n"
+    "    life-index digest link --date 2026-03-07 --add A --add B --remove C\n"
+    "    life-index digest link --date 2026-03-07 --remove Journals/2026/03/digest_2026-03-01.md\n"
+    "\n"
+    "Refusals (exit 1, one JSON envelope; success exits 0):\n"
+    "    E0001  no --add/--remove, a path in both, a non-canonical or missing\n"
+    "           --add target, a self-link, a covered raw fragment, or a final\n"
+    "           list over 10 entries\n"
+    "    E0906  no digest exists for that day\n"
+    "    E0905  the digest file is not a readable day digest, or the day's\n"
+    "           digest files conflict; report it, do not repair\n"
+    "    E0900  the day's digest conflict scan could not list the whole archive;\n"
+    "           the day is unknown, not editable\n"
+    "    E0903  --expected-revision / --expected-file-sha256 do not match the\n"
+    "           stored digest\n"
+    "    E0202  the frontmatter cannot be rewritten without loss; report it\n"
+    "    E0005  the journals lock timed out; wait a moment and retry\n"
+    "    E0200  a filesystem failure while publishing; resolve it and retry\n"
+)
+
 
 def main() -> None:
     """CLI entry point."""
@@ -283,6 +356,7 @@ Examples:
     life-index digest write --data @digest.json
     life-index digest show --date 2026-03-07
     life-index digest show --id <digest id> --revision 1
+    life-index digest link --date 2026-03-07 --add Journals/2026/03/life-index_2026-03-07_001.md
         """,
     )
     add_json_compat_flag(parser)
@@ -347,6 +421,51 @@ Examples:
     )
     add_json_compat_flag(show_parser)
     show_parser.set_defaults(func=_cmd_show)
+
+    link_parser = subparsers.add_parser(
+        "link",
+        help="Edit one stored day digest's related_entries links (metadata-only)",
+        description=(
+            "Edit one stored day digest's related_entries links"
+            " (metadata-only, inside the journals lock)."
+        ),
+        epilog=_LINK_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    link_parser.add_argument("--date", required=True, help="The digest's day, YYYY-MM-DD")
+    link_parser.add_argument(
+        "--add",
+        nargs="+",
+        action="extend",
+        default=[],
+        metavar="PATH",
+        help=(
+            "A canonical live target to link (Journals/YYYY/MM/life-index"
+            "_YYYY-MM-DD_N.md or digest_YYYY-MM-DD.md). Repeatable;"
+            " space-separated values in one flag also work."
+        ),
+    )
+    link_parser.add_argument(
+        "--remove",
+        nargs="+",
+        action="extend",
+        default=[],
+        metavar="PATH",
+        help=(
+            "A stored link to remove; never validated against disk, so broken"
+            " or legacy links stay cleanable. Repeatable."
+        ),
+    )
+    link_parser.add_argument(
+        "--expected-revision",
+        help="Optimistic concurrency: refuse unless the stored revision equals N",
+    )
+    link_parser.add_argument(
+        "--expected-file-sha256",
+        help="Optimistic concurrency: refuse unless the stored file sha256 equals SHA",
+    )
+    add_json_compat_flag(link_parser)
+    link_parser.set_defaults(func=_cmd_link)
 
     args = parser.parse_args()
     if not getattr(args, "func", None):

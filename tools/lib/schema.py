@@ -46,6 +46,9 @@ DIGEST_DESCRIPTIVE_FIELDS: tuple[str, ...] = (
 
 # The closed set of front-matter keys a day digest ever carries. A digest file
 # carrying any other key is refused for rewrite instead of silently losing it.
+# ``related_entries`` is the one structural relation field: unlike the nine
+# descriptive fields it never requires ``written_by``, so a legacy 10-field
+# digest without an attribution can still carry (and be linked through) it.
 DIGEST_FIELDS = frozenset(
     {
         "schema_version",
@@ -56,6 +59,7 @@ DIGEST_FIELDS = frozenset(
         "date",
         "day_boundary",
         "inputs",
+        "related_entries",
         "written_by",
         "written_at",
         *DIGEST_DESCRIPTIVE_FIELDS,
@@ -83,6 +87,19 @@ _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _DAY_DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 _DAY_BOUNDARY_RE = re.compile(r"^([0-9]{2}):([0-9]{2})$")
 _DIGEST_WRITTEN_BY_KEYS = ("persona", "harness", "model")
+
+# A relation target names a canonical live file: a fragment or a day digest in
+# its own month folder. Backslashes, ``..`` segments, ``.revisions/`` copies
+# and derived indexes can never match, so the two shapes below are the whole
+# rule (``validate_canonical_relation_target`` is its only implementation).
+_DIGEST_RELATION_FRAGMENT_TARGET_RE = re.compile(
+    r"^Journals/([0-9]{4})/([0-9]{2})/life-index_([0-9]{4}-[0-9]{2}-[0-9]{2})_[0-9]+\.md$"
+)
+_DIGEST_RELATION_DIGEST_TARGET_RE = re.compile(
+    r"^Journals/([0-9]{4})/([0-9]{2})/digest_([0-9]{4}-[0-9]{2}-[0-9]{2})\.md$"
+)
+# A digest never links to more than this many entries.
+DIGEST_RELATED_ENTRIES_MAX = 10
 
 # Why one digest front-matter issue refuses a write. The caller reports these
 # as the ``kind`` of each problem in its own envelope.
@@ -280,6 +297,131 @@ def _digest_input_problem(value: Any) -> str | None:
     return None
 
 
+def validate_canonical_relation_target(path: str) -> str | None:
+    """Why ``path`` is not a canonical live relation target, or ``None``.
+
+    The one shared rule for every ``related_entries`` item of a day digest (and
+    every ``digest link --add`` path): the only accepted shapes are a live
+    fragment (``Journals/YYYY/MM/life-index_YYYY-MM-DD_N.md``) or a day digest
+    (``Journals/YYYY/MM/digest_YYYY-MM-DD.md``), each in its own month folder.
+    Anything else is rejected by the two shapes themselves: backslash
+    separators, ``..`` segments, ``.revisions/`` copies and derived-index names
+    never match, and the folder ``YYYY/MM`` must equal the filename date's own
+    year and month on a real calendar date (``date.fromisoformat``).
+
+    Returns ``None`` exactly when the path is acceptable; otherwise one
+    human-readable reason string the caller reports verbatim.
+    """
+    if not isinstance(path, str) or not path:
+        return "relation target must be a non-empty string"
+    if "\\" in path:
+        return "relation target must use '/' separators, not backslashes"
+    if ".." in path:
+        return "relation target must not contain '..'"
+    match = _DIGEST_RELATION_FRAGMENT_TARGET_RE.match(
+        path
+    ) or _DIGEST_RELATION_DIGEST_TARGET_RE.match(path)
+    if match is None:
+        return (
+            "relation target must be a canonical live path"
+            " (Journals/YYYY/MM/life-index_YYYY-MM-DD_N.md"
+            " or Journals/YYYY/MM/digest_YYYY-MM-DD.md)"
+        )
+    folder_year, folder_month, day_text = match.group(1), match.group(2), match.group(3)
+    try:
+        parsed = date.fromisoformat(day_text)
+    except ValueError:
+        return f"relation target date is not a real calendar date: {day_text}"
+    if f"{parsed.year:04d}" != folder_year or f"{parsed.month:02d}" != folder_month:
+        return (
+            f"relation target folder {folder_year}/{folder_month} does not match"
+            f" its filename date {day_text}"
+        )
+    return None
+
+
+def digest_self_relation_path(filename_date: str) -> str:
+    """The canonical ``rel_path`` a day digest of ``filename_date`` lives at."""
+    return (
+        f"Journals/{filename_date[:4]}/{filename_date[5:7]}/"
+        f"digest_{filename_date}.md"
+    )
+
+
+def _digest_related_entries_issues(
+    value: Any, filename_date: str | None
+) -> list[dict[str, str]]:
+    """Issues of the structural ``related_entries`` relation list of a digest.
+
+    The list must be non-empty (an empty list is stored by omission, never as
+    a key), at most :data:`DIGEST_RELATED_ENTRIES_MAX` items without
+    duplicates, every item a canonical live path
+    (:func:`validate_canonical_relation_target`), and never a self-link to the
+    digest's own canonical path when the filename date is known. Unlike the
+    nine descriptive fields, carrying this field never requires
+    ``written_by``.
+    """
+    issues: list[dict[str, str]] = []
+    if not isinstance(value, list) or not value:
+        return [
+            _digest_issue(
+                "bad_field",
+                "related_entries",
+                "related_entries must be a non-empty list of canonical relation targets"
+                " (omit the key entirely when there are none)",
+            )
+        ]
+    if len(value) > DIGEST_RELATED_ENTRIES_MAX:
+        issues.append(
+            _digest_issue(
+                "bad_field",
+                "related_entries",
+                f"related_entries allows at most {DIGEST_RELATED_ENTRIES_MAX} items",
+            )
+        )
+    seen: set[str] = set()
+    for index, item in enumerate(value):
+        if not isinstance(item, str) or not item:
+            issues.append(
+                _digest_issue(
+                    "bad_field",
+                    "related_entries",
+                    f"related_entries[{index}] must be a non-empty string",
+                )
+            )
+            continue
+        if item in seen:
+            issues.append(
+                _digest_issue(
+                    "bad_field",
+                    "related_entries",
+                    f"related_entries[{index}] is a duplicate: {item}",
+                )
+            )
+            continue
+        seen.add(item)
+        problem = validate_canonical_relation_target(item)
+        if problem is not None:
+            issues.append(
+                _digest_issue(
+                    "bad_field",
+                    "related_entries",
+                    f"related_entries[{index}] {problem}",
+                )
+            )
+    if filename_date is not None:
+        self_path = digest_self_relation_path(filename_date)
+        if self_path in seen:
+            issues.append(
+                _digest_issue(
+                    "bad_field",
+                    "related_entries",
+                    f"a digest must not link to itself: {self_path}",
+                )
+            )
+    return issues
+
+
 def _digest_written_at_problem(value: Any) -> str | None:
     """Why ``written_at`` is not an ISO 8601 date-time carrying an offset."""
     if not isinstance(value, str):
@@ -405,7 +547,10 @@ def validate_digest_metadata(
     issue in its own right: the digest key set is closed. The nine optional
     descriptive fields (:data:`DIGEST_DESCRIPTIVE_FIELDS`) carry strict
     per-field shapes, and any of them present requires a valid ``written_by``
-    (a legacy digest with none of them still allows omitting it).
+    (a legacy digest with none of them still allows omitting it). The
+    structural ``related_entries`` list carries canonical live relation
+    targets (:func:`validate_canonical_relation_target`) and never requires
+    ``written_by``.
     """
     issues: list[dict[str, str]] = []
     for key in sorted(str(item) for item in metadata):
@@ -504,6 +649,9 @@ def validate_digest_metadata(
                     issues.append(
                         _digest_issue("bad_field", "inputs", f"inputs[{index}] {problem}")
                     )
+
+    if "related_entries" in metadata:
+        issues.extend(_digest_related_entries_issues(metadata["related_entries"], filename_date))
 
     if "written_at" in metadata:
         problem = _digest_written_at_problem(metadata["written_at"])

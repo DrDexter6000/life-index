@@ -4,9 +4,9 @@ No lock, no writes, no directories. Two selectors are accepted — a day
 (``--date``) or the digest's own ``id`` (``--id``) — and ``--revision`` picks a
 stored earlier revision instead of the live file.
 
-The response is the stored digest (its header fields, body and fingerprint),
-the list of stored earlier revisions, the claimed-quote report of the body, and
-two things computed now:
+The response is the stored digest (its header fields, body and fingerprint,
+including its structural ``related_entries``), the list of stored earlier
+revisions, the claimed-quote report of the body, and two things computed now:
 
 - **staleness**: the day is re-scanned with the served revision's own stored
   ``day_boundary`` (for the live file, the one it recorded at write time) and
@@ -17,6 +17,10 @@ two things computed now:
 - **replies**: fragments whose ``reply_to`` names this digest's id, each with
   the ``version`` it answered. A reply to an older revision is reported with
   that number, never hidden.
+
+The ``backlinked_by`` projection is consulted strictly read-only
+(``relation_index_status`` says ``ok`` / ``missing`` / ``unavailable``); a
+missing or unavailable index reports ``null``, never a fake empty list.
 
 A digest file that is not a readable day digest is refused with ``E0905``; a
 missing one is ``E0906``. Nothing here repairs, re-points or deletes anything.
@@ -33,6 +37,7 @@ from ..lib.entry_id import is_valid_entry_id
 from ..lib.errors import ErrorCode
 from ..lib.fragment_notes import split_fragment_notes
 from ..lib.journal_files import DIGEST_FILENAME_RE, JournalFileKind, iter_journal_files_of_kind
+from ..lib.metadata_cache import query_backlinked_by_readonly
 from ..lib.paths import get_journals_dir
 from ..lib.quote_check import quote_in_original
 from ..lib.revisions import StoredDigestRevision, read_digest_revisions
@@ -506,6 +511,12 @@ def show_digest(
         )
         stale = bool(stale_reasons)
 
+    # The backlink projection is consulted strictly read-only: no directory,
+    # no database file, no schema is ever created here. A missing or
+    # unavailable index reports ``backlinked_by: null`` — never a fake empty
+    # list — alongside the machine-readable ``relation_index_status``.
+    backlinks, relation_index_status = query_backlinked_by_readonly([served.digest.rel_path])
+
     return success_envelope(
         {
             "displayed_revision": served.digest.revision,
@@ -522,6 +533,7 @@ def show_digest(
                 "file_sha256": served.digest.file_sha256,
                 "day_boundary": served.digest.day_boundary,
                 "inputs": [dict(item) for item in served.digest.inputs],
+                "related_entries": list(served.digest.related_entries),
                 "written_at": served.digest.written_at,
                 "written_by": served.digest.written_by,
                 "descriptive": dict(served.digest.descriptive),
@@ -531,6 +543,9 @@ def show_digest(
                 "quotes": quote_report(parse, served.digest.inputs, day_inputs),
                 "unchecked_markers": parse.unchecked_markers_report(),
             },
+            "backlinked_by": backlinks.get(served.digest.rel_path) if backlinks else None,
+            "backlinked_by_scope": "current_live_sources",
+            "relation_index_status": relation_index_status,
             "revisions": list(revisions.entries),
             "stale": stale,
             "stale_reasons": stale_reasons,

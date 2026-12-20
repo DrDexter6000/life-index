@@ -947,8 +947,9 @@ def test_write_envelope_reports_non_blocking_post_commit_refresh(
         "search_index",
         "legacy_indices",
         "index_b",
+        "metadata_relations",
     ]
-    refresh_records = result["side_effects"][-2:]
+    refresh_records = result["side_effects"][-3:]
     for record in refresh_records:
         assert record["phase"] == "post_commit"
         assert record["status"] == "complete"
@@ -957,6 +958,12 @@ def test_write_envelope_reports_non_blocking_post_commit_refresh(
     # The refreshed derived artifacts exist in the sandbox data dir.
     assert (isolated_data_dir / "Journals/2026/03/index_2026-03.md").exists()
     assert (isolated_data_dir / ".life-index/index-b/manifest.json").exists()
+    # The relation projection stores the digest's outgoing links.
+    from tools.lib.metadata_cache import query_backlinked_by_readonly
+
+    backlinks, status = query_backlinked_by_readonly([DIGEST_REL])
+    assert status == "ok"
+    assert backlinks is not None
 
 
 def test_replay_envelope_contract_is_unchanged_by_the_refresh(

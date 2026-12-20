@@ -14,6 +14,7 @@ import datetime
 import hashlib
 import json
 import sqlite3
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 from .paths import get_cache_dir, get_metadata_db_path, get_journals_dir, get_user_data_dir
@@ -650,8 +651,42 @@ def invalidate_cache(file_path: Optional[Path] = None) -> None:
         conn.close()
 
 
-def rebuild_entry_relations(conn: sqlite3.Connection) -> int:
-    """Rebuild relation table from cached related_entries metadata."""
+def _insert_entry_relation_rows(
+    cursor: sqlite3.Cursor, source_rel_path: str, target_paths: Iterable[Any]
+) -> int:
+    """Insert one source's deduplicated relation rows (no commit of its own).
+
+    The caller owns the transaction: the rows land inside whatever transaction
+    is open, so a delete plus these inserts can commit (or roll back) together.
+    """
+    inserted = 0
+    seen_targets: set[str] = set()
+    for target_path in target_paths:
+        if not isinstance(target_path, str):
+            continue
+        normalized_target = target_path.strip()
+        if not normalized_target or normalized_target in seen_targets:
+            continue
+        seen_targets.add(normalized_target)
+        cursor.execute(
+            "INSERT OR REPLACE INTO entry_relations (source_path, target_path) VALUES (?, ?)",
+            (source_rel_path, normalized_target),
+        )
+        inserted += 1
+    return inserted
+
+
+def rebuild_entry_relations(
+    conn: sqlite3.Connection,
+    extra_relations: Sequence[tuple[str, Sequence[str]]] | None = None,
+) -> int:
+    """Rebuild relation table from cached related_entries metadata.
+
+    ``extra_relations`` carries source→targets pairs from sources that are not
+    metadata-cache rows (admitted day digests). The wipe, the journal rows and
+    the extra rows all happen inside ONE transaction and commit together, so a
+    reader never sees a half-rebuilt table.
+    """
     cursor = conn.cursor()
     cursor.execute("DELETE FROM entry_relations")
     cursor.execute("SELECT file_path, related_entries FROM metadata_cache")
@@ -666,14 +701,10 @@ def rebuild_entry_relations(conn: sqlite3.Connection) -> int:
         related_entries = json.loads(raw_related_entries) if raw_related_entries else []
         if not isinstance(related_entries, list):
             continue
-        for target_path in related_entries:
-            if not isinstance(target_path, str) or not target_path:
-                continue
-            cursor.execute(
-                "INSERT OR REPLACE INTO entry_relations (source_path, target_path) VALUES (?, ?)",
-                (source_rel_path, target_path),
-            )
-            inserted += 1
+        inserted += _insert_entry_relation_rows(cursor, source_rel_path, related_entries)
+
+    for source_rel_path, target_paths in extra_relations or ():
+        inserted += _insert_entry_relation_rows(cursor, source_rel_path, target_paths)
 
     conn.commit()
     return inserted
@@ -684,20 +715,7 @@ def add_entry_relations(
 ) -> int:
     """Add incremental relations for a single source entry."""
     cursor = conn.cursor()
-    inserted = 0
-    seen_targets: set[str] = set()
-    for target_path in target_paths:
-        if not isinstance(target_path, str):
-            continue  # type: ignore[unreachable]
-        normalized_target = target_path.strip()
-        if not normalized_target or normalized_target in seen_targets:
-            continue
-        seen_targets.add(normalized_target)
-        cursor.execute(
-            "INSERT OR REPLACE INTO entry_relations (source_path, target_path) VALUES (?, ?)",
-            (source_rel_path, normalized_target),
-        )
-        inserted += 1
+    inserted = _insert_entry_relation_rows(cursor, source_rel_path, target_paths)
     conn.commit()
     return inserted
 
@@ -705,11 +723,17 @@ def add_entry_relations(
 def replace_entry_relations(
     conn: sqlite3.Connection, source_rel_path: str, target_paths: List[str]
 ) -> int:
-    """Replace all relations for a single source entry incrementally."""
+    """Replace all relations for a single source entry in ONE transaction.
+
+    The ``DELETE`` of the source's previous rows and every ``INSERT OR
+    REPLACE`` of its new rows commit together: a crash between them can never
+    leave the source with no rows or a partial set.
+    """
     cursor = conn.cursor()
     cursor.execute("DELETE FROM entry_relations WHERE source_path = ?", (source_rel_path,))
+    inserted = _insert_entry_relation_rows(cursor, source_rel_path, target_paths)
     conn.commit()
-    return add_entry_relations(conn, source_rel_path, target_paths)
+    return inserted
 
 
 def get_backlinked_by(conn: sqlite3.Connection, target_path: str) -> List[str]:
@@ -720,6 +744,57 @@ def get_backlinked_by(conn: sqlite3.Connection, target_path: str) -> List[str]:
         (target_path,),
     )
     return [row[0] for row in cursor.fetchall()]
+
+
+# Read-only open timeout (seconds) for backlink queries: a reader waits out a
+# busy writer briefly instead of failing, but never long.
+_BACKLINK_QUERY_TIMEOUT_SECONDS = 5.0
+
+
+def query_backlinked_by_readonly(
+    target_paths: Sequence[str], *, db_path: Path | None = None
+) -> Tuple[Optional[Dict[str, List[str]]], str]:
+    """Backlinks for ``target_paths`` from a strictly read-only lookup.
+
+    Never creates a parent directory, the SQLite file, or any schema: a
+    missing database answers ``(None, "missing")``, an unreadable one (missing
+    table, corruption, lock) answers ``(None, "unavailable")``, and the OK
+    answer maps every requested path to its sorted source list (``[]`` when
+    nothing links to it). All requested targets are queried in ONE
+    ``IN (...)`` statement, so a batch reader opens the database once. The
+    connection is opened ``mode=ro`` by URI, so SQLite itself refuses any
+    write, DDL included.
+    """
+    resolved = get_metadata_db_path() if db_path is None else db_path
+    wanted = list(dict.fromkeys(path for path in target_paths if isinstance(path, str) and path))
+    if not wanted:
+        return ({}, "ok")
+    if not resolved.exists():
+        return (None, "missing")
+    try:
+        conn = sqlite3.connect(
+            f"file:{resolved.as_posix()}?mode=ro",
+            uri=True,
+            timeout=_BACKLINK_QUERY_TIMEOUT_SECONDS,
+        )
+    except sqlite3.Error:
+        return (None, "unavailable")
+    try:
+        placeholders = ",".join("?" * len(wanted))
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT target_path, source_path FROM entry_relations "
+            f"WHERE target_path IN ({placeholders})",
+            wanted,
+        )
+        found: Dict[str, List[str]] = {path: [] for path in wanted}
+        for target_path, source_path in cursor.fetchall():
+            found.setdefault(str(target_path), []).append(str(source_path))
+        return ({path: sorted(sources) for path, sources in found.items()}, "ok")
+    except sqlite3.Error:
+        return (None, "unavailable")
+    finally:
+        conn.close()
 
 
 def get_cache_stats() -> Dict[str, Any]:

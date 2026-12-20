@@ -35,6 +35,7 @@ from tools.lib.journal_ref import (
     canonical_journal_parts,
     resolves_within_data_dir,
 )
+from tools.lib.metadata_cache import query_backlinked_by_readonly
 from tools.lib.path_contract import build_journal_path_fields
 from tools.lib.paths import get_journals_dir, get_user_data_dir
 from tools.lib.tool_call_log import emit_tool_call_log
@@ -204,6 +205,37 @@ def _stored_entry_id(metadata: dict[str, Any]) -> str | None:
     return stored if is_valid_entry_id(stored) else None
 
 
+def _normalized_related_entries(metadata: dict[str, Any]) -> list[str]:
+    """The stored ``related_entries`` as a plain ``list[str]`` (``[]`` when absent).
+
+    A top-level normalized view for consumers; ``metadata`` itself stays the
+    file's stored front-matter facts, untouched.
+    """
+    stored = metadata.get("related_entries")
+    if not isinstance(stored, list):
+        return []
+    return [str(item) for item in stored if isinstance(item, str)]
+
+
+def _attach_relation_fields(items: list[dict[str, Any]]) -> None:
+    """Attach ``backlinked_by`` / ``relation_index_status`` to each item.
+
+    ONE batched, strictly read-only relation-index lookup for the whole call
+    (never a second query per item, and never a directory or database file
+    created): ``backlinked_by`` is ``None`` exactly when the index is missing
+    or unreadable, ``relation_index_status`` says which.
+    """
+    rel_paths = [
+        str(item["rel_path"]) for item in items if isinstance(item.get("rel_path"), str)
+    ]
+    backlinks, status = query_backlinked_by_readonly(rel_paths)
+    table = backlinks or {}
+    for item in items:
+        rel_path = item.get("rel_path")
+        item["backlinked_by"] = table.get(str(rel_path)) if backlinks is not None else None
+        item["relation_index_status"] = status
+
+
 def _journal_item_from_content(path: Path, content: str) -> dict[str, Any]:
     """Build one get/batch-get item from already-read file text.
 
@@ -226,6 +258,7 @@ def _journal_item_from_content(path: Path, content: str) -> dict[str, Any]:
         "journal_route_path": path_fields["journal_route_path"],
         "entry_kind": classify_entry_kind(path, metadata),
         "metadata": metadata,
+        "related_entries": _normalized_related_entries(metadata),
         "content": notes_split.original_text,
         "notes": [note.to_dict() for note in notes_split.notes],
         "attachments": normalize_attachment_entries(
@@ -325,18 +358,24 @@ def run_journal_get(*, path: str | None = None, id: str | None = None) -> dict[s
 
     try:
         if path is not None:
-            return _json_success(_read_journal(_resolve_journal_ref(path)))
+            item = _read_journal(_resolve_journal_ref(path))
+            _attach_relation_fields([item])
+            return _json_success(item)
         assert id is not None
         kind, selector = _classify_id_selector(id)
         if kind == "path":
-            return _json_success(_read_journal(_resolve_journal_ref(selector)))
+            item = _read_journal(_resolve_journal_ref(selector))
+            _attach_relation_fields([item])
+            return _json_success(item)
         lookup = resolve_entry_ids(
             [selector], journals_dir=get_journals_dir(), user_data_dir=get_user_data_dir()
         )
         outcome = lookup.outcomes[selector]
         if outcome.status != "found":
             raise _lookup_outcome_error(lookup, selector)
-        return _json_success(_entry_from_id_lookup(lookup, selector))
+        item = _entry_from_id_lookup(lookup, selector)
+        _attach_relation_fields([item])
+        return _json_success(item)
     except JournalContractError as exc:
         return _json_error(exc.code, exc.message, exc.details)
     except (OSError, UnicodeDecodeError) as exc:
@@ -498,6 +537,10 @@ def _handle_batch_get(args: argparse.Namespace) -> dict[str, Any]:
             continue
         seen_files.add(file_key)
         items.append(data)
+    # One batched, strictly read-only backlink lookup covers every item of
+    # this call (digest sources included); `metadata` stays the stored
+    # front-matter facts, untouched.
+    _attach_relation_fields(items)
     return _json_success(
         {
             "items": items,

@@ -759,6 +759,7 @@ def existing_digest_report(
             "file_sha256": None,
             "written_at": None,
             "written_by": None,
+            "related_entries": [],
             "descriptive": {},
             "body": "",
             "problems": conflict_items,
@@ -778,6 +779,7 @@ def existing_digest_report(
             "file_sha256": None,
             "written_at": None,
             "written_by": None,
+            "related_entries": [],
             "descriptive": {},
             "body": "",
             "problems": [
@@ -799,6 +801,7 @@ def existing_digest_report(
         "file_sha256": existing.file_sha256,
         "written_at": existing.written_at,
         "written_by": existing.written_by,
+        "related_entries": list(existing.related_entries),
         "descriptive": dict(existing.descriptive),
         "body": existing.body,
         "problems": existing_problems,

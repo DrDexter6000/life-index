@@ -338,7 +338,14 @@ def _attach_relation_context(
 
 
 def _build_source_backlinks() -> dict[str, list[str]]:
-    """Derive reverse journal relations directly from frontmatter."""
+    """Derive reverse journal relations directly from frontmatter.
+
+    The fallback for a search that runs without the metadata cache, so it
+    must see the same sources the cached path does: raw journals (the
+    frontmatter scan below) AND admitted day digests
+    (:func:`tools.digest.admission.scan_digest_admission` — the same
+    enumeration ``index --rebuild`` projects into ``entry_relations``).
+    """
     journals_dir = get_journals_dir()
     if not journals_dir.exists():
         return {}
@@ -362,6 +369,16 @@ def _build_source_backlinks() -> dict[str, list[str]]:
             if not isinstance(target_path, str) or not target_path:
                 continue
             backlinks.setdefault(target_path, set()).add(source_rel_path)
+
+    # Admitted day digests carry related_entries too; their outgoing links
+    # are projected exactly like the cached path's rebuild does.
+    from ..digest.admission import scan_digest_admission
+
+    for digest in scan_digest_admission(journals_dir).admitted:
+        for target_path in digest.file.related_entries:
+            if not target_path:
+                continue
+            backlinks.setdefault(target_path, set()).add(digest.rel_path)
 
     return {target_path: sorted(sources) for target_path, sources in backlinks.items()}
 

@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from tools.lib.frontmatter import parse_journal_file
-from tools.lib.journal_files import iter_journal_files
+from tools.lib.journal_files import DIGEST_FILENAME_RE, iter_journal_files
 from tools.lib.paths import get_journals_dir
 
 SCHEMA_VERSION = "m16.entity_candidate_edges.v0"
@@ -86,7 +86,12 @@ def extract_candidates_from_related_entries(
     journals: list[dict[str, Any]],
     journals_dir: Path,
 ) -> list[dict[str, Any]]:
-    """Scan frontmatter `related_entries` for cross-journal link candidates."""
+    """Scan frontmatter `related_entries` for cross-journal link candidates.
+
+    A target that names a day digest (``digest_YYYY-MM-DD.md``) is skipped:
+    a journal→digest link is a day-level reference the entity graph must
+    never absorb, so it never becomes a candidate edge.
+    """
     candidates: list[dict[str, Any]] = []
     for entry in journals:
         related = entry.get("related_entries", [])
@@ -96,6 +101,10 @@ def extract_candidates_from_related_entries(
         rel = _rel_path(path, journals_dir)
         source_title = entry.get("title", entry.get("_title", path.stem))
         for target_rel in related:
+            if not isinstance(target_rel, str) or not target_rel:
+                continue
+            if DIGEST_FILENAME_RE.match(Path(target_rel).name):
+                continue
             candidates.append(
                 {
                     "type": "related_entry",
