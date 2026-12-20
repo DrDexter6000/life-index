@@ -347,6 +347,11 @@ def _stable_fragment_payload(payload: dict[str, Any]) -> dict[str, Any]:
         "provenance",
     ):
         stable.pop(key, None)
+    index_b_updated = stable.get("index_b_updated")
+    if isinstance(index_b_updated, dict):
+        ib_payload = index_b_updated.get("payload")
+        if isinstance(ib_payload, dict):
+            ib_payload.pop("generated_at", None)
     return stable
 
 
