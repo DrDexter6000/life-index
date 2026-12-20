@@ -86,6 +86,16 @@ from . import confirmation as _confirmation
 # 初始化日志器
 logger = get_logger(__name__)
 
+# Phase 2B-2 compatibility re-export: the monthly-abstract builder stays
+# importable (and patchable) on this module for existing tests and explicit
+# legacy tooling; the default write hot path no longer calls it (the legacy
+# human-readable Markdown indexes are generated on demand only).
+__all__ = [
+    "apply_confirmation_updates",
+    "update_monthly_abstract",
+    "write_journal",
+]
+
 # ---------------------------------------------------------------------------
 # Module-level private helpers (extracted from write_journal)
 # ---------------------------------------------------------------------------
@@ -115,6 +125,27 @@ class _JournalPublishFailed(RuntimeError):
         super().__init__(_HARD_LINK_PUBLISH_MESSAGE)
         self.os_error = os_error
         self.leftover_attachments: list[str] = []
+
+
+# Phase 2B-2: default write/edit/digest hot paths converge onto the SQLite
+# (``.index/``) and Index B (``.life-index/index-b/``) projections; the legacy
+# human-readable Markdown indexes (``INDEX.md``, ``index_YYYY.md``,
+# ``index_YYYY-MM.md``, ``by-topic/*.md``) are explicit on-demand artifacts of
+# ``life-index generate-index`` and every default hot path reports the same
+# honest skip reason.
+LEGACY_MARKDOWN_ON_DEMAND_REASON = "legacy_markdown_on_demand"
+
+
+def _record_skipped_legacy_markdown(result: Dict[str, Any], *, name: str) -> None:
+    """Record one legacy Markdown projection as an honest non-blocking skip."""
+    _record_side_effect(
+        result,
+        name=name,
+        phase="post_commit",
+        status=SideEffectExecutionStatus.SKIPPED,
+        blocking=False,
+    )
+    result["side_effects"][-1]["reason"] = LEGACY_MARKDOWN_ON_DEMAND_REASON
 
 
 # The frontmatter keys a caller may never supply: ``notes_boundary`` belongs
@@ -814,64 +845,13 @@ def _update_postcommit_derived_projections(
     timer: Timer,
 ) -> None:
     """Refresh derived views only after the durable journal commit."""
-    with timer.measure("abstract_update"):
-        abstract_result = None
-        abstract_error = None
-        abstract_success = False
-        try:
-            abstract_result = update_monthly_abstract(year, month, False)
-            if isinstance(abstract_result, dict) and abstract_result.get("success") is False:
-                abstract_error = str(
-                    abstract_result.get("error") or "monthly abstract refresh failed"
-                )
-            else:
-                abstract_success = True
-        except Exception as exc:
-            abstract_error = str(exc)
-    _record_side_effect(
-        result,
-        name="monthly_abstract",
-        phase="post_commit",
-        status=(
-            SideEffectExecutionStatus.COMPLETE
-            if abstract_success
-            else SideEffectExecutionStatus.FAILED
-        ),
-        blocking=False,
-        error=abstract_error,
-        recovery_strategy=(
-            f"life-index generate-index --month {year:04d}-{month:02d}" if abstract_error else None
-        ),
-    )
-
-    try:
-        updated_indices = _update_indices(
-            topic=data.get("topic"),
-            project=data.get("project"),
-            tags=data.get("tags", []),
-            journal_path=journal_path,
-            data=data,
-            timer=timer,
-        )
-    except Exception as exc:
-        updated_indices = list(getattr(exc, "updated_indices", []))
-        _record_side_effect(
-            result,
-            name="legacy_indices",
-            phase="post_commit",
-            status=SideEffectExecutionStatus.FAILED,
-            blocking=False,
-            error=str(exc),
-            recovery_strategy="life-index generate-index",
-        )
-    else:
-        _record_side_effect(
-            result,
-            name="legacy_indices",
-            phase="post_commit",
-            status=SideEffectExecutionStatus.COMPLETE,
-            blocking=False,
-        )
+    # Phase 2B-2: the legacy human-readable Markdown projections are skipped
+    # on default writes; only `life-index generate-index` regenerates them.
+    # Both records keep their historical positions in the execution sequence.
+    _record_skipped_legacy_markdown(result, name="monthly_abstract")
+    _record_skipped_legacy_markdown(result, name="legacy_indices")
+    abstract_result = None
+    updated_indices: list[str] = []
 
     try:
         source_rel_path = _journal_rel_path(journal_path)
@@ -1027,8 +1007,6 @@ def _update_postcommit_derived_projections(
 
     result["monthly_abstract_updated"] = abstract_result
     result["index_b_updated"] = index_b_result
-    if abstract_error:
-        result["monthly_abstract_error"] = abstract_error
     result["updated_indices"] = updated_indices
 
 

@@ -1764,36 +1764,20 @@ def edit_journal(  # noqa: C901 - flat commit + post-commit ladder
                             blocking=False,
                         )
 
-                # 更新索引（如果相关字段变更）
+                # Phase 2B-2：legacy by-topic/*.md 索引不再随默认编辑重建；
+                # 需要人类可读索引时显式运行 life-index generate-index。
+                # update_indices_for_change 保持可用，仅供显式旧式工具直呼。
                 if any(k in result["changes"] for k in ["topic", "project", "tags"]):
-                    logger.info("检测到索引相关字段变更，更新索引...")
-                    try:
-                        # 条目方括号标签取原文（带 note 的文件不把 note 区当正文）。
-                        label_body = split_fragment_notes(new_frontmatter, new_body).original_text
-                        updated = update_indices_for_change(
-                            journal_path, old_frontmatter, new_frontmatter, label_body
-                        )
-                    except Exception as e:  # noqa: BLE001 - 提交后的派生步骤失败只降级
-                        logger.warning(f"索引更新失败（不影响已提交的编辑）：{e}")
-                        _record_side_effect(
-                            result,
-                            name="legacy_indices",
-                            phase="post_commit",
-                            status=SideEffectExecutionStatus.FAILED,
-                            blocking=False,
-                            error=str(e),
-                            recovery_strategy="life-index generate-index --rebuild",
-                        )
-                    else:
-                        result["indices_updated"] = updated
-                        logger.info(f"已更新 {len(updated)} 个索引文件")
-                        _record_side_effect(
-                            result,
-                            name="legacy_indices",
-                            phase="post_commit",
-                            status=SideEffectExecutionStatus.COMPLETE,
-                            blocking=False,
-                        )
+                    logger.info("索引相关字段变更；legacy Markdown 索引按需生成，默认跳过")
+                    _record_side_effect(
+                        result,
+                        name="legacy_indices",
+                        phase="post_commit",
+                        status=SideEffectExecutionStatus.SKIPPED,
+                        blocking=False,
+                    )
+                    result["side_effects"][-1]["reason"] = "legacy_markdown_on_demand"
+                    result["indices_updated"] = []
 
                 # 编辑提交后即时写穿该日志的 FTS 行（file → row 与全量重建
                 # 同一路径；非阻塞）。写穿成功时不入 pending queue；失败时回退

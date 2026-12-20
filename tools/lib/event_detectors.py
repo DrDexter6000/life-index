@@ -366,9 +366,15 @@ def check_index_stale(context: dict) -> list[Event]:
 
 
 def register_all_detectors() -> None:
-    """Register all built-in detectors into the global registry."""
+    """Register the built-in detectors into the global registry.
+
+    Phase 2B-2: ``monthly_review_due`` is no longer registered. The legacy
+    human-readable ``index_YYYY-MM.md`` files are on-demand artifacts of
+    ``life-index generate-index``, so routine health/write piggyback events
+    must not nag about their absence. ``check_monthly_review_due`` stays
+    intact for direct callers.
+    """
     register_detector("no_journal_streak", check_no_journal_streak)
-    register_detector("monthly_review_due", check_monthly_review_due)
     register_detector("entity_audit_due", check_entity_audit_due)
     register_detector("entity_profiles_stale", check_entity_profiles_stale)
     register_detector("schema_migration_available", check_schema_migration_available)

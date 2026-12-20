@@ -476,20 +476,47 @@ class TestGeneratedIndexes:
         assert f"[{LABEL}](Journals/2026/03/{FILENAME})" in content
         assert "无标题" not in content
 
-    def test_edit_writes_the_label_into_the_by_topic_line(self, untitled_archive: Archive) -> None:
-        """Giving an untitled fragment a topic through edit prints its label, not a placeholder."""
+    def test_edit_skips_by_topic_and_label_surfaces_via_rebuild_and_live_scan(
+        self, untitled_archive: Archive
+    ) -> None:
+        """Phase 2B-2: the default edit no longer writes ``by-topic/``; the
+        display label surfaces through the explicit ``generate-index`` rebuild
+        and the live-scan L1 search instead of a placeholder.
+        """
         from tools.edit_journal import edit_journal
+        from tools.generate_index import rebuild_index_tree
         from tools.lib.paths import get_by_topic_dir
+        from tools.search_journals.l1_index import search_l1_index
 
         _data_dir, path = untitled_archive
         result = edit_journal(journal_path=path, frontmatter_updates={"topic": ["life"]})
 
+        # The default edit records the honest on-demand skip and writes no
+        # legacy Markdown page at all.
         assert result["success"] is True, result
+        assert result["indices_updated"] == []
+        assert not get_by_topic_dir().exists()
+
+        # The explicit on-demand rebuild prints the display label, never a
+        # placeholder, into the by-topic page (the live-rows backfill upserts
+        # this journal's row without errors).
+        rebuilt = rebuild_index_tree()
+        assert rebuilt["errors"] == []
+        assert rebuilt["by_topic_links_upserted"] >= 1
         index_text = "".join(
             index.read_text(encoding="utf-8") for index in get_by_topic_dir().glob("*life*.md")
         )
         assert f"[{LABEL}]({REL_PATH})" in index_text
         assert "无标题" not in index_text
+
+        # The always-fresh live-scan L1 layer serves the same entry without
+        # any generated page. An untitled fragment carries no invented title:
+        # its live-scan title is the honest file stem (never a placeholder);
+        # the display label lives in the generated page above.
+        hits = search_l1_index("topic", "life")
+        assert [Path(item["path"]).name for item in hits] == [FILENAME]
+        assert "无标题" not in hits[0]["title"]
+        assert "未命名" not in hits[0]["title"]
 
     def test_navigation_index_entry_pointer_prints_the_label(
         self, untitled_archive: Archive

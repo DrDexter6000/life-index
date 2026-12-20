@@ -949,14 +949,23 @@ def test_write_envelope_reports_non_blocking_post_commit_refresh(
         "index_b",
         "metadata_relations",
     ]
-    refresh_records = result["side_effects"][-3:]
+    # Phase 2B-2: the legacy human-readable Markdown indexes are on-demand
+    # only; the write reports the shared honest skip instead of rebuilding.
+    legacy_record = result["side_effects"][-3]
+    assert legacy_record["phase"] == "post_commit"
+    assert legacy_record["status"] == "skipped"
+    assert legacy_record["blocking"] is False
+    assert legacy_record["reason"] == "legacy_markdown_on_demand"
+    assert "error" not in legacy_record
+    assert "recovery_strategy" not in legacy_record
+    refresh_records = result["side_effects"][-2:]
     for record in refresh_records:
         assert record["phase"] == "post_commit"
         assert record["status"] == "complete"
         assert record["blocking"] is False
         assert "recovery_strategy" not in record
-    # The refreshed derived artifacts exist in the sandbox data dir.
-    assert (isolated_data_dir / "Journals/2026/03/index_2026-03.md").exists()
+    # The rebuildable derived artifacts exist; the legacy month index does not.
+    assert not (isolated_data_dir / "Journals/2026/03/index_2026-03.md").exists()
     assert (isolated_data_dir / ".life-index/index-b/manifest.json").exists()
     # The relation projection stores the digest's outgoing links.
     from tools.lib.metadata_cache import query_backlinked_by_readonly

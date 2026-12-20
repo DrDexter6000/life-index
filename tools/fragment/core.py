@@ -54,6 +54,7 @@ from ..write_journal.attachments import (
     stage_attachments,
 )
 from ..write_journal.core import generate_journal_path
+from ..write_journal.index_updater import refresh_index_b
 from ..write_journal.utils import generate_filename, get_next_sequence
 
 logger = get_logger(__name__)
@@ -188,8 +189,7 @@ _DEDUPE_CHECK_COMPLETE = "complete"
 _DEDUPE_CHECK_INCOMPLETE = "incomplete"
 _DEDUPE_CHECK_NOT_REQUESTED = "not_requested"
 
-_GENERATED_INDEXES_REASON = "a fragment write does not regenerate the monthly/yearly indexes"
-_GENERATED_INDEXES_RECOVERY = "life-index generate-index --rebuild"
+_GENERATED_INDEXES_REASON = "legacy_markdown_on_demand"
 _HARD_LINK_PUBLISH_MESSAGE = (
     "the fragment could not be published because the data directory's filesystem "
     "refused a hard link; fragment add needs a hard link to publish without "
@@ -1054,7 +1054,7 @@ def _allocate_and_publish(
 
 
 def _after_publish(result: Dict[str, Any], journal_path: Path, timer: Timer) -> None:
-    """Best-effort FTS + cache write-through; never fail a committed fragment."""
+    """Best-effort FTS + cache write-through + Index B refresh; never fail a committed fragment."""
     source_rel_path: Optional[str]
     try:
         source_rel_path = _rel_path(journal_path)
@@ -1154,8 +1154,8 @@ def _after_publish(result: Dict[str, Any], journal_path: Path, timer: Timer) -> 
                 blocking=False,
             )
 
-    # A fragment write does not regenerate the monthly/yearly generated
-    # indexes or the navigation index; one recovery command refreshes them all.
+    # Phase 2B-2：legacy 人类可读 Markdown 索引按需生成（generate-index），
+    # 碎片提交只如实记录跳过原因；Index B 则像 write/edit/digest 一样即时刷新。
     result["side_effects"].append(
         {
             "name": "generated_indexes",
@@ -1163,9 +1163,38 @@ def _after_publish(result: Dict[str, Any], journal_path: Path, timer: Timer) -> 
             "status": SideEffectExecutionStatus.SKIPPED,
             "blocking": False,
             "reason": _GENERATED_INDEXES_REASON,
-            "recovery_strategy": _GENERATED_INDEXES_RECOVERY,
         }
     )
+
+    # A committed fragment refreshes Index B like every other write hot path:
+    # non-blocking, recoverable via `life-index index-tree ensure --json`.
+    try:
+        with timer.measure("index_b_update"):
+            index_b_result = refresh_index_b(False)
+        index_b_success = bool(index_b_result.get("success"))
+        index_b_error = (
+            str(index_b_result.get("error") or "Index B refresh failed")
+            if not index_b_success
+            else None
+        )
+    except Exception as exc:  # noqa: BLE001 - a derived refresh never fails the fragment
+        index_b_result = {"success": False, "error": str(exc)}
+        index_b_success = False
+        index_b_error = str(exc)
+    record_side_effect(
+        result,
+        name="index_b",
+        phase="post_commit",
+        status=(
+            SideEffectExecutionStatus.COMPLETE
+            if index_b_success
+            else SideEffectExecutionStatus.FAILED
+        ),
+        blocking=False,
+        error=index_b_error,
+        recovery_strategy=("life-index index-tree ensure --json" if not index_b_success else None),
+    )
+    result["index_b_updated"] = index_b_result
 
 
 def _file_sha256(path: Path) -> Optional[str]:
@@ -1251,7 +1280,6 @@ def _deduplicated_envelope(
             "status": SideEffectExecutionStatus.SKIPPED,
             "blocking": False,
             "reason": _GENERATED_INDEXES_REASON,
-            "recovery_strategy": _GENERATED_INDEXES_RECOVERY,
         }
     )
     result.update(

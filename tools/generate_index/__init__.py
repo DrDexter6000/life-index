@@ -28,7 +28,7 @@ _YEARLY_REVIEW_PLACEHOLDER = "> *(由年度报告填写——`generate_index` �
 _INDEX_FOOTER_SEPARATOR = "---"
 
 # The by-topic row shape written by tools/write_journal/index_updater.py
-# (_build_entry): "- [YYYY-MM-DD] [title](Journals/....md)" optionally followed
+# (build_entry): "- [YYYY-MM-DD] [title](Journals/....md)" optionally followed
 # by " — summary". A row is stale only when its own (first) link target is
 # gone; a journal path in its summary text, or in an ordinary prose line, is
 # never a reason to drop anything.
@@ -1407,14 +1407,14 @@ def _by_topic_row_needs_upsert(
     Raises ``OSError`` / ``UnicodeDecodeError`` on an unreadable page so the
     caller can refuse it exactly like the prune step.
     """
-    from ..write_journal.index_updater import _split_index_blocks, entry_matches_journal
+    from ..write_journal.index_updater import entry_matches_journal, split_index_blocks
 
     if not index_file.exists():
         return True
     content = index_file.read_text(encoding="utf-8")
     matching_blocks = [
         block
-        for is_entry, block in _split_index_blocks(content)
+        for is_entry, block in split_index_blocks(content)
         if is_entry and entry_matches_journal(block[0], journal_filename, rel_path)
     ]
     return not (len(matching_blocks) == 1 and matching_blocks[0] == entry_lines)
@@ -1445,7 +1445,7 @@ def _sync_live_by_topic_links(*, dry_run: bool) -> tuple[int, list[Dict[str, Any
     from ..lib.path_contract import safe_relative_path
     from ..lib.text_normalize import normalize_text_list
     from ..write_journal.index_updater import (
-        _build_entry,
+        build_entry,
         build_index_filename,
         update_project_index,
         update_tag_indices,
@@ -1479,7 +1479,7 @@ def _sync_live_by_topic_links(*, dry_run: bool) -> tuple[int, list[Dict[str, Any
             "abstract": metadata.get("abstract", ""),
             "summary": metadata.get("summary", ""),
         }
-        entry = _build_entry(data, journal_file)
+        entry = build_entry(data, journal_file)
         entry_lines = entry.splitlines()
         journal_name = journal_file.name
         rel_path = safe_relative_path(journal_file, data_dir)

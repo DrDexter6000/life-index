@@ -110,8 +110,10 @@ def _side_effects_by_name(result: dict) -> dict:
     return {item["name"]: item for item in result["side_effects"]}
 
 
-def test_committed_write_refreshes_indexes_and_index_b(isolated_data_dir: Path):
-    """A real first write refreshes monthly/yearly/root indexes plus Index B."""
+def test_committed_write_refreshes_index_b_and_skips_legacy_indexes(
+    isolated_data_dir: Path,
+):
+    """A real first write refreshes Index B and skips the legacy Markdown indexes."""
     _one_fragment(isolated_data_dir)
     result = write_digest(write_payload(prepare_day(DAY), _first_body()))
 
@@ -121,40 +123,18 @@ def test_committed_write_refreshes_indexes_and_index_b(isolated_data_dir: Path):
     assert result["index_status"] == "complete"
     assert result["side_effects_status"] == "complete"
     effects = _side_effects_by_name(result)
-    assert effects["legacy_indices"]["status"] == "complete"
+    # Phase 2B-2: the human-readable Markdown indexes are on-demand only.
+    assert effects["legacy_indices"]["status"] == "skipped"
     assert effects["legacy_indices"]["phase"] == "post_commit"
     assert effects["legacy_indices"]["blocking"] is False
+    assert effects["legacy_indices"]["reason"] == "legacy_markdown_on_demand"
+    assert "error" not in effects["legacy_indices"]
     assert effects["index_b"]["status"] == "complete"
     assert effects["index_b"]["blocking"] is False
-    # The refreshed artifacts actually exist.
-    assert (isolated_data_dir / MONTH_INDEX).exists()
-    assert (isolated_data_dir / YEAR_INDEX).exists()
+    # Index B exists; the legacy month/year indexes were never created.
     assert (isolated_data_dir / INDEX_B_MANIFEST).exists()
-
-
-def test_refresh_failure_degrades_without_failing_the_write(
-    isolated_data_dir: Path, monkeypatch: pytest.MonkeyPatch
-):
-    """An injected refresh failure yields success_degraded with a recovery hint."""
-    import tools.write_journal.index_updater as index_updater
-
-    _one_fragment(isolated_data_dir)
-
-    def failing_update_index(year: int, month: int, dry_run: bool = False) -> dict:
-        return {"success": False, "error": {"message": "injected index failure"}}
-
-    monkeypatch.setattr(index_updater, "update_index", failing_update_index)
-
-    result = write_digest(write_payload(prepare_day(DAY), _first_body()))
-
-    assert result["success"] is True, "the committed digest write must still succeed"
-    assert result["write_outcome"] == "success_degraded"
-    assert result["side_effects_status"] == "degraded"
-    effects = _side_effects_by_name(result)
-    assert effects["legacy_indices"]["status"] == "failed"
-    assert effects["legacy_indices"]["blocking"] is False
-    assert effects["legacy_indices"]["recovery_strategy"] == ("life-index generate-index --rebuild")
-    assert effects["index_b"]["status"] == "complete"
+    assert not (isolated_data_dir / MONTH_INDEX).exists()
+    assert not (isolated_data_dir / YEAR_INDEX).exists()
 
 
 def test_index_b_refresh_failure_carries_ensure_recovery(
@@ -185,9 +165,7 @@ def test_replay_skips_the_refresh_and_writes_nothing(isolated_data_dir: Path):
     payload = write_payload(prepare_day(DAY), _first_body())
     assert write_digest(payload)["success"] is True
 
-    month_index = isolated_data_dir / MONTH_INDEX
     manifest = isolated_data_dir / INDEX_B_MANIFEST
-    month_before = month_index.read_bytes()
     manifest_before = manifest.read_bytes()
 
     replay = write_digest(payload)
@@ -200,14 +178,21 @@ def test_replay_skips_the_refresh_and_writes_nothing(isolated_data_dir: Path):
     # No post_commit refresh records at all, and zero bytes touched.
     assert "legacy_indices" not in _side_effects_by_name(replay)
     assert "index_b" not in _side_effects_by_name(replay)
-    assert month_index.read_bytes() == month_before
+    assert not (isolated_data_dir / MONTH_INDEX).exists()
     assert manifest.read_bytes() == manifest_before
 
 
-def test_post_commit_refresh_preserves_month_and_year_review_bodies(
+def test_on_demand_index_refresh_preserves_month_and_year_review_bodies(
     isolated_data_dir: Path,
 ):
-    """Fix 1: the digest refresh never wipes a hand-written review narrative."""
+    """Fix 1: the explicit on-demand refresh never wipes a hand-written review.
+
+    Phase 2B-2 moved this regeneration off the digest write hot path, so the
+    test drives the explicit builder (``index_updater.update_index``) the same
+    way ``life-index generate-index`` does.
+    """
+    import tools.write_journal.index_updater as index_updater
+
     _one_fragment(isolated_data_dir)
     month_dir = isolated_data_dir / "Journals" / "2026" / "03"
     month_dir.mkdir(parents=True, exist_ok=True)
@@ -247,9 +232,14 @@ def test_post_commit_refresh_preserves_month_and_year_review_bodies(
         encoding="utf-8",
     )
 
-    result = write_digest(write_payload(prepare_day(DAY), _first_body()))
+    write_result = write_digest(write_payload(prepare_day(DAY), _first_body()))
+    assert write_result["success"] is True
+    # The default digest write left the hand-written review bodies alone.
+    assert "这个月我换了工作。" in (isolated_data_dir / MONTH_INDEX).read_text(encoding="utf-8")
 
-    assert result["success"] is True
+    refresh = index_updater.update_index(2026, 3)
+    assert refresh["success"] is True
+
     month_text = (isolated_data_dir / MONTH_INDEX).read_text(encoding="utf-8")
     year_text = (isolated_data_dir / YEAR_INDEX).read_text(encoding="utf-8")
     assert "这个月我换了工作。" in month_text

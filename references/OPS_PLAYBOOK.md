@@ -20,9 +20,9 @@
 
 | 场景 | 操作 |
 |:---|:---|
-| 日常写入 | 无需手动维护（Write-Through 自动更新） |
+| 日常写入 | 无需手动维护：`write` / `fragment add` / `edit` / `digest write|link` 提交后自动保持 SQLite（`.index/`）与 Index B（`.life-index/index-b/`）两类可重建派生投影新鲜 |
 | 搜索结果异常/缺失 | `life-index index --rebuild` 全量重建 |
-| Markdown 主题/项目/标签索引重建 | `life-index generate-index` |
+| 人类可读 Markdown 索引（`INDEX.md` / `index_YYYY.md` / `index_YYYY-MM.md` / `by-topic/*.md` / `Entities/*.md`） | 仅按需 `life-index generate-index`——默认写入从不生成或删除它们 |
 | 首次安装 / 手动编辑过日志文件 | `life-index index` 初始化或增量更新索引 |
 | 升级后刷新 Agent playbook | `life-index sync-skill` 同步 `SKILL.md` + `references/` |
 

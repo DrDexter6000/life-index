@@ -361,14 +361,16 @@ CAPABILITY_REGISTRY: Mapping[str, CapabilityDefinition] = MappingProxyType(
             description=(
                 "Commit the user's own words as a canonical create-only fragment under "
                 "`Journals/` (plus optional staged local `attachments/`), with "
-                "best-effort write-through to rebuildable `.index` derived state, "
-                "identical to `life-index fragment add`. It never overwrites or deletes "
+                "best-effort write-through to rebuildable derived state: the SQLite "
+                "`.index` store (FTS row, metadata cache, relations) and the Index B "
+                "`.life-index/index-b` navigation tree, identical to "
+                "`life-index fragment add`. It never overwrites or deletes "
                 "existing files, uses no network or LLM, and owns no intelligence."
             ),
             params_type=FragmentAddParams,
             operation_class=OperationClass.WRITE,
             derived_state_effect=DerivedStateEffect.INDEX_REFRESH,
-            derived_state_paths=(".index",),
+            derived_state_paths=(".index", ".life-index/index-b"),
             derived_state_rebuildable=True,
             destructive=False,
             idempotent=False,

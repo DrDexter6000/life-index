@@ -135,11 +135,18 @@ def _assert_collision_result(
     assert actual_rel in relation_sources
     assert allocated_rel not in relation_sources
 
-    by_topic = "\n".join(
-        path.read_text(encoding="utf-8") for path in (data_dir / "by-topic").rglob("*.md")
-    )
-    assert actual_rel in by_topic
-    assert allocated_rel not in by_topic
+    # Phase 2B-2: a default write no longer regenerates the legacy human
+    # readable Markdown indexes — ``by-topic/*.md`` is an explicit on-demand
+    # artifact of ``life-index generate-index``. The write records the honest
+    # skip and no by-topic page is created at all, so the committed path and
+    # the racing allocator's path are equally absent from it.
+    legacy_record = _side_effect(result, "legacy_indices")
+    assert legacy_record["phase"] == "post_commit"
+    assert legacy_record["status"] == "skipped"
+    assert legacy_record["blocking"] is False
+    assert legacy_record["reason"] == "legacy_markdown_on_demand"
+    assert result["updated_indices"] == []
+    assert not (data_dir / "by-topic").exists()
 
 
 def test_allocated_path_collision_preserves_file_and_uses_committed_path_everywhere(

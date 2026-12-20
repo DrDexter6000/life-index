@@ -580,8 +580,6 @@ def test_attachment_compensation_failure_is_reported(
 @pytest.mark.parametrize(
     ("effect_name", "failure_message"),
     [
-        ("monthly_abstract", "synthetic monthly abstract failure"),
-        ("legacy_indices", "synthetic legacy index failure"),
         ("metadata_relations", "synthetic metadata relation failure"),
         ("index_b", "synthetic Index B failure"),
         ("entity_candidates", "synthetic candidate capture failure"),
@@ -596,12 +594,6 @@ def test_postcommit_failure_reports_committed_degraded_without_duplicate_retry_s
 ):
     """A derived-view failure cannot make a durable journal look unsaved."""
     data_dir = _configure_sandbox(monkeypatch, tmp_path)
-    monkeypatch.setattr(
-        write_core,
-        "update_monthly_abstract",
-        lambda *_args: {"success": True},
-    )
-    monkeypatch.setattr(write_core, "_update_indices", lambda **_kwargs: [])
     monkeypatch.setattr(
         write_core,
         "_update_metadata_relations",
@@ -621,11 +613,7 @@ def test_postcommit_failure_reports_committed_degraded_without_duplicate_retry_s
     def fail(*_args, **_kwargs):
         raise OSError(failure_message)
 
-    if effect_name == "monthly_abstract":
-        monkeypatch.setattr(write_core, "update_monthly_abstract", fail)
-    elif effect_name == "legacy_indices":
-        monkeypatch.setattr(write_core, "_update_indices", fail)
-    elif effect_name == "metadata_relations":
+    if effect_name == "metadata_relations":
         monkeypatch.setattr(write_core, "_update_metadata_relations", fail)
     elif effect_name == "entity_candidates":
         monkeypatch.setattr(write_core, "capture_write_time_candidates", fail)
@@ -654,21 +642,29 @@ def test_postcommit_failure_reports_committed_degraded_without_duplicate_retry_s
     assert len(_files_under(data_dir / "Journals")) == 1
 
 
-def test_monthly_abstract_unsuccessful_result_is_degraded(
-    tmp_path: Path,
-    monkeypatch,
-):
-    """A non-raising unsuccessful builder result is still a failed side effect."""
+def test_default_write_reports_legacy_projections_as_skipped(tmp_path: Path, monkeypatch):
+    """Phase 2B-2: even a failing legacy builder cannot degrade a default write.
+
+    ``update_monthly_abstract`` / ``_update_indices`` are off the default hot
+    path: the write records both legacy projections as skipped with the shared
+    ``legacy_markdown_on_demand`` reason and stays a plain, undegraded success.
+    """
     _configure_sandbox(monkeypatch, tmp_path)
     monkeypatch.setattr(
         write_core,
         "update_monthly_abstract",
-        lambda *_args: {
-            "success": False,
-            "error": "synthetic monthly builder failure",
-        },
+        lambda *_args: (_ for _ in ()).throw(OSError("synthetic monthly builder failure")),
     )
-    monkeypatch.setattr(write_core, "_update_indices", lambda **_kwargs: [])
+    monkeypatch.setattr(
+        write_core,
+        "_update_indices",
+        lambda **_kwargs: (_ for _ in ()).throw(OSError("synthetic legacy index failure")),
+    )
+    monkeypatch.setattr(
+        write_core,
+        "_update_metadata_relations",
+        lambda *_args: "Journals/2026/03/synthetic.md",
+    )
     monkeypatch.setattr(
         write_core,
         "refresh_index_b",
@@ -683,10 +679,16 @@ def test_monthly_abstract_unsuccessful_result_is_degraded(
     result = write_core.write_journal(_payload())
 
     assert result["success"] is True
-    assert result["write_outcome"] == "success_degraded"
-    record = next(item for item in result["side_effects"] if item["name"] == "monthly_abstract")
-    assert record["status"] == "failed"
-    assert "monthly builder failure" in record["error"]
+    assert result["write_outcome"] == "success_pending_confirmation"
+    assert result["side_effects_status"] == "complete"
+    assert result["updated_indices"] == []
+    for name in ("monthly_abstract", "legacy_indices"):
+        record = next(item for item in result["side_effects"] if item["name"] == name)
+        assert record["status"] == "skipped"
+        assert record["blocking"] is False
+        assert record["reason"] == "legacy_markdown_on_demand"
+        assert "error" not in record
+        assert "recovery_strategy" not in record
 
 
 def test_generic_postcommit_confirmation_exception_returns_degraded_envelope(
@@ -864,6 +866,12 @@ def test_index_b_exception_and_unsuccessful_result_are_failed_records(
 def test_legacy_index_partial_update_preserves_completed_artifact_paths(
     tmp_path: Path, monkeypatch
 ):
+    """Phase 2B-2: the legacy updater is off the hot path but keeps its contract.
+
+    A late tag-index failure raises ``PartialIndexUpdateError`` carrying the
+    already-completed artifact paths, so explicit on-demand legacy tooling can
+    report exactly which artifacts were written before the failure.
+    """
     _configure_sandbox(monkeypatch, tmp_path)
     completed = tmp_path / "Life-Index" / "by-topic" / "work.md"
     monkeypatch.setattr(write_core, "update_topic_index", lambda *_args: [completed])
@@ -872,13 +880,20 @@ def test_legacy_index_partial_update_preserves_completed_artifact_paths(
         "update_tag_indices",
         lambda *_args: (_ for _ in ()).throw(OSError("synthetic late tag index failure")),
     )
-    payload = _payload()
-    payload["tags"] = ["late-failure"]
+    journal_path = tmp_path / "Life-Index" / "Journals" / "2026" / "03" / "synthetic.md"
+    journal_path.parent.mkdir(parents=True, exist_ok=True)
+    journal_path.write_text("---\ntitle: x\n---\n\nbody\n", encoding="utf-8")
 
-    result = write_core.write_journal(payload)
-    record = next(item for item in result["side_effects"] if item["name"] == "legacy_indices")
+    from tools.lib.timing import Timer
 
-    assert result["success"] is True
-    assert result["write_outcome"] == "success_degraded"
-    assert str(completed) in result["updated_indices"]
-    assert record["status"] == "failed"
+    with pytest.raises(write_core.PartialIndexUpdateError) as excinfo:
+        write_core._update_indices(
+            topic="work",
+            project=None,
+            tags=["late-failure"],
+            journal_path=journal_path,
+            data={"date": "2026-03-14"},
+            timer=Timer(),
+        )
+
+    assert [str(path) for path in excinfo.value.updated_indices] == [str(completed)]

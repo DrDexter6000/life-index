@@ -282,12 +282,18 @@ def test_fragment_add_writes_only_canonical_fragment_attachment_and_derived_stat
         if path.startswith("attachments/2026/05/") and not path.endswith("/")
     ]
     assert len(new_attachments) == 1
+    # Phase 2B-2: fragment.add's derived-state write-through also refreshes
+    # the Index B navigation tree (``.life-index/index-b/``), matching
+    # ``CAPABILITY_REGISTRY["fragment.add"].derived_state_paths``.
+    index_b_changes = [path for path in changed if path.startswith(".life-index/index-b/")]
+    assert any("manifest.json" in path for path in index_b_changes)
     for path in changed:
         assert (
             path == result["rel_path"]
             or path.startswith("attachments/")
             or path.startswith(".index/")
             or path.startswith(".cache/")
+            or path.startswith(".life-index/index-b/")
         ), f"unexpected path changed: {path}"
     assert (isolated_data_dir / journal_path).read_bytes() == original_journal
     metadata, body = parse_frontmatter(

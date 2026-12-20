@@ -69,7 +69,7 @@ def _run_write_scenario(scenario: dict, writable_env: dict) -> dict:
 
     weather_return = mocks.get("weather_return", "Sunny 25°C")
     index_return = mocks.get("index_return", [])
-    index_raises = mocks.get("index_raises")
+    index_b_raises = mocks.get("index_b_raises")
     related_candidates = mocks.get("candidates_return", [])
     # The default location is always mocked so no scenario reads this
     # machine's real config: a scenario wanting the auto-fill path declares
@@ -98,34 +98,43 @@ def _run_write_scenario(scenario: dict, writable_env: dict) -> dict:
                                 "tools.write_journal.core.suggest_related_entries",
                                 return_value=related_candidates,
                             ):
-                                # Index update mock — can raise or return
-                                if index_raises:
-                                    topic_mock = MagicMock(
-                                        side_effect=RuntimeError("test index failure")
+                                # Phase 2B-2: the legacy by-topic updates are
+                                # off the default write hot path (recorded as
+                                # skipped), so the degraded-path scenario
+                                # injects its fault into the still-active
+                                # post-commit Index B refresh instead.
+                                if index_b_raises:
+                                    index_b_mock = MagicMock(
+                                        side_effect=RuntimeError("test Index B failure")
                                     )
                                 else:
-                                    topic_mock = MagicMock(return_value=index_return)
+                                    index_b_mock = MagicMock(return_value={"success": True})
 
                                 with patch(
-                                    "tools.write_journal.core.update_topic_index",
-                                    topic_mock,
+                                    "tools.write_journal.core.refresh_index_b",
+                                    index_b_mock,
                                 ):
                                     with patch(
-                                        "tools.write_journal.core.update_project_index",
-                                        return_value=None,
+                                        "tools.write_journal.core.update_topic_index",
+                                        MagicMock(return_value=index_return),
                                     ):
                                         with patch(
-                                            "tools.write_journal.core.update_tag_indices",
-                                            return_value=[],
+                                            "tools.write_journal.core.update_project_index",
+                                            return_value=None,
                                         ):
                                             with patch(
-                                                "tools.write_journal.core.update_monthly_abstract",
-                                                return_value="abstract.md",
+                                                "tools.write_journal.core.update_tag_indices",
+                                                return_value=[],
                                             ):
                                                 with patch(
-                                                    "tools.write_journal.core.mark_pending",
+                                                    "tools.write_journal.core."
+                                                    "update_monthly_abstract",
+                                                    return_value="abstract.md",
                                                 ):
-                                                    return write_journal(data, dry_run=dry_run)
+                                                    with patch(
+                                                        "tools.write_journal.core.mark_pending",
+                                                    ):
+                                                        return write_journal(data, dry_run=dry_run)
 
 
 def _check_write_assertions(result: dict, assertions: dict, scenario_id: str) -> None:
@@ -224,9 +233,9 @@ def _check_write_assertions(result: dict, assertions: dict, scenario_id: str) ->
 
     if "confirmation_auto_filled_fields" in assertions:
         confirmation = result.get("confirmation", {})
-        assert confirmation.get("auto_filled_fields") == assertions[
-            "confirmation_auto_filled_fields"
-        ], (
+        assert (
+            confirmation.get("auto_filled_fields") == assertions["confirmation_auto_filled_fields"]
+        ), (
             f"{prefix} confirmation.auto_filled_fields: expected "
             f"{assertions['confirmation_auto_filled_fields']}, "
             f"got {confirmation.get('auto_filled_fields')}"
@@ -234,9 +243,10 @@ def _check_write_assertions(result: dict, assertions: dict, scenario_id: str) ->
 
     if "confirmation_pending_approval_candidates" in assertions:
         confirmation = result.get("confirmation", {})
-        assert confirmation.get("pending_approval_candidates") is assertions[
-            "confirmation_pending_approval_candidates"
-        ], (
+        assert (
+            confirmation.get("pending_approval_candidates")
+            is assertions["confirmation_pending_approval_candidates"]
+        ), (
             f"{prefix} confirmation.pending_approval_candidates: expected "
             f"{assertions['confirmation_pending_approval_candidates']}, "
             f"got {confirmation.get('pending_approval_candidates')}"

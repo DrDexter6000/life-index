@@ -25,11 +25,15 @@ from ..lib.text_normalize import normalize_text_list
 _PRIMARY_ENTRY_RE = re.compile(r"^-\s+(?:\[[^\[\]]*\]\s+)?\[(.*?)\]\(([^)]+)\)(?:\s|—|$)")
 
 
-def _build_entry(data: Dict[str, Any], journal_path: Path) -> str:
+def build_entry(data: Dict[str, Any], journal_path: Path) -> str:
     """Build a by-topic entry line with optional summary.
 
     The bracket text is the one display label (title, else first body line,
     else file name); ``title`` itself is never invented here.
+
+    Public on purpose: ``tools.generate_index`` replays this SSOT by-topic row
+    writer during ``--rebuild`` backfill (cross-package imports must use
+    public names — see ``tests/contract/test_layer_invariants.py``).
     """
     date_str = str(data.get("date") or "")[:10]
     title = display_label(
@@ -40,6 +44,10 @@ def _build_entry(data: Dict[str, Any], journal_path: Path) -> str:
     if summary:
         return f"- [{date_str}] [{title}]({rel_path}) — {summary}"
     return f"- [{date_str}] [{title}]({rel_path})"
+
+
+# Backward-compatible alias (historical in-module name).
+_build_entry = build_entry
 
 
 def _extract_primary_link(line: str) -> Optional[Tuple[str, str]]:
@@ -69,12 +77,17 @@ def entry_matches_journal(line: str, journal_filename: str, rel_path: str | None
     return title == journal_filename
 
 
-def _split_index_blocks(content: str) -> List[Tuple[bool, List[str]]]:
+def split_index_blocks(content: str) -> List[Tuple[bool, List[str]]]:
     """Split an index page into ``(is_entry, lines)`` blocks.
 
     An entry block starts at a markdown list item (``- ...``) and includes any
     immediately following non-empty continuation lines (e.g. multiline summaries)
     up to the next blank line, list item, or heading.
+
+    Public on purpose: ``tools.generate_index`` reuses this SSOT block rule
+    when deciding whether a by-topic row needs an upsert (cross-package
+    imports must use public names — see
+    ``tests/contract/test_layer_invariants.py``).
     """
     lines = content.splitlines()
     blocks: List[Tuple[bool, List[str]]] = []
@@ -95,6 +108,10 @@ def _split_index_blocks(content: str) -> List[Tuple[bool, List[str]]]:
             blocks.append((False, [lines[i]]))
             i += 1
     return blocks
+
+
+# Backward-compatible alias (historical in-module name).
+_split_index_blocks = split_index_blocks
 
 
 def _write_index_file_atomic(index_file: Path, content: str) -> None:

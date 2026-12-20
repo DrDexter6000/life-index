@@ -67,7 +67,11 @@ def test_registry_is_the_single_exact_closed_authority() -> None:
     assert CAPABILITY_REGISTRY["search"].derived_state_rebuildable is True
     assert CAPABILITY_REGISTRY["attachment.inspect"].derived_state_paths == ()
     assert CAPABILITY_REGISTRY["attachment.inspect"].derived_state_rebuildable is False
-    assert CAPABILITY_REGISTRY["fragment.add"].derived_state_paths == (".index",)
+    # Phase 2B-2: fragment.add now also refreshes the Index B navigation tree.
+    assert CAPABILITY_REGISTRY["fragment.add"].derived_state_paths == (
+        ".index",
+        ".life-index/index-b",
+    )
     assert CAPABILITY_REGISTRY["fragment.add"].derived_state_rebuildable is True
     assert CAPABILITY_REGISTRY["brief"].derived_state_paths == ()
     assert CAPABILITY_REGISTRY["brief"].derived_state_rebuildable is False
@@ -226,7 +230,9 @@ def test_registry_is_runtime_immutable_and_owns_capability_descriptions() -> Non
         "canonical create-only fragment",
         "`Journals/`",
         "`attachments/`",
-        "rebuildable `.index`",
+        "rebuildable derived state",
+        "`.index`",
+        "`.life-index/index-b`",
         "`life-index fragment add`",
         "never overwrites or deletes",
         "no network or LLM",

@@ -180,7 +180,11 @@ def _normalize_write_snapshot(result: dict) -> dict:
         confirmation["journal_path"] = "JOURNAL_PATH"
     normalized["related_candidates"] = []
     normalized["side_effects"] = [
-        {key: record[key] for key in ("name", "phase", "status", "blocking")}
+        {
+            key: record[key]
+            for key in ("name", "phase", "status", "blocking", "reason")
+            if key in record
+        }
         for record in normalized["side_effects"]
     ]
     if isinstance(confirmation, dict):
@@ -844,7 +848,11 @@ class TestWriteJournalGoldenSnapshots:
 
         golden_records = _load_golden("write_result.json")["side_effects"]
         assert golden_records == [
-            {key: record[key] for key in ("name", "phase", "status", "blocking")}
+            {
+                key: record[key]
+                for key in ("name", "phase", "status", "blocking", "reason")
+                if key in record
+            }
             for record in result["side_effects"]
         ]
 

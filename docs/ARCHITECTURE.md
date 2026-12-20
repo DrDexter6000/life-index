@@ -358,8 +358,9 @@ CHARTER §1.10 将「模块-基础层契约边界」提升为不变量。本节�
 旧 `--semantic-policy` / `--semantic-weight` 参数仅作为兼容 no-op 接受，不改变上述执行路径。
 
 level 3 的合并结果**不**读取 `by-topic/` 等索引页：每个条目都必须通过 L0 候选集与查询/
-元数据过滤，索引页不能把条目加进 `merged_results`；`--level 1` 仍按索引页层返回（见
-`docs/API.md`）。
+元数据过滤，索引页不能把条目加进 `merged_results`；`--level 1` 首先匹配 **live
+fragments**（写入侧不再更新 `by-topic/` 派生页，live 树是唯一保证新鲜的
+一层），`by-topic/` 目录仍存在时合并其中未重复的指针行（见 `docs/API.md`）。
 
 `--topic` / `--project` / `--tags` 的 L0 候选集来自条目自身的 frontmatter 字段（与 L2 元数据
 过滤同一条规则），**不**读 `by-topic/` 等派生页：派生页缺失、过期或被手工编辑都不会让过滤
@@ -432,7 +433,7 @@ ADR-004 禁止的是“把 MCP 当作新的产品接口或并行数据路径来�
 4. It adds **zero new write path**: writes must pass through the same CLI command, lock, validation, audit, and data-boundary logic as direct CLI use.
 5. **CLI remains the authority**: MCP may describe or invoke CLI tools, but must not become the contract owner for schemas, behavior, or persistence.
 
-The implemented optional `tools.mcp_projection` stdio transport derives its exact `health`, `journal.get`, `search`, `attachment.inspect`, `fragment.add`, and `brief` surface from `CAPABILITY_REGISTRY` — exposing host-compatible underscore wire names (`health`, `journal_get`, `search`, `attachment_inspect`, `fragment_add`, `brief`) with collision-checked 1:1 resolution back to canonical IDs and compact single-line JSON `TextContent` output — calls the canonical Core application functions, and has no independent schema or semantic authority. `search` is read authority with only the rebuildable `.index` derived-state allowance. `attachment.inspect` is physically read-only EXIF/metadata probing with no derived-state write. `fragment.add` passes through the canonical fragment write/lock/staging/index path, including create-only publication and best-effort `.index` write-through, with zero parallel write semantics. `brief` is physically read-only deterministic fact serving (session/day briefing snapshot) with no derived-state write and no scheduling or cadence policy. No D5 hand-written newline JSON-RPC server is present; the optional official SDK owns stdio lifecycle. Any MCP implementation that diverges from CLI behavior, owns schemas independently, directly reads/writes the journal data directory, or adds in-tool reasoning/orchestration falls under CHARTER §4.1 “parallel interface” risk.
+The implemented optional `tools.mcp_projection` stdio transport derives its exact `health`, `journal.get`, `search`, `attachment.inspect`, `fragment.add`, and `brief` surface from `CAPABILITY_REGISTRY` — exposing host-compatible underscore wire names (`health`, `journal_get`, `search`, `attachment_inspect`, `fragment_add`, `brief`) with collision-checked 1:1 resolution back to canonical IDs and compact single-line JSON `TextContent` output — calls the canonical Core application functions, and has no independent schema or semantic authority. `search` is read authority with only the rebuildable `.index` derived-state allowance. `attachment.inspect` is physically read-only EXIF/metadata probing with no derived-state write. `fragment.add` passes through the canonical fragment write/lock/staging/index path, including create-only publication and best-effort write-through to the rebuildable `.index` and `.life-index/index-b` derived state, with zero parallel write semantics. `brief` is physically read-only deterministic fact serving (session/day briefing snapshot) with no derived-state write and no scheduling or cadence policy. No D5 hand-written newline JSON-RPC server is present; the optional official SDK owns stdio lifecycle. Any MCP implementation that diverges from CLI behavior, owns schemas independently, directly reads/writes the journal data directory, or adds in-tool reasoning/orchestration falls under CHARTER §4.1 “parallel interface” risk.
 
 ### ADR-005: AGPL-3.0-only distribution
 
@@ -886,13 +887,14 @@ note 区损坏的文件：`fragment note` 拒绝在其后追加（E0209），原
     `## 原始碎片` 段，不再渲染空六列墙）；主表含 `[整理稿]` digest 行（覆盖 N 条）；
     仅含 digest 的月/年照常生成。`by-topic/` 保持 fragment-only。
   - **`digest write` 非阻断 post_commit 刷新**（仅在真实首写或重写提交后，幂等
-    重放零写入零刷新）：刷新该月 `update_index(year, month)`（月/年/根索引）与
-    `refresh_index_b()`（Index B 增量）。两步都成功时 `write_outcome: "success"`
-    且两条 `side_effects`（`legacy_indices` / `index_b`，`phase: "post_commit"`，
-    `blocking: false`，`status: "complete"`）；任一步失败时提交仍返回
+    重放零写入零刷新）：`legacy_indices` 恒为 `skipped`
+    （`reason: "legacy_markdown_on_demand"`）——默认 digest write/link 不再重建
+    人类可读 Markdown 月/年/根索引，它们是 `life-index generate-index` 的按需
+    产物；仍活跃的刷新是 `refresh_index_b()`（Index B 增量）。Index B 刷新成功时
+    `write_outcome: "success"` 且 `index_b` 记录 `status: "complete"`
+    （`phase: "post_commit"`，`blocking: false`）；失败时提交仍返回
     `success: true` 但 `write_outcome: "success_degraded"`，失败记录带显式
-    `recovery_strategy`（`life-index generate-index --rebuild` /
-    `life-index index-tree ensure --json`）。
+    `recovery_strategy`（`life-index index-tree ensure --json`）。
 
 ### 4.9 Digest 引用语法（digest quote grammar）
 
@@ -1251,8 +1253,11 @@ digest **不记录**"我是不是还新鲜"：没有任何字段、缓存或后�
 ### 5.2 搭便车事件通知
 
 - 在 CLI 响应中增加 `events` 字段（零 cron、零进程、零外部依赖）
-- 6 个内置事件：`no_journal_streak`、`monthly_review_due`、`entity_audit_due`、
-  `entity_profiles_stale`、`schema_migration_available`、`index_stale`
+- 5 个默认注册的内置事件：`no_journal_streak`、`entity_audit_due`、
+  `entity_profiles_stale`、`schema_migration_available`、`index_stale`。
+  `monthly_review_due` 退出默认注册——人类可读 `index_YYYY-MM.md`
+  是 `life-index generate-index` 的按需产物，日常 piggyback 事件不再因它缺失而
+  提醒（`check_monthly_review_due` 函数保留，仅供显式调用）
 - 检测总耗时 < 50ms（只做文件 stat，不读内容）
 - 一次 `detect_events` 调用内，Journals 树最多遍历一次：首个需要 fragment stat 的
   detector 通过 `tools/lib/journal_files.py` 的 `scan_journal_files()` 取得扫描结果，
@@ -1502,11 +1507,16 @@ the execution truth for the compatibility summaries `write_outcome`,
    runs before the durable journal commit. Once the link succeeds, the journal
    is committed and its actual path drives every result and derived projection;
    a temp-name cleanup failure is non-blocking and recorded separately.
-4. Monthly abstract, legacy navigation indexes, metadata relations, the
-   metadata cache row upsert (`metadata_cache_row`), the FTS row write-through
-   (`fts_row`), pending freshness, Index B, entity candidate capture, and
-   confirmation snapshots run after commit. Their failure preserves the journal
-   and produces `success_degraded` with a machine-readable recovery strategy.
+4. Metadata relations, the metadata cache row upsert (`metadata_cache_row`),
+   the FTS row write-through (`fts_row`), pending freshness, Index B, entity
+   candidate capture, and confirmation snapshots run after commit. Their
+   failure preserves the journal and produces `success_degraded` with a
+   machine-readable recovery strategy. The legacy human-readable
+   Markdown projections (`monthly_abstract`, `legacy_indices`) are recorded as
+   `skipped` (`reason: "legacy_markdown_on_demand"`) — a default write never
+   regenerates `INDEX.md`, `index_YYYY.md`, `index_YYYY-MM.md`, or
+   `by-topic/*.md`; they are explicit on-demand artifacts of
+   `life-index generate-index`.
 5. `fts_row: complete` means the journal's FTS row was written through from
    the committed file; `mark_pending` is then recorded `skipped`, which means
    this operation queued nothing (older queue entries may remain).
@@ -1586,11 +1596,14 @@ described above. The fragment-specific dedupe rule is:
   as bytes (UTF-8, LF, no BOM) on every platform, and `date` is
   `expressed_at`'s own wall clock (the offset is removed, no zone conversion).
 
-After the publish only the single FTS row and the single metadata-cache row
-are written through (same side-effect records and recovery commands as
-`write`); the monthly/yearly generated indexes are deliberately not
-regenerated (`generated_indexes: skipped` with the
-`life-index generate-index --rebuild` recovery command).
+After the publish the single FTS row and the single metadata-cache row are
+written through (same side-effect records and recovery commands as `write`),
+and Index B is refreshed non-blockingly (`index_b` record, `life-index
+index-tree ensure --json` recovery), exactly like every other write hot path.
+The legacy human-readable Markdown indexes are never regenerated by a default
+fragment commit (`generated_indexes: skipped` with the shared
+`legacy_markdown_on_demand` reason; `life-index generate-index` is the
+explicit on-demand generator).
 
 `fragment note` records a user-confirmed correction as a note beside a
 fragment's words (stored form: §4.6). Its whole transaction runs inside the

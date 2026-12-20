@@ -16,11 +16,12 @@
   note、改了日期），digest 就**过期**，不会自动更新。
 - digest 不被搜索，也不就地编辑；重写会生成新修订，旧修订的原始字节保存在
   `.revisions/` 里，`digest show --revision N` 可以读回。
-- 现役有效 digest 会被确定性投影进可重建的 Index B 与月/年索引（例如
-  `index-tree navigate` 的 `digests[]`、`index_YYYY-MM.md` 的 `[整理稿]` 行）：
-  带描述字段的 digest 在 Index B 投影其 6 个分面值（`weather`/`location`/`topic`/
-  `project`/`tag`/`people`），并在月/年索引展示 `title`、`topic`、`mood`、`location`、
-  `people`、`tags` 等描述元数据；**没有描述字段的遗留 10 字段 digest 同样投影**——
+- 现役有效 digest 会被确定性投影进可重建的 Index B 导航树（例如
+  `index-tree navigate` 的 `digests[]`）；带描述字段的 digest 在 Index B 投影其
+  6 个分面值（`weather`/`location`/`topic`/`project`/`tag`/`people`）。人类可读
+  月/年索引（`index_YYYY-MM.md` 的 `[整理稿]` 行与描述元数据展示）只在显式
+  `life-index generate-index` 时生成/刷新（默认写入不再自动重建）；
+  **没有描述字段的遗留 10 字段 digest 同样投影**——
   展示标签由正文推出，不贡献任何 facet 值。
   过期的 digest 在被重写前继续投影，任何索引都不会标它 `stale`；碎片之后的改动
   是否触发重写仍由你判断（`digest pending` 会列出）。
@@ -85,13 +86,16 @@
 5. **看结果**：`success: true` 即已落盘。`deduplicated: true` 表示同一个请求之前已经
    存过（什么都没写）。`fragments_not_quoted` 列出这一版没有任何引用声明的碎片（只是
    信息），`unchecked_blockquotes` 列出没有被当作引用检查的块引用（见下一节）。
-   真实首写或重写提交后，工具会**自动、非阻断**地刷新派生投影——当月的月/年/根索引
-   与 Index B 导航（`side_effects` 里的 `legacy_indices` / `index_b` 两条
-   `post_commit` 记录）。两步都成功时 `write_outcome: "success"`；任一步失败时提交
-   仍然成功，但 `write_outcome: "success_degraded"`，失败的记录带显式
-   `recovery_strategy`（`life-index generate-index --rebuild` 或
-   `life-index index-tree ensure --json`）——按提示补跑一次即可，绝不要重写 digest
-   本身。幂等重放（`deduplicated: true`）不做任何刷新。真实提交后还会非阻断同步派生
+   真实首写或重写提交后，工具会**自动、非阻断**地刷新仍活跃的派生投影——Index B
+   导航（`side_effects` 里的 `index_b` 一条 `post_commit` 记录）。成功时
+   `write_outcome: "success"`；失败时提交仍然成功，但
+   `write_outcome: "success_degraded"`，失败记录带显式 `recovery_strategy`
+   （`life-index index-tree ensure --json`）——按提示补跑一次即可，绝不要重写
+   digest 本身。人类可读 Markdown 月/年/根索引不再随默认写入重建：
+   `legacy_indices` 记录恒为 `skipped`（`reason: "legacy_markdown_on_demand"`），
+   仅当用户要看这类页面时才显式运行 `life-index generate-index`（存量全量重建用
+   `life-index generate-index --rebuild`）。幂等重放
+   （`deduplicated: true`）不做任何刷新。真实提交后还会非阻断同步派生
    关系索引（`metadata_relations`），且 `related_entries` 采用三态保留语义（重写时省略
    该键保留既有链接、传非空列表替换、传 `[]` 显式清空）。当日整理稿落盘后，按
    [Alfred role playbook](ALFRED_ROLE.md) 第 2 节执行常设文件轻扫（有实际变化才按对应

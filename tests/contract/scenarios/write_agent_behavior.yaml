@@ -110,13 +110,16 @@ scenarios:
   # ── Degraded Path ──
 
   - id: "WB-04"
-    name: "索引更新失败 - 已提交后降级"
+    name: "Index B 刷新失败 - 已提交后降级"
     description: >
-      journal 已 durable commit 后 legacy index 更新抛 RuntimeError。
-      journal 保持已保存，执行记录报告 nonblocking failed，调用方只修复索引，
-      不能重复 write。地点和天气均为用户明确提供且无候选关联，
+      journal 已 durable commit 后仍活跃的 post_commit 派生投影 Index B
+      （.life-index/index-b）刷新抛 RuntimeError。journal 保持已保存，
+      执行记录报告 nonblocking failed（恢复命令 life-index index-tree ensure --json），
+      调用方只补刷投影，不能重复 write。地点和天气均为用户明确提供且无候选关联，
       Save-First 规则下无需确认（needs_confirmation=false），
       但降级让 write_outcome=success_degraded。
+      Phase 2B-2 起 legacy by-topic/Markdown 索引更新已退出默认写入热路径
+      （记录恒为 skipped：legacy_markdown_on_demand），故障注入改打到 Index B。
     input:
       date: "2026-04-04"
       title: "索引失败测试"
@@ -126,7 +129,7 @@ scenarios:
       weather: "Hot 32°C"
     mocks:
       weather_return: "Hot 32°C"
-      index_raises: "RuntimeError('test failure')"
+      index_b_raises: "RuntimeError('test failure')"
       vector_return: false
     assertions:
       success: true

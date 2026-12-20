@@ -131,7 +131,7 @@ access, shell access, LLM/provider behavior, planning, or orchestration.
 | `journal.get` | `read` | `true` | None; exactly one of `path` or `id` is required |
 | `search` | `read` | `false` | May refresh only `.index`, a rebuildable derived tree |
 | `attachment.inspect` | `read` | `true` | None; physically read-only EXIF/metadata probe over archived attachment refs, local files, or local directories (non-recursive batch) |
-| `fragment.add` | `write` | `false` | Canonical create-only fragment commit under `Journals/` plus optional staged local `attachments/` and best-effort write-through to rebuildable `.index`; never overwrites or deletes existing files |
+| `fragment.add` | `write` | `false` | Canonical create-only fragment commit under `Journals/` plus optional staged local `attachments/` and best-effort write-through to rebuildable derived state (SQLite `.index` plus Index B `.life-index/index-b`); never overwrites or deletes existing files |
 | `brief` | `read` | `true` | None; physically read-only briefing snapshot (`brief.v1`) over the standing documents, calendar facts, digest backlog status, the exact seven-day calendar window, archive activity, and prior-year on-this-day matches |
 
 The dispatcher validates structured parameters before Core and invokes the same
@@ -140,7 +140,10 @@ existing domain envelopes and direct CLI remains a supported canonical path.
 `attachment.inspect` is physically read-only and performs no derived-state
 write. `fragment.add` is a canonical create-only fragment commit that passes
 through the same canonical fragment write, lock, staging, and index path as
-direct CLI and introduces zero parallel write semantics; it adds no network or
+direct CLI and introduces zero parallel write semantics; its write-through
+refreshes the rebuildable SQLite `.index` store and the Index B
+`.life-index/index-b` navigation tree exactly like `life-index fragment add`.
+It adds no network or
 LLM behavior. `search` does not mutate journals, frontmatter, attachments,
 entity graph, metadata cache, or search metrics through this channel.
 `brief` is physically read-only and performs no derived-state write: no locks,
@@ -781,15 +784,15 @@ python -m tools.write_journal --data '<json>'
   "write_outcome": "success_pending_confirmation",
   "id": "8f14e45fceea167a5a36dedd4bea2543",
   "journal_path": "C:/Users/.../Documents/Life-Index/Journals/2026/03/life-index_2026-03-10_001.md",
-  "updated_indices": ["C:/Users/.../Documents/Life-Index/by-topic/主题_work.md"],
+  "updated_indices": [],
   "index_status": "complete",
   "side_effects_status": "complete",
   "side_effects": [
     {"name": "attachments", "phase": "pre_commit", "status": "complete", "blocking": true},
     {"name": "journal_stage", "phase": "pre_commit", "status": "complete", "blocking": true},
     {"name": "journal_commit", "phase": "commit", "status": "complete", "blocking": true},
-    {"name": "monthly_abstract", "phase": "post_commit", "status": "complete", "blocking": false},
-    {"name": "legacy_indices", "phase": "post_commit", "status": "complete", "blocking": false},
+    {"name": "monthly_abstract", "phase": "post_commit", "status": "skipped", "blocking": false, "reason": "legacy_markdown_on_demand"},
+    {"name": "legacy_indices", "phase": "post_commit", "status": "skipped", "blocking": false, "reason": "legacy_markdown_on_demand"},
     {"name": "metadata_relations", "phase": "post_commit", "status": "complete", "blocking": false},
     {"name": "metadata_cache_row", "phase": "post_commit", "status": "complete", "blocking": false},
     {"name": "fts_row", "phase": "post_commit", "status": "complete", "blocking": false},
@@ -940,6 +943,12 @@ pending queue 已原子落盘，等待搜索 preflight 消费修复，因此 fre
 `life-index index` 修复。
 `write --auto-index` 在 journal 已提交时追加 `auto_index/post_commit` 记录，并从完整
 记录序列重新投影兼容摘要；未提交 journal 时不会运行 auto-index。
+`monthly_abstract` 与 `legacy_indices` 两条记录在默认 `write` 中恒为
+`skipped`（`reason: "legacy_markdown_on_demand"`，不带 `error`/`recovery_strategy`）：
+人类可读 Markdown 索引（`INDEX.md`、`index_YYYY.md`、`index_YYYY-MM.md`、
+`by-topic/*.md`）只在显式 `life-index generate-index` 时生成，`updated_indices` 恒为
+`[]`；活跃的派生投影是 SQLite（`metadata_cache_row`/`fts_row`）与 Index B（`index_b`），
+`index_b` 失败时同样按上表降级并给出 `life-index index-tree ensure --json`。
 Dry-run 记录 `write_preview=complete`，但不伪造 `journal_commit`；其 `index_status` 仍为 `not_started`。
 
 建议调用方表述：
@@ -1185,11 +1194,13 @@ create-only 发布（`os.link`，目标已存在即顺延序号有界重试，�
 ### 提交后（what is and is not refreshed）
 
 提交后仅在本次调用内尽力写穿**一行 FTS**与**一行 metadata cache**（side
-effect 记 `complete` / `queued` / `failed` 与恢复命令，与 `write` 相同）。
-月度/年度生成的索引**不**重建：一条 `generated_indexes: skipped` side
-effect，reason 说明碎片写入不重建它们，恢复命令为
-`life-index generate-index --rebuild`（一次性刷新月、年、根与导航索引）。
-无 by-topic 条目（碎片没有 topic）。以下能力**完全不调用**：地点默认值、天
+effect 记 `complete` / `queued` / `failed` 与恢复命令，与 `write` 相同），并
+**非阻断刷新 Index B**（`.life-index/index-b/`，与 `write` / `edit` /
+`digest write` 同一热路径；失败记 `index_b: failed`，恢复命令
+`life-index index-tree ensure --json`，绝不使已提交的碎片失败）。
+起人类可读 Markdown 索引（月/年/根与 `by-topic/*.md`）不重建：一条
+`generated_indexes: skipped` side effect，`reason: "legacy_markdown_on_demand"`
+（需要时显式运行 `life-index generate-index`）。以下能力**完全不调用**：地点默认值、天
 气、entity 富化、关联候选、确认快照、entity 候选捕获。
 
 ### 返回值
@@ -1228,9 +1239,9 @@ effect，reason 说明碎片写入不重建它们，恢复命令为
       "phase": "post_commit",
       "status": "skipped",
       "blocking": false,
-      "reason": "a fragment write does not regenerate the monthly/yearly indexes",
-      "recovery_strategy": "life-index generate-index --rebuild"
-    }
+      "reason": "legacy_markdown_on_demand"
+    },
+    {"name": "index_b", "phase": "post_commit", "status": "complete", "blocking": false}
   ],
   "write_outcome": "success",
   "index_status": "complete",
@@ -1830,7 +1841,8 @@ envelope 并置 `deduplicated: true`（`written_at`、`file_sha256` 与 payload 
     {"name": "journal_commit", "phase": "commit", "status": "complete", "blocking": true},
     {"name": "search_index", "phase": "post_commit", "status": "skipped", "blocking": false,
      "reason": "a digest is never indexed in search, metadata cache, or entity candidates"},
-    {"name": "legacy_indices", "phase": "post_commit", "status": "complete", "blocking": false},
+    {"name": "legacy_indices", "phase": "post_commit", "status": "skipped", "blocking": false,
+     "reason": "legacy_markdown_on_demand"},
     {"name": "index_b", "phase": "post_commit", "status": "complete", "blocking": false}
   ],
   "write_outcome": "success",
@@ -1859,17 +1871,19 @@ envelope 并置 `deduplicated: true`（`written_at`、`file_sha256` 与 payload 
   marker_outside_quote` 拒绝。规则表见 `docs/ARCHITECTURE.md` §4.9。
 - `write_outcome` / `index_status` / `side_effects_status` 由
   `derive_write_statuses` 从完整 `side_effects` 序列派生。真实首写或重写提交后，
-  `write` 以**非阻断** `post_commit` 刷新派生投影（CHARTER v1.19.0 C3/D4）：两条
-  额外的 `side_effects` 记录——`legacy_indices`（该月月/年/根索引刷新）与
-  `index_b`（Index B 增量刷新）——`phase: "post_commit"`、`blocking: false`。两步
-  都成功：`write_outcome: "success"`、两条记录 `status: "complete"`；任一步失败：
-  提交仍 `success: true`，但 `write_outcome: "success_degraded"`、
-  `index_status`/`side_effects_status` 为 `degraded`，失败记录带 `error` 与显式
-  `recovery_strategy`（`life-index generate-index --rebuild` /
-  `life-index index-tree ensure --json`）。幂等重放（`deduplicated: true`）零写入、
+  `write` 以**非阻断** `post_commit` 步骤刷新派生投影（CHARTER v1.19.0 C3/D4）：两条
+  额外的 `side_effects` 记录——`legacy_indices` 与 `index_b`——`phase: "post_commit"`、
+  `blocking: false`。`legacy_indices`（人类可读 Markdown 月/年/根索引）
+  **恒为 `skipped`**（`reason: "legacy_markdown_on_demand"`）：默认 digest write/link
+  不再重建它们，需要时显式运行 `life-index generate-index`；该记录不带 `error` 或
+  `recovery_strategy`。`index_b` 是仍活跃的增量刷新：成功时 `status: "complete"`，
+  `write_outcome: "success"`；失败时提交仍 `success: true`，但
+  `write_outcome: "success_degraded"`、`index_status`/`side_effects_status` 为
+  `degraded`，失败记录带 `error` 与显式 `recovery_strategy`
+  （`life-index index-tree ensure --json`）。幂等重放（`deduplicated: true`）零写入、
   零刷新：不追加任何刷新记录，`index_status` 保持 `not_started`。digest 依旧不产生
   FTS 行、metadata cache 行、entity 候选或 pending_writes 条目，`search_index` 恒为
-  `skipped`（digest 的唯一派生投影是可重建的 Index B 与月/年索引）。
+  `skipped`（digest 的唯一活跃派生投影是可重建的 Index B）。
 
 #### 拒绝
 
@@ -2027,7 +2041,7 @@ fingerprint）、已存的历史修订清单、正文里声明的引用及其现
 对已存在的现役有效 day digest 做轻量、确定性的仅改关系修订（在 journals 锁内）：只更新 `revision`、`written_at` 与 `related_entries`，原样保留 `body` 字节、`inputs`、`day_boundary`、`written_by`、全部描述字段及 `schema_version`，旧版原字节归档至 `.revisions/`。允许 `stale`、`04:00` 遗留日界及无 `written_by` 的 10 字段旧稿补链。
 
 - 参数：`--date YYYY-MM-DD`（必填）、`--add PATH ...` / `--remove PATH ...`（至少提供一个；同一路径不可同时出现；`--add` 须为磁盘存在的规范日志/digest 路径且非自链/非已覆盖当日原始碎片；`--remove` 允许清理断链）、可选乐观并发前置条件 `--expected-revision N` / `--expected-file-sha256 SHA`。
-- 上限与幂等：最终列表上限 10 项，超出直接 `E0001` 拒绝（绝不静默截断）；删除最后一项时从 YAML 省略 `related_entries` 键；集合无变化返回 `deduplicated: true`、`revision_change_kind: "none"`（不递增修订号，但仍会重试 `metadata_relations` 投影）；真实修改返回 `revision_change_kind: "relation_only"` 并执行 `legacy_indices`、`index_b`、`metadata_relations` 三路非阻断 `post_commit` 刷新。
+- 上限与幂等：最终列表上限 10 项，超出直接 `E0001` 拒绝（绝不静默截断）；删除最后一项时从 YAML 省略 `related_entries` 键；集合无变化返回 `deduplicated: true`、`revision_change_kind: "none"`（不递增修订号，但仍会重试 `metadata_relations` 投影）；真实修改返回 `revision_change_kind: "relation_only"` 并执行非阻断 `post_commit` 刷新——`legacy_indices` 恒为 `skipped`（`reason: "legacy_markdown_on_demand"`，不再随默认写入重建人类可读索引），`index_b` 与 `metadata_relations` 保持活跃。
 
 ### `digest candidates`
 
@@ -4421,7 +4435,7 @@ python -m tools.search_journals [options]
 | weather | string | ❌ | - | 按天气过滤 |
 | mood | string | ❌ | - | 按心情过滤（逗号分隔） |
 | people | string | ❌ | - | 按人物过滤（逗号分隔） |
-| level | int | ❌ | 3 | 搜索层级: 1=索引, 2=元数据, 3=全文；`--level 1` 的响应只报告索引页（`by-topic/` 等派生页）写下的内容 |
+| level | int | ❌ | 3 | 搜索层级: 1=索引, 2=元数据, 3=全文；`--level 1` 首先匹配 **live fragments**（按 frontmatter 的 `topic`/`project`/`tags`），仍存在 `by-topic/` 派生页时仅补充磁盘上不存在对应现役文件的兼容指针——写入侧已不再更新这些派生页，live fragments 永远是唯一保证新鲜的一层 |
 | --no-index | flag | ❌ | false | 禁用 FTS 索引（默认启用 FTS） |
 | --semantic | flag | ❌ | false | Deprecated compatibility no-op；接受但行为等同关键词 + Entity Graph |
 | --no-semantic | flag | ❌ | false | Deprecated compatibility no-op；接受但行为等同关键词 + Entity Graph |
@@ -6597,9 +6611,11 @@ python -m tools.edit_journal --journal "<path>" [options]
   `index_status`、`side_effects_status`、`side_effects`；字段值、状态集合与投影规则见
   *write_outcome 值定义* 与 *写入结果解读*，此处不重复）。`side_effects` 中的
   `journal_commit: complete` 是编辑已提交的执行事实；失败记录带 `error` 与
-  `recovery_strategy`，给出修复该派生步骤的命令（搜索索引用 `life-index index`，by-topic
-  页面用 `life-index generate-index --rebuild`，具体条目以记录为准），绝不建议重试编辑；
-  文件不回滚
+  `recovery_strategy`，给出修复该派生步骤的命令（搜索索引用 `life-index index`，具体条目
+  以记录为准），绝不建议重试编辑；文件不回滚。`topic`/`project`/`tags`
+  变更不再重建 `by-topic/*.md` 人类可读索引：`indices_updated` 恒为 `[]`，`legacy_indices`
+  记录为 `skipped`（`reason: "legacy_markdown_on_demand"`），需要时显式运行
+  `life-index generate-index`；Index B 与 SQLite 投影照常刷新。
 - 每次提交前，重写结果会先用公共 reader 读回核验（frontmatter 与意图一致、仅改元数据时
   后缀与读到的正文不变、改正文时正文与计算结果一致）；核验不过即拒绝（`E0202`
   `not_round_trippable`），字节不变
@@ -9605,11 +9621,15 @@ python -m tools trajectory --field weight --range 2025-01..2025-12
 | 事件类型 | 触发条件 | 严重级 |
 |---------|---------|--------|
 | `no_journal_streak` | 最新 fragment 文件名中的日历日期（`life-index_YYYY-MM-DD_NNN.md`，经日历校验）距今 7+ 天。新鲜度只看文件名日期，不看文件 mtime：`edit`、`fragment note`、`migrate` 或备份/恢复改动 mtime 都不会重置该事件。事件 `data` 携带 `days` 与 `last_journal_date`。**扫描不完整时绝不发出**：读不出/列不出的路径里可能藏着真正最新的日志，从不基于残缺扫描发出自信的"多少天没写"事件 | info |
-| `monthly_review_due` | 有日志月份缺少生成的 `index_YYYY-MM.md`；事件给出 `life-index generate-index --month YYYY-MM` | info |
 | `entity_audit_due` | entity_graph.yaml 30+ 天未修改 | low |
 | `entity_profiles_stale` | `Entities/index.md` 缺失或其 `source_hash` 与当前 `entity_graph.yaml` 不一致；事件给出 `life-index generate-index --entities` | info |
 | `schema_migration_available` | 存在旧 schema 版本日志 | info |
 | `index_stale` | 日志比索引更新 | low |
+
+`monthly_review_due` 已退出默认注册：人类可读的
+`index_YYYY-MM.md` 是 `life-index generate-index` 的按需产物，日常
+`health`/`write` 不再因它缺失而提醒。`check_monthly_review_due` 函数保留在
+`tools/lib/event_detectors.py` 中，仅供显式调用。
 
 ### Response: `_trace` 字段
 

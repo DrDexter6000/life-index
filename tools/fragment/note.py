@@ -122,8 +122,11 @@ _ALLOWED_TOP_LEVEL = frozenset(field.name for field in FRAGMENT_NOTE_FIELDS)
 
 _FRAGMENT_NAME_RE = re.compile(r"^life-index_\d{4}-\d{2}-\d{2}_\d+\.md$")
 
-_GENERATED_INDEXES_REASON = "a fragment write does not regenerate the monthly/yearly indexes"
-_GENERATED_INDEXES_RECOVERY = "life-index generate-index --rebuild"
+# Phase 2B-2: the note envelope's post-commit records (the skipped
+# ``generated_indexes`` marker with the shared ``legacy_markdown_on_demand``
+# reason, and the non-blocking ``index_b`` refresh) come from the shared
+# ``fragment.core._after_publish`` this module imports — no local copy of the
+# reason/recovery strings lives here anymore.
 
 
 class _InvalidNote(ValueError):

@@ -1535,190 +1535,91 @@ class TestWriteJournalAttachments:
 
 
 class TestWriteJournalIndexUpdates:
-    """Tests for index update operations"""
+    """Phase 2B-2: default writes skip the legacy by-topic index updates."""
 
-    def test_topic_index_updated(self, tmp_path):
-        """Test that topic index is updated"""
+    def _write_and_assert_legacy_skip(self, tmp_path, data):
+        """Run one default write and assert the honest legacy-index skip."""
+        journals_dir = tmp_path / "Journals"
+        journals_dir.mkdir(parents=True)
+
+        with patch("tools.write_journal.core.get_journals_dir", return_value=journals_dir):
+            with patch(
+                "tools.write_journal.core.get_journals_lock_path",
+                return_value=tmp_path / ".cache" / "journals.lock",
+            ):
+                with patch("tools.write_journal.core.get_year_month", return_value=(2026, 3)):
+                    with patch("tools.write_journal.core.get_next_sequence", return_value=1):
+                        with patch(
+                            "tools.write_journal.core.normalize_location",
+                            return_value="Chongqing, China",
+                        ):
+                            with patch(
+                                "tools.write_journal.core.query_weather_for_location",
+                                return_value="",
+                            ):
+                                with patch(
+                                    "tools.write_journal.core.extract_file_paths_from_content",
+                                    return_value=[],
+                                ):
+                                    with patch(
+                                        "tools.write_journal.core.process_attachments",
+                                        return_value=[],
+                                    ):
+                                        # The legacy updater symbols stay patchable,
+                                        # but a default write must never call them.
+                                        with patch(
+                                            "tools.write_journal.core.update_topic_index",
+                                        ) as mock_topic:
+                                            with patch(
+                                                "tools.write_journal.core.update_project_index",
+                                            ) as mock_project:
+                                                with patch(
+                                                    "tools.write_journal.core.update_tag_indices",  # noqa: E501
+                                                ) as mock_tags:
+                                                    (tmp_path / ".cache").mkdir(
+                                                        parents=True, exist_ok=True
+                                                    )
+                                                    (tmp_path / ".cache" / "journals.lock").touch()
+                                                    result = write_journal(data)
+
+        assert result["success"] is True
+        assert result["updated_indices"] == []
+        legacy_record = next(
+            item for item in result["side_effects"] if item["name"] == "legacy_indices"
+        )
+        assert legacy_record["status"] == "skipped"
+        assert legacy_record["reason"] == "legacy_markdown_on_demand"
+        mock_topic.assert_not_called()
+        mock_project.assert_not_called()
+        mock_tags.assert_not_called()
+        return result
+
+    def test_topic_index_is_skipped_on_default_write(self, tmp_path):
+        """Default write does not update the topic index"""
         data = {
             "date": "2026-03-14",
             "content": "Test content",
             "topic": "work",
         }
+        self._write_and_assert_legacy_skip(tmp_path, data)
 
-        mock_topic_indices = [tmp_path / "by-topic" / "主题_work.md"]
-
-        with patch("tools.write_journal.core.get_journals_dir", return_value=tmp_path / "Journals"):
-            with patch(
-                "tools.write_journal.core.get_journals_lock_path",
-                return_value=tmp_path / ".cache" / "journals.lock",
-            ):
-                with patch("tools.write_journal.core.get_year_month", return_value=(2026, 3)):
-                    with patch("tools.write_journal.core.get_next_sequence", return_value=1):
-                        with patch(
-                            "tools.write_journal.core.normalize_location",
-                            return_value="Chongqing, China",
-                        ):
-                            with patch(
-                                "tools.write_journal.core.query_weather_for_location",
-                                return_value="",
-                            ):
-                                with patch(
-                                    "tools.write_journal.core.extract_file_paths_from_content",
-                                    return_value=[],
-                                ):
-                                    with patch(
-                                        "tools.write_journal.core.process_attachments",
-                                        return_value=[],
-                                    ):
-                                        with patch(
-                                            "tools.write_journal.core.update_monthly_abstract",
-                                            return_value={},
-                                        ):
-                                            with patch(
-                                                "tools.write_journal.core.update_topic_index",
-                                                return_value=mock_topic_indices,
-                                            ):
-                                                with patch(
-                                                    "tools.write_journal.core.update_project_index",
-                                                    return_value=None,
-                                                ):
-                                                    with patch(
-                                                        "tools.write_journal.core.update_tag_indices",  # noqa: E501
-                                                        return_value=[],
-                                                    ):
-                                                        # Create lock file parent
-                                                        (tmp_path / ".cache").mkdir(
-                                                            parents=True, exist_ok=True
-                                                        )
-                                                        (
-                                                            tmp_path / ".cache" / "journals.lock"
-                                                        ).touch()
-                                                        result = write_journal(data)
-
-        assert len(result["updated_indices"]) == 1
-
-    def test_project_index_updated(self, tmp_path):
-        """Test that project index is updated"""
+    def test_project_index_is_skipped_on_default_write(self, tmp_path):
+        """Default write does not update the project index"""
         data = {
             "date": "2026-03-14",
             "content": "Test content",
             "project": "Life-Index",
         }
+        self._write_and_assert_legacy_skip(tmp_path, data)
 
-        mock_project_index = tmp_path / "by-topic" / "项目_Life-Index.md"
-
-        with patch("tools.write_journal.core.get_journals_dir", return_value=tmp_path / "Journals"):
-            with patch(
-                "tools.write_journal.core.get_journals_lock_path",
-                return_value=tmp_path / ".cache" / "journals.lock",
-            ):
-                with patch("tools.write_journal.core.get_year_month", return_value=(2026, 3)):
-                    with patch("tools.write_journal.core.get_next_sequence", return_value=1):
-                        with patch(
-                            "tools.write_journal.core.normalize_location",
-                            return_value="Chongqing, China",
-                        ):
-                            with patch(
-                                "tools.write_journal.core.query_weather_for_location",
-                                return_value="",
-                            ):
-                                with patch(
-                                    "tools.write_journal.core.extract_file_paths_from_content",
-                                    return_value=[],
-                                ):
-                                    with patch(
-                                        "tools.write_journal.core.process_attachments",
-                                        return_value=[],
-                                    ):
-                                        with patch(
-                                            "tools.write_journal.core.update_monthly_abstract",
-                                            return_value={},
-                                        ):
-                                            with patch(
-                                                "tools.write_journal.core.update_topic_index",
-                                                return_value=[],
-                                            ):
-                                                with patch(
-                                                    "tools.write_journal.core.update_project_index",
-                                                    return_value=mock_project_index,
-                                                ):
-                                                    with patch(
-                                                        "tools.write_journal.core.update_tag_indices",  # noqa: E501
-                                                        return_value=[],
-                                                    ):
-                                                        # Create lock file parent
-                                                        (tmp_path / ".cache").mkdir(
-                                                            parents=True, exist_ok=True
-                                                        )
-                                                        (
-                                                            tmp_path / ".cache" / "journals.lock"
-                                                        ).touch()
-                                                        result = write_journal(data)
-
-        assert len(result["updated_indices"]) == 1
-
-    def test_tag_indices_updated(self, tmp_path):
-        """Test that tag indices are updated"""
+    def test_tag_indices_are_skipped_on_default_write(self, tmp_path):
+        """Default write does not update the tag indices"""
         data = {
             "date": "2026-03-14",
             "content": "Test content",
             "tags": ["python", "testing"],
         }
-
-        mock_tag_indices = [
-            tmp_path / "by-topic" / "标签_python.md",
-            tmp_path / "by-topic" / "标签_testing.md",
-        ]
-
-        with patch("tools.write_journal.core.get_journals_dir", return_value=tmp_path / "Journals"):
-            with patch(
-                "tools.write_journal.core.get_journals_lock_path",
-                return_value=tmp_path / ".cache" / "journals.lock",
-            ):
-                with patch("tools.write_journal.core.get_year_month", return_value=(2026, 3)):
-                    with patch("tools.write_journal.core.get_next_sequence", return_value=1):
-                        with patch(
-                            "tools.write_journal.core.normalize_location",
-                            return_value="Chongqing, China",
-                        ):
-                            with patch(
-                                "tools.write_journal.core.query_weather_for_location",
-                                return_value="",
-                            ):
-                                with patch(
-                                    "tools.write_journal.core.extract_file_paths_from_content",
-                                    return_value=[],
-                                ):
-                                    with patch(
-                                        "tools.write_journal.core.process_attachments",
-                                        return_value=[],
-                                    ):
-                                        with patch(
-                                            "tools.write_journal.core.update_monthly_abstract",
-                                            return_value={},
-                                        ):
-                                            with patch(
-                                                "tools.write_journal.core.update_topic_index",
-                                                return_value=[],
-                                            ):
-                                                with patch(
-                                                    "tools.write_journal.core.update_project_index",
-                                                    return_value=None,
-                                                ):
-                                                    with patch(
-                                                        "tools.write_journal.core.update_tag_indices",  # noqa: E501
-                                                        return_value=mock_tag_indices,
-                                                    ):
-                                                        # Create lock file parent
-                                                        (tmp_path / ".cache").mkdir(
-                                                            parents=True, exist_ok=True
-                                                        )
-                                                        (
-                                                            tmp_path / ".cache" / "journals.lock"
-                                                        ).touch()
-                                                        result = write_journal(data)
-
-        assert len(result["updated_indices"]) == 2
+        self._write_and_assert_legacy_skip(tmp_path, data)
 
 
 class TestWriteJournalMetrics:
@@ -2142,8 +2043,8 @@ class TestWriteJournalWorkflowChains:
 class TestWriteJournalTransactionBoundaries:
     """Tests for pre-commit rollback and post-commit degradation."""
 
-    def test_index_update_failure_preserves_committed_journal(self, tmp_path):
-        """A legacy index failure degrades but does not erase the journal."""
+    def test_index_b_refresh_failure_preserves_committed_journal(self, tmp_path):
+        """A hot-path index failure degrades but does not erase the journal."""
         data = {
             "date": "2026-03-14",
             "content": "Test content",
@@ -2183,27 +2084,21 @@ class TestWriteJournalTransactionBoundaries:
                                         return_value=[],
                                     ):
                                         with patch(
-                                            "tools.write_journal.core.update_monthly_abstract",
-                                            return_value={},
+                                            "tools.write_journal.core.refresh_index_b",
+                                            side_effect=OSError("Index write failed"),
                                         ):
-                                            with patch(
-                                                "tools.write_journal.core.update_topic_index",
-                                                side_effect=OSError("Index write failed"),
-                                            ):
-                                                result = write_journal(data)
+                                            result = write_journal(data)
 
         assert result["success"] is True
         assert result["write_outcome"] == "success_degraded"
         assert result["error"] is None
         assert Path(result["journal_path"]).exists()
-        legacy_record = next(
-            item for item in result["side_effects"] if item["name"] == "legacy_indices"
-        )
-        assert legacy_record["status"] == "failed"
+        index_b_record = next(item for item in result["side_effects"] if item["name"] == "index_b")
+        assert index_b_record["status"] == "failed"
         assert list(month_dir.glob(".write-*.tmp")) == []
 
-    def test_index_update_failure_with_runtime_error(self, tmp_path):
-        """Test that RuntimeError during index update is handled"""
+    def test_index_b_refresh_runtime_error_is_handled(self, tmp_path):
+        """Test that RuntimeError during the Index B refresh is handled"""
         data = {
             "date": "2026-03-14",
             "content": "Test content",
@@ -2243,22 +2138,18 @@ class TestWriteJournalTransactionBoundaries:
                                         return_value=[],
                                     ):
                                         with patch(
-                                            "tools.write_journal.core.update_monthly_abstract",
-                                            return_value={},
+                                            "tools.write_journal.core.refresh_index_b",
+                                            side_effect=RuntimeError("Runtime failure"),
                                         ):
-                                            with patch(
-                                                "tools.write_journal.core.update_topic_index",
-                                                side_effect=RuntimeError("Runtime failure"),
-                                            ):
-                                                result = write_journal(data)
+                                            result = write_journal(data)
 
         assert result["success"] is True
         assert result["write_outcome"] == "success_degraded"
         assert result["error"] is None
         assert Path(result["journal_path"]).exists()
 
-    def test_tag_index_update_failure_is_degraded(self, tmp_path):
-        """A tag index failure is a recoverable post-commit side effect."""
+    def test_tag_index_failure_no_longer_degrades_default_write(self, tmp_path):
+        """Phase 2B-2: a legacy tag-index failure is off the hot path now."""
         data = {
             "date": "2026-03-14",
             "content": "Test content",
@@ -2298,27 +2189,21 @@ class TestWriteJournalTransactionBoundaries:
                                         return_value=[],
                                     ):
                                         with patch(
-                                            "tools.write_journal.core.update_monthly_abstract",
-                                            return_value={},
+                                            "tools.write_journal.core.update_tag_indices",
+                                            side_effect=IOError("Tag index failed"),
                                         ):
-                                            with patch(
-                                                "tools.write_journal.core.update_topic_index",
-                                                return_value=[],
-                                            ):
-                                                with patch(
-                                                    "tools.write_journal.core.update_project_index",
-                                                    return_value=None,
-                                                ):
-                                                    with patch(
-                                                        "tools.write_journal.core.update_tag_indices",  # noqa: E501
-                                                        side_effect=IOError("Tag index failed"),
-                                                    ):
-                                                        result = write_journal(data)
+                                            result = write_journal(data)
 
+        # The write stays undegraded; the legacy projection is an honest skip.
         assert result["success"] is True
-        assert result["write_outcome"] == "success_degraded"
+        assert result["write_outcome"] == "success_pending_confirmation"
         assert result["error"] is None
         assert Path(result["journal_path"]).exists()
+        legacy_record = next(
+            item for item in result["side_effects"] if item["name"] == "legacy_indices"
+        )
+        assert legacy_record["status"] == "skipped"
+        assert legacy_record["reason"] == "legacy_markdown_on_demand"
 
     def test_file_write_error_cleans_temp_file(self, tmp_path):
         """Test that OSError during file write cleans up temp file"""
@@ -2415,14 +2300,10 @@ class TestWriteJournalTransactionBoundaries:
                                         return_value=[],
                                     ):
                                         with patch(
-                                            "tools.write_journal.core.update_monthly_abstract",
-                                            return_value={},
+                                            "tools.write_journal.core.refresh_index_b",
+                                            side_effect=RuntimeError("Index B error"),
                                         ):
-                                            with patch(
-                                                "tools.write_journal.core.update_topic_index",
-                                                side_effect=RuntimeError("Index error"),
-                                            ):
-                                                result = write_journal(data)
+                                            result = write_journal(data)
 
         assert result["success"] is True
         assert result["write_outcome"] == "success_degraded"
@@ -2432,10 +2313,15 @@ class TestWriteJournalTransactionBoundaries:
 
 
 class TestWriteJournalAbstractUpdate:
-    """Tests for abstract update error handling"""
+    """Tests for the legacy monthly-abstract projection on default writes.
 
-    def test_abstract_update_error_continues_successfully(self, tmp_path):
-        """Test that abstract update error is recorded but doesn't fail write"""
+    Phase 2B-2 moved the monthly abstract (and the by-topic indexes) off the
+    default write hot path: even a failing legacy builder cannot degrade the
+    write, and the write records the honest on-demand skip instead.
+    """
+
+    def test_abstract_update_error_is_skipped_on_default_write(self, tmp_path):
+        """A failing legacy builder is never invoked; the write stays clean."""
         data = {
             "date": "2026-03-14",
             "content": "Test content",
@@ -2477,27 +2363,22 @@ class TestWriteJournalAbstractUpdate:
                                             "tools.write_journal.core.update_monthly_abstract",
                                             side_effect=OSError("Abstract update failed"),
                                         ):
-                                            with patch(
-                                                "tools.write_journal.core.update_topic_index",
-                                                return_value=[],
-                                            ):
-                                                with patch(
-                                                    "tools.write_journal.core.update_project_index",
-                                                    return_value=None,
-                                                ):
-                                                    with patch(
-                                                        "tools.write_journal.core.update_tag_indices",  # noqa: E501
-                                                        return_value=[],
-                                                    ):
-                                                        result = write_journal(data)
+                                            result = write_journal(data)
 
-        # Abstract error should not prevent successful write
+        # The legacy builder is off the hot path: no error surfaced, and the
+        # projection is recorded as the shared on-demand skip.
         assert result["success"] is True
-        assert "monthly_abstract_error" in result
-        assert "Abstract update failed" in result["monthly_abstract_error"]
+        assert "monthly_abstract_error" not in result
+        assert result["monthly_abstract_updated"] is None
+        abstract_record = next(
+            item for item in result["side_effects"] if item["name"] == "monthly_abstract"
+        )
+        assert abstract_record["status"] == "skipped"
+        assert abstract_record["reason"] == "legacy_markdown_on_demand"
+        assert list(month_dir.glob("index_2026-03.md")) == []
 
-    def test_abstract_update_runtime_error_handled(self, tmp_path):
-        """Test that RuntimeError in abstract update is handled"""
+    def test_abstract_update_runtime_error_is_not_invoked(self, tmp_path):
+        """A RuntimeError-injecting builder stub never fires on a default write."""
         data = {
             "date": "2026-03-14",
             "content": "Test content",
@@ -2539,22 +2420,11 @@ class TestWriteJournalAbstractUpdate:
                                             "tools.write_journal.core.update_monthly_abstract",
                                             side_effect=RuntimeError("Subprocess failed"),
                                         ):
-                                            with patch(
-                                                "tools.write_journal.core.update_topic_index",
-                                                return_value=[],
-                                            ):
-                                                with patch(
-                                                    "tools.write_journal.core.update_project_index",
-                                                    return_value=None,
-                                                ):
-                                                    with patch(
-                                                        "tools.write_journal.core.update_tag_indices",  # noqa: E501
-                                                        return_value=[],
-                                                    ):
-                                                        result = write_journal(data)
+                                            result = write_journal(data)
 
         assert result["success"] is True
-        assert "Subprocess failed" in result["monthly_abstract_error"]
+        assert "monthly_abstract_error" not in result
+        assert list(month_dir.glob("index_2026-03.md")) == []
 
 
 class TestWriteJournalSequenceRetry:
@@ -2704,10 +2574,10 @@ class TestWriteJournalSequenceRetry:
 
 
 class TestWriteJournalProjectIndexUpdate:
-    """Tests for project index update paths"""
+    """Phase 2B-2: the legacy project-index updater is off the default write path."""
 
-    def test_project_index_returns_path(self, tmp_path):
-        """Test that project index update returning a path is recorded"""
+    def test_project_index_updater_is_never_invoked_on_default_write(self, tmp_path):
+        """A default write neither calls nor records the legacy project index."""
         data = {
             "date": "2026-03-14",
             "content": "Test content",
@@ -2723,9 +2593,6 @@ class TestWriteJournalProjectIndexUpdate:
         lock_path.parent.mkdir(parents=True, exist_ok=True)
         lock_path.touch()
 
-        by_topic_dir = tmp_path / "by-topic"
-        project_index = by_topic_dir / "项目_Life-Index.md"
-
         with patch("tools.write_journal.core.get_journals_dir", return_value=journals_dir):
             with patch(
                 "tools.write_journal.core.get_journals_lock_path",
@@ -2750,88 +2617,19 @@ class TestWriteJournalProjectIndexUpdate:
                                         return_value=[],
                                     ):
                                         with patch(
-                                            "tools.write_journal.core.update_monthly_abstract",
-                                            return_value={},
-                                        ):
-                                            with patch(
-                                                "tools.write_journal.core.update_topic_index",
-                                                return_value=[],
-                                            ):
-                                                with patch(
-                                                    "tools.write_journal.core.update_project_index",
-                                                    return_value=project_index,
-                                                ):
-                                                    with patch(
-                                                        "tools.write_journal.core.update_tag_indices",  # noqa: E501
-                                                        return_value=[],
-                                                    ):
-                                                        result = write_journal(data)
+                                            "tools.write_journal.core.update_project_index",
+                                        ) as mock_project_index:
+                                            result = write_journal(data)
 
         assert result["success"] is True
-        assert len(result["updated_indices"]) == 1
-        assert "项目_Life-Index.md" in result["updated_indices"][0]
-
-    def test_project_index_returns_none_not_recorded(self, tmp_path):
-        """Test that project index update returning None is not recorded"""
-        data = {
-            "date": "2026-03-14",
-            "content": "Test content",
-            "project": "NonExistent",
-        }
-
-        journals_dir = tmp_path / "Journals"
-        journals_dir.mkdir(parents=True)
-        month_dir = journals_dir / "2026" / "03"
-        month_dir.mkdir(parents=True)
-
-        lock_path = tmp_path / ".cache" / "journals.lock"
-        lock_path.parent.mkdir(parents=True, exist_ok=True)
-        lock_path.touch()
-
-        with patch("tools.write_journal.core.get_journals_dir", return_value=journals_dir):
-            with patch(
-                "tools.write_journal.core.get_journals_lock_path",
-                return_value=lock_path,
-            ):
-                with patch("tools.write_journal.core.get_year_month", return_value=(2026, 3)):
-                    with patch("tools.write_journal.core.get_next_sequence", return_value=1):
-                        with patch(
-                            "tools.write_journal.core.normalize_location",
-                            return_value="Chongqing, China",
-                        ):
-                            with patch(
-                                "tools.write_journal.core.query_weather_for_location",
-                                return_value="",
-                            ):
-                                with patch(
-                                    "tools.write_journal.core.extract_file_paths_from_content",
-                                    return_value=[],
-                                ):
-                                    with patch(
-                                        "tools.write_journal.core.process_attachments",
-                                        return_value=[],
-                                    ):
-                                        with patch(
-                                            "tools.write_journal.core.update_monthly_abstract",
-                                            return_value={},
-                                        ):
-                                            with patch(
-                                                "tools.write_journal.core.update_topic_index",
-                                                return_value=[],
-                                            ):
-                                                with patch(
-                                                    "tools.write_journal.core.update_project_index",
-                                                    return_value=None,  # Returns None
-                                                ):
-                                                    with patch(
-                                                        "tools.write_journal.core.update_tag_indices",  # noqa: E501
-                                                        return_value=[],
-                                                    ):
-                                                        result = write_journal(data)
-
-        assert result["success"] is True
-        # Project index returning None should not add to updated_indices
-        assert len(result["updated_indices"]) == 0
+        mock_project_index.assert_not_called()
+        assert result["updated_indices"] == []
+        legacy_record = next(
+            item for item in result["side_effects"] if item["name"] == "legacy_indices"
+        )
+        assert legacy_record["status"] == "skipped"
+        assert legacy_record["reason"] == "legacy_markdown_on_demand"
+        assert list(month_dir.glob("index_2026-03.md")) == []
 
 
 class TestWriteJournalLockTimeoutDetails:

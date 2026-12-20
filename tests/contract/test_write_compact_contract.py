@@ -110,7 +110,7 @@ def _run_cli_write(
     sequence=1,
     related_candidates: list | None = None,
     default_location: str | None = None,
-    abstract_error: str | None = None,
+    index_b_error: str | None = None,
     auto_index_error: str | None = None,
 ) -> tuple[int, str]:
     """Run `life-index write` under the hermetic patch stack; return (exit code, stdout)."""
@@ -148,12 +148,13 @@ def _run_cli_write(
         patch("tools.write_journal.core.update_topic_index", return_value=[]),
         patch("tools.write_journal.core.update_project_index", return_value=None),
         patch("tools.write_journal.core.update_tag_indices", return_value=[]),
-        patch(
-            "tools.write_journal.core.update_monthly_abstract",
-            return_value="a.md",
-            side_effect=RuntimeError(abstract_error) if abstract_error else None,
-        ),
+        patch("tools.write_journal.core.update_monthly_abstract", return_value="a.md"),
         patch("tools.write_journal.core.mark_pending"),
+        patch(
+            "tools.write_journal.core.refresh_index_b",
+            return_value={"success": True},
+            side_effect=RuntimeError(index_b_error) if index_b_error else None,
+        ),
         patch(
             "tools.write_journal.core.suggest_related_entries",
             return_value=[] if related_candidates is None else related_candidates,
@@ -460,7 +461,7 @@ class TestCompactAutoExpansion:
             write_env,
             _healthy_payload(),
             ("--compact",),
-            abstract_error="abstract boom",
+            index_b_error="Index B boom",
         )
         assert code == 0
         result = json.loads(output)
@@ -468,7 +469,7 @@ class TestCompactAutoExpansion:
         assert result["write_outcome"] == "success_degraded"
         self._assert_full_envelope(result)
         assert any(
-            record["name"] == "monthly_abstract" and record["status"] == "failed"
+            record["name"] == "index_b" and record["status"] == "failed"
             for record in result["side_effects"]
         )
 

@@ -892,8 +892,8 @@ class TestEditJournal:
         content = journal.read_text(encoding="utf-8")
         assert "First content" in content
 
-    def test_edit_updates_indices_on_topic_change(self, tmp_path):
-        """Edit updates indices when topic changes"""
+    def test_edit_skips_legacy_indices_on_topic_change(self, tmp_path):
+        """Phase 2B-2: a topic edit no longer rewrites the legacy by-topic index."""
         from tools.edit_journal import edit_journal
 
         journal = tmp_path / "Journals" / "2026" / "03" / "life-index_2026-03-14_001.md"
@@ -911,6 +911,7 @@ class TestEditJournal:
             "[life-index_2026-03-14_001.md](Journals/2026/03/test.md)\n",
             encoding="utf-8",
         )
+        old_index_bytes = old_index.read_bytes()
 
         with (
             patch("tools.edit_journal.get_journals_dir", return_value=journal.parent.parent),
@@ -924,10 +925,14 @@ class TestEditJournal:
             result = edit_journal(journal, {"topic": ["learn"]})
 
         assert result["success"] is True
-        assert len(result["indices_updated"]) >= 1
+        assert result["indices_updated"] == []
+        # The undegraded success envelope keeps its historical shape, and the
+        # legacy index bytes are untouched (on-demand generation only).
+        assert "side_effects" not in result
+        assert old_index.read_bytes() == old_index_bytes
 
-    def test_edit_updates_indices_on_project_change(self, tmp_path):
-        """Edit updates indices when project changes"""
+    def test_edit_skips_legacy_indices_on_project_change(self, tmp_path):
+        """Phase 2B-2: a project edit no longer rewrites the legacy by-topic index."""
         from tools.edit_journal import edit_journal
 
         journal = tmp_path / "Journals" / "2026" / "03" / "life-index_2026-03-14_001.md"
@@ -945,6 +950,7 @@ class TestEditJournal:
             "[life-index_2026-03-14_001.md](Journals/2026/03/test.md)\n",
             encoding="utf-8",
         )
+        old_index_bytes = old_index.read_bytes()
 
         with (
             patch("tools.edit_journal.get_journals_dir", return_value=journal.parent.parent),
@@ -958,10 +964,12 @@ class TestEditJournal:
             result = edit_journal(journal, {"project": "NewProject"})
 
         assert result["success"] is True
-        assert len(result["indices_updated"]) >= 1
+        assert result["indices_updated"] == []
+        assert "side_effects" not in result
+        assert old_index.read_bytes() == old_index_bytes
 
-    def test_edit_updates_indices_on_tags_change(self, tmp_path):
-        """Edit updates indices when tags change"""
+    def test_edit_skips_legacy_indices_on_tags_change(self, tmp_path):
+        """Phase 2B-2: a tags edit no longer rewrites the legacy by-topic index."""
         from tools.edit_journal import edit_journal
 
         journal = tmp_path / "Journals" / "2026" / "03" / "life-index_2026-03-14_001.md"
@@ -978,6 +986,7 @@ class TestEditJournal:
             "# 标签：old\n\n- [2026-03-14] [life-index_2026-03-14_001.md](Journals/2026/03/test.md)\n",
             encoding="utf-8",
         )
+        old_index_bytes = old_index.read_bytes()
 
         with (
             patch("tools.edit_journal.get_journals_dir", return_value=journal.parent.parent),
@@ -991,7 +1000,9 @@ class TestEditJournal:
             result = edit_journal(journal, {"tags": ["new"]})
 
         assert result["success"] is True
-        assert len(result["indices_updated"]) >= 1
+        assert result["indices_updated"] == []
+        assert "side_effects" not in result
+        assert old_index.read_bytes() == old_index_bytes
 
     def test_edit_vector_index_update_success(self, tmp_path):
         """Edit marks pending on successful frontmatter update"""
@@ -1515,18 +1526,14 @@ class TestEditJournalCommittedDegradedOutcome:
         )
         return journal
 
-    def test_failed_by_topic_update_after_replace_is_degraded_success(self, isolated_data_dir):
+    def test_failed_index_b_refresh_after_replace_is_degraded_success(self, isolated_data_dir):
         from tools.edit_journal import edit_journal
 
         journal = self._journal(isolated_data_dir)
-        index_b = {"success": True, "updated": True, "artifact": "index-b"}
 
-        with (
-            patch(
-                "tools.edit_journal.update_indices_for_change",
-                side_effect=OSError("synthetic by-topic page failure"),
-            ),
-            patch("tools.edit_journal.refresh_index_b", return_value=index_b),
+        with patch(
+            "tools.edit_journal.refresh_index_b",
+            side_effect=OSError("synthetic index-b failure"),
         ):
             result = edit_journal(journal_path=journal, frontmatter_updates={"topic": ["life"]})
 
@@ -1537,11 +1544,21 @@ class TestEditJournalCommittedDegradedOutcome:
         assert result["error"] is None
 
         failed = [record for record in result["side_effects"] if record["status"] == "failed"]
-        assert [record["name"] for record in failed] == ["legacy_indices"]
-        assert "synthetic by-topic page failure" in failed[0]["error"]
-        assert failed[0]["recovery_strategy"] == "life-index generate-index --rebuild"
+        assert [record["name"] for record in failed] == ["index_b"]
+        assert "synthetic index-b failure" in failed[0]["error"]
+        assert failed[0]["recovery_strategy"] == "life-index index-tree ensure --json"
         assert "retry" not in failed[0]["recovery_strategy"].lower()
         assert "journal_commit" in [record["name"] for record in result["side_effects"]]
+
+        # Phase 2B-2: the legacy by-topic projection is recorded as an honest
+        # skip right beside it (the degraded envelope keeps the records).
+        legacy = next(
+            record for record in result["side_effects"] if record["name"] == "legacy_indices"
+        )
+        assert legacy["status"] == "skipped"
+        assert legacy["blocking"] is False
+        assert legacy["reason"] == "legacy_markdown_on_demand"
+        assert result["indices_updated"] == []
 
         # The edit itself is committed: the file carries the new topic.
         assert 'topic: ["life"]' in journal.read_text(encoding="utf-8")
@@ -1550,7 +1567,6 @@ class TestEditJournalCommittedDegradedOutcome:
         assert result["fts_row_updated"] is True
         assert result["fts_row"]["status"] == "complete"
         assert result["metadata_cache_updated"] is True
-        assert result["index_b_updated"] == index_b
 
     def test_confirm_inherits_degraded_success_after_replace(self, isolated_data_dir):
         from tools.write_journal.core import apply_confirmation_updates
@@ -1620,10 +1636,9 @@ class TestEditJournalCommittedDegradedOutcome:
 
         with (
             patch(
-                "tools.edit_journal.update_indices_for_change",
-                side_effect=OSError("synthetic by-topic page failure"),
+                "tools.edit_journal.refresh_index_b",
+                side_effect=OSError("synthetic index-b failure"),
             ),
-            patch("tools.edit_journal.refresh_index_b", return_value={"success": True}),
             pytest.raises(SystemExit) as exc_info,
         ):
             cli.main()

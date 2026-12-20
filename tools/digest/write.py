@@ -71,7 +71,6 @@ from .files import (
     closed_key_violations,
     digest_metadata,
     digest_month_dir,
-    digest_month_parts,
     digest_path,
     error_envelope,
     parse_calendar_day,
@@ -999,9 +998,13 @@ def write_digest(data: Any) -> dict[str, Any]:
 
 
 _REFRESH_RECOVERY_STRATEGIES = {
-    "legacy_indices": "life-index generate-index --rebuild",
     "index_b": "life-index index-tree ensure --json",
 }
+
+# Phase 2B-2: the legacy human-readable Markdown indexes are on-demand
+# artifacts of `life-index generate-index`; a committed digest write/link
+# reports the shared honest skip instead of regenerating them.
+_LEGACY_MARKDOWN_ON_DEMAND = "legacy_markdown_on_demand"
 
 
 def _refresh_error_message(result: Mapping[str, Any]) -> str:
@@ -1017,39 +1020,25 @@ def _refresh_error_message(result: Mapping[str, Any]) -> str:
 def _post_commit_refresh_side_effects(day: str) -> list[dict[str, Any]]:
     """The two non-blocking ``post_commit`` refresh records of a committed write.
 
-    ``legacy_indices`` regenerates the digest month's monthly/yearly/root
-    indexes; ``index_b`` incrementally refreshes the deterministic Index B
-    navigation tree. Each record is ``complete`` or ``failed`` with its
-    documented recovery strategy; neither can fail the committed write.
+    ``legacy_indices`` is skipped: the human-readable Markdown indexes
+    (``index_YYYY-MM.md``, ``index_YYYY.md``, ``INDEX.md``, ``by-topic/*.md``)
+    are on-demand artifacts of ``life-index generate-index`` and are never
+    rebuilt by a default digest write or link. ``index_b`` incrementally
+    refreshes the deterministic Index B navigation tree; its record is
+    ``complete`` or ``failed`` with its documented recovery strategy. Neither
+    record can fail the committed write.
     """
     from ..write_journal import index_updater
 
-    year_text, month_text = digest_month_parts(day)
-    records: list[dict[str, Any]] = []
-
-    try:
-        index_update = index_updater.update_index(int(year_text), int(month_text))
-    except Exception as exc:  # noqa: BLE001 - the refresh must never raise past this point
-        index_update = {"success": False, "error": {"message": str(exc)}}
-    if index_update.get("success"):
-        records.append(
-            side_effect(
-                "legacy_indices",
-                phase="post_commit",
-                status=SideEffectExecutionStatus.COMPLETE,
-                blocking=False,
-            )
-        )
-    else:
-        record = side_effect(
+    records: list[dict[str, Any]] = [
+        side_effect(
             "legacy_indices",
             phase="post_commit",
-            status=SideEffectExecutionStatus.FAILED,
+            status=SideEffectExecutionStatus.SKIPPED,
             blocking=False,
+            reason=_LEGACY_MARKDOWN_ON_DEMAND,
         )
-        record["error"] = _refresh_error_message(index_update)
-        record["recovery_strategy"] = _REFRESH_RECOVERY_STRATEGIES["legacy_indices"]
-        records.append(record)
+    ]
 
     try:
         index_b = index_updater.refresh_index_b()

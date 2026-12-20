@@ -94,7 +94,11 @@ def test_edit_metadata_is_reflected_in_fts_search(isolated_data_dir: Path) -> No
     assert edit_result["fts_row_updated"] is True
     assert edit_result["fts_row"]["status"] == "complete"
     assert edit_result["pending_marked"] is False
-    assert edit_result["indices_updated"]
+    # Phase 2B-2: the legacy by-topic Markdown indexes are on-demand only, so
+    # the edit updates none of them and the undegraded success envelope keeps
+    # its historical shape (no side_effects key).
+    assert edit_result["indices_updated"] == []
+    assert "side_effects" not in edit_result
     assert get_pending() == []
 
     assert _contains_path(search_fts("learning"), journal_path)
