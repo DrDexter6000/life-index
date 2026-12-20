@@ -103,8 +103,9 @@ existing `100644` content-only `M` edit with `100644` old and new modes
 changes, and submodules are all rejected) falls back to `full`. Every path
 must match the exact, case-sensitive allowlist: `SKILL.md`,
 `AGENT_ONBOARDING.md`, `README.md`, `README.en.md`, `CHANGELOG.md`;
-one-level `docs/<name>.md` except `docs/CI_HARD_CHECKS.md`,
-`docs/CHARTER_AMENDMENTS.md`, and `docs/VERSIONING.md`; one-level
+one-level `docs/<name>.md` and one-level `docs/api/<name>.md` except
+`docs/CI_HARD_CHECKS.md`, `docs/CHARTER_AMENDMENTS.md`, and
+`docs/VERSIONING.md`; one-level
 `references/<name>.md`; and the packaged skill mirrors
 `tools/_skill_artifacts/SKILL.md` and
 `tools/_skill_artifacts/references/<name>.md`. Everything else — including

@@ -12,8 +12,9 @@ from pathlib import Path
 
 import pytest
 
+from tests._api_docs import read_api_docs
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
-API_MD = REPO_ROOT / "docs" / "API.md"
 ERRORS_PY = REPO_ROOT / "tools" / "lib" / "errors.py"
 URL_DOWNLOAD_PY = REPO_ROOT / "tools" / "lib" / "url_download.py"
 SEARCH_CONSTANTS_PY = REPO_ROOT / "tools" / "lib" / "search_constants.py"
@@ -31,7 +32,7 @@ DICT_SHAPED_COMMANDS = [
 
 
 def _read_api_md() -> str:
-    return API_MD.read_text(encoding="utf-8")
+    return read_api_docs()
 
 
 def _read_errors_py() -> str:

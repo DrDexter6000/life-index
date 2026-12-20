@@ -8,13 +8,14 @@ from pathlib import Path
 
 import pytest
 
+from tests._api_docs import api_doc_paths, read_api_docs
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 AUTHORITY_PATHS = {
     "charter": REPO_ROOT / "CHARTER.md",
     "charter_amendments": REPO_ROOT / "docs" / "CHARTER_AMENDMENTS.md",
     "agents": REPO_ROOT / "AGENTS.md",
     "architecture": REPO_ROOT / "docs" / "ARCHITECTURE.md",
-    "api": REPO_ROOT / "docs" / "API.md",
     "ci": REPO_ROOT / "docs" / "CI_HARD_CHECKS.md",
     "skill": REPO_ROOT / "SKILL.md",
     "smart_search_cli": REPO_ROOT / "tools" / "smart_search" / "__main__.py",
@@ -1218,7 +1219,7 @@ def test_classification_assigns_ownership_without_certifying_runtime_compliance(
 
 def test_eval_language_judge_fails_before_provider_ownership() -> None:
     architecture = AUTHORITY_PATHS["architecture"].read_text(encoding="utf-8")
-    api = AUTHORITY_PATHS["api"].read_text(encoding="utf-8")
+    api = read_api_docs()
 
     _assert_named_block_snapshot(
         architecture,
@@ -1265,7 +1266,7 @@ def test_eval_language_judge_fails_before_provider_ownership() -> None:
     (
         REPO_ROOT / "CHARTER.md",
         REPO_ROOT / "docs" / "CHARTER_AMENDMENTS.md",
-        REPO_ROOT / "docs" / "API.md",
+        *api_doc_paths(),
         REPO_ROOT / "docs" / "ARCHITECTURE.md",
         REPO_ROOT / "docs" / "CI_HARD_CHECKS.md",
         REPO_ROOT / "SKILL.md",
@@ -1303,7 +1304,7 @@ def test_public_eval_authorities_do_not_publish_private_corpus_fingerprints(
 
 
 def test_public_aggregate_eval_contract_has_no_private_case_values() -> None:
-    api = AUTHORITY_PATHS["api"].read_text(encoding="utf-8")
+    api = read_api_docs()
     aggregate_eval_section = api.split(
         "### Aggregate Evaluation Coverage (Internal Developer Tooling)", 1
     )[1].split("#### Diagnostic-Only Mode", 1)[0]
@@ -1429,7 +1430,7 @@ def test_role_contract_rejects_appended_contradictions_and_external_duty_verbs()
 
 
 def test_deprecation_text_names_owner_issue_and_runtime_state() -> None:
-    api = AUTHORITY_PATHS["api"].read_text(encoding="utf-8")
+    api = read_api_docs()
     skill = AUTHORITY_PATHS["skill"].read_text(encoding="utf-8")
     _assert_named_block_snapshot(
         api,
@@ -1544,7 +1545,7 @@ def test_deduplicated_facts_have_single_owner_without_progress_prose() -> None:
 
 
 def test_api_performance_rows_match_current_deterministic_cli_truth() -> None:
-    api = AUTHORITY_PATHS["api"].read_text(encoding="utf-8")
+    api = read_api_docs()
     api_rows = _markdown_rows(api)
     for key, expected_row in EXPECTED_API_PERFORMANCE_ROWS.items():
         matches = [row for row in api_rows if row and row[0] == key]
@@ -1567,7 +1568,7 @@ def test_public_authority_never_promotes_quality_evaluation_to_a_merge_gate() ->
         "CHARTER.md": AUTHORITY_PATHS["charter"].read_text(encoding="utf-8"),
         "README.md": (REPO_ROOT / "README.md").read_text(encoding="utf-8"),
         "README.en.md": (REPO_ROOT / "README.en.md").read_text(encoding="utf-8"),
-        "docs/API.md": AUTHORITY_PATHS["api"].read_text(encoding="utf-8"),
+        "docs/API.md": read_api_docs(),
     }
     stale_claims = {
         "CHARTER.md": (

@@ -9,6 +9,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from tests._api_docs import read_api_docs
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 # The delivered skill bundle is SKILL.md plus the delivered playbooks; host
@@ -77,7 +79,7 @@ def test_onboarding_states_charter_backup_and_local_model_position() -> None:
 
 
 def test_api_backup_section_states_charter_backup_and_local_model_position() -> None:
-    api = _read("docs/API.md")
+    api = read_api_docs()
     backup = api.split("\n## backup\n", 1)[1].split("\n## ", 1)[0]
 
     assert "强烈不建议" in backup
@@ -85,7 +87,7 @@ def test_api_backup_section_states_charter_backup_and_local_model_position() -> 
     assert "离线介质备份" in backup
     assert "本地加密" in backup
     assert "本地模型" in backup
-    assert "[`CHARTER.md` §1.1](../CHARTER.md)" in backup
+    assert "[`CHARTER.md` §1.1](../../CHARTER.md)" in backup
 
 
 def test_clean_replacement_validation_uses_exact_new_venv_entries() -> None:
@@ -220,10 +222,8 @@ def test_onboarding_separates_program_host_and_data_lifecycles() -> None:
 
 
 def test_onboarding_and_bootstrap_forbid_destructive_recovery_guidance() -> None:
-    public_guidance = "\n".join(
-        _read(path) for path in ("AGENT_ONBOARDING.md", "SKILL.md", "docs/API.md")
-    )
-    api = _read("docs/API.md")
+    public_guidance = "\n".join((_read("AGENT_ONBOARDING.md"), _read("SKILL.md"), read_api_docs()))
+    api = read_api_docs()
     bootstrap_source = _read("tools/bootstrap/__init__.py")
 
     assert "git checkout -- ." not in public_guidance
@@ -658,14 +658,14 @@ def test_skill_teaches_self_anchor_and_proactive_relationship_updates() -> None:
 
 
 def test_api_documents_entity_profiles_stale_event() -> None:
-    api = _read("docs/API.md")
+    api = read_api_docs()
 
     assert "`entity_profiles_stale`" in api
     assert "life-index generate-index --entities" in api
 
 
 def test_api_marks_retired_entity_primitives_as_removed_with_replacements() -> None:
-    api = _read("docs/API.md")
+    api = read_api_docs()
 
     assert "Retired top-level primitives" in api
     assert "profile --id ENTITY_ID --json" in api

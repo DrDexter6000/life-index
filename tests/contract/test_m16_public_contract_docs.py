@@ -14,12 +14,10 @@ timeline, health, generate-index) covering:
 from __future__ import annotations
 
 import re
-from pathlib import Path
 
 import pytest
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-API_MD = REPO_ROOT / "docs" / "API.md"
+from tests._api_docs import API_MD, read_api_docs
 
 # Marker used to locate M16 contract blocks in API.md.
 # Each command section must contain a contract block delimited by
@@ -73,8 +71,8 @@ SLO_RE = re.compile(
 
 
 def _read_api_md() -> str:
-    """Read docs/API.md content."""
-    return API_MD.read_text(encoding="utf-8")
+    """Read the concatenated docs/API.md + docs/api/*.md surface."""
+    return read_api_docs()
 
 
 def _extract_contract_blocks(text: str) -> dict[str, str]:

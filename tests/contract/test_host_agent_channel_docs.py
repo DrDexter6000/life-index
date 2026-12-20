@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from tests._api_docs import read_api_docs
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_public_docs_describe_the_closed_generic_projection() -> None:
-    api = (REPO_ROOT / "docs" / "API.md").read_text(encoding="utf-8")
+    api = read_api_docs()
     architecture = (REPO_ROOT / "docs" / "ARCHITECTURE.md").read_text(encoding="utf-8")
     skill = (REPO_ROOT / "SKILL.md").read_text(encoding="utf-8")
 

@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 import yaml
 
+from tests._api_docs import read_api_docs
 from tools.lib.entity_graph import load_entity_graph
 from tools.lib.entity_graph import save_entity_graph
 
@@ -600,8 +601,7 @@ def test_maintain_normalize_invalid_plan_returns_error_without_backup_or_write(
 
 def test_api_docs_record_retired_entity_primitives_and_replacements() -> None:
     """API docs must record owner-approved replacements for removed primitives."""
-    api_md = Path(__file__).resolve().parents[2] / "docs" / "API.md"
-    text = api_md.read_text(encoding="utf-8")
+    text = read_api_docs()
 
     assert "Retired top-level primitives" in text
     assert "`--seed`" in text

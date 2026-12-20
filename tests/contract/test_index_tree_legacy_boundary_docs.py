@@ -6,13 +6,14 @@ import subprocess
 import sys
 from pathlib import Path
 
+from tests._api_docs import read_api_docs
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
-API_MD = REPO_ROOT / "docs" / "API.md"
 SKILL_MD = REPO_ROOT / "SKILL.md"
 
 
 def _api_endpoint_block() -> str:
-    content = API_MD.read_text(encoding="utf-8")
+    content = read_api_docs()
     section_start = content.index("## index-tree")
     start = content.index("### 端点", section_start)
     fence_start = content.index("```bash", start)
@@ -35,7 +36,7 @@ def test_index_tree_primary_api_examples_exclude_legacy_diagnostics() -> None:
 
 
 def test_index_tree_legacy_diagnostics_are_documented_as_debug_only() -> None:
-    api = API_MD.read_text(encoding="utf-8")
+    api = read_api_docs()
 
     assert "### Debug-only legacy diagnostics" in api
     assert "Host-agent 查询流程应使用" in api

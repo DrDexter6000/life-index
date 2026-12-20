@@ -107,6 +107,10 @@ def check_documentation_sync() -> int:
         "tools/lib/AGENTS.md",
     ]
 
+    # API 域子页自动纳入检查：docs/api/*.md 中任何失效链接都必须让本 gate 失败
+    api_subpages = sorted((project_root / "docs" / "api").glob("*.md"))
+    core_docs.extend(path.relative_to(project_root).as_posix() for path in api_subpages)
+
     errors = []
     warnings = []
 

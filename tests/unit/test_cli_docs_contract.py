@@ -5,11 +5,13 @@ import io
 import re
 from pathlib import Path
 
+from tests._api_docs import read_api_docs
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _contract_files() -> tuple[str, Path, Path, str]:
-    api = (REPO_ROOT / "docs" / "API.md").read_text(encoding="utf-8")
+    api = read_api_docs()
     skill_path = REPO_ROOT / "SKILL.md"
     packaged_skill_path = REPO_ROOT / "tools" / "_skill_artifacts" / "SKILL.md"
     skill = skill_path.read_text(encoding="utf-8")
@@ -146,7 +148,7 @@ def test_docs_document_entry_kind_as_content_discriminator() -> None:
     """
     skill = _read("SKILL.md")
     fragment = _read("references/FRAGMENT_PLAYBOOK.md")
-    api = _read("docs/API.md")
+    api = read_api_docs()
 
     for text in (skill, fragment, api):
         assert "entry_kind" in text

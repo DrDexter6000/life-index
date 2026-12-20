@@ -6,8 +6,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+from tests._api_docs import read_api_docs
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
-API_MD = REPO_ROOT / "docs" / "API.md"
 SKILL_MD = REPO_ROOT / "SKILL.md"
 
 
@@ -22,7 +23,7 @@ def _run_tools(*args: str) -> subprocess.CompletedProcess:
 
 
 def test_public_api_documents_aggregate_trajectory_ssot() -> None:
-    api = API_MD.read_text(encoding="utf-8")
+    api = read_api_docs()
 
     assert "`aggregate` owns deterministic counts, buckets, and claim" in api
     assert "It does **not** own typed" in api

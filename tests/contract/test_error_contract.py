@@ -13,10 +13,10 @@ Verifies:
 """
 
 import re
-from pathlib import Path
 
 import pytest
 
+from tests._api_docs import read_api_docs
 from tools.lib.errors import (
     ErrorCode,
     LifeIndexError,
@@ -72,7 +72,6 @@ API_MD_ERROR_CODES = {
 }
 
 ERROR_CODE_PATTERN = re.compile(r"^E\d{4}$")
-API_MD_PATH = Path(__file__).resolve().parents[2] / "docs" / "API.md"
 COMMON_RECOVERY_STRATEGY_SECTION = re.compile(
     r"^## 恢复策略[ \t]*\r?\n(?P<section>.*?)(?=^## |\Z)",
     re.MULTILINE | re.DOTALL,
@@ -153,7 +152,7 @@ class TestRecoveryStrategies:
 
     def test_api_common_recovery_strategy_table_matches_runtime_enum(self):
         """The public common recovery table exposes exactly the runtime enum values."""
-        _assert_api_recovery_strategy_contract(API_MD_PATH.read_text(encoding="utf-8"))
+        _assert_api_recovery_strategy_contract(read_api_docs())
 
     def test_stale_common_recovery_table_is_rejected_despite_unrelated_backticks(self):
         """Only the common recovery table, not later inline code, defines enum values."""

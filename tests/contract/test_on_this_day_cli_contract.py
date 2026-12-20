@@ -24,6 +24,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._api_docs import read_api_docs
+
 
 def _write_journal(
     data_dir: Path,
@@ -265,9 +267,8 @@ class TestOnThisDayCliContract:
         assert files_before == files_after, "on-this-day wrote files to data dir"
 
     def test_on_this_day_docs_and_changelog_are_updated(self):
-        # docs/API.md must have M24 contract block
-        api_md = Path(__file__).resolve().parent.parent.parent / "docs" / "API.md"
-        api_content = api_md.read_text(encoding="utf-8")
+        # docs/API.md (incl. docs/api/*.md subpages) must have M24 contract block
+        api_content = read_api_docs()
         assert "## on-this-day" in api_content, "docs/API.md missing '## on-this-day' section"
         assert (
             "<!-- M24-CONTRACT: on-this-day -->" in api_content

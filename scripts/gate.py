@@ -103,6 +103,10 @@ DOCS_TIER_EXCLUDED_PATHS = frozenset(
     }
 )
 DOCS_TIER_ONE_LEVEL_DIRS = (
+    # "docs/api/" must stay ahead of "docs/": is_docs_tier_path classifies on
+    # the first matching prefix, and the API domain subpages are one level
+    # deeper than the plain docs/ root files.
+    "docs/api/",
     "docs/",
     "references/",
     "tools/_skill_artifacts/references/",

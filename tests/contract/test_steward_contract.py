@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from tests._api_docs import read_api_docs
 from tests.unit.steward_test_support import (
     FRAGMENT_A_ID,
     ITEM_A,
@@ -211,7 +212,7 @@ def test_envelope_schema_version_is_pinned():
 
 
 def test_api_md_documents_the_steward_section_and_e10xx_block():
-    api = (REPO_ROOT / "docs" / "API.md").read_text(encoding="utf-8")
+    api = read_api_docs()
     assert "## steward" in api
     for code in ("E1000", "E1001", "E1002", "E1003"):
         assert code in api

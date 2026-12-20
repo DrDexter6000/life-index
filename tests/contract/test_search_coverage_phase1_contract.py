@@ -24,6 +24,7 @@ from unittest.mock import patch
 
 import pytest
 
+from tests._api_docs import read_api_docs
 from tools.lib.search_constants import FTS_LIMIT
 
 _COVERAGE_SCHEMA_VERSION = "retrieval_coverage.v1"
@@ -1161,8 +1162,14 @@ _MIN_RELEVANCE_DOC_MARKER = (
 def test_q_docs_state_min_relevance_zero_recall_first_intent() -> None:
     """Canonical and packaged docs must state the min_relevance=0 intent."""
     repo_root = Path(__file__).resolve().parents[2]
+    # The API surface is docs/API.md + the docs/api/*.md domain subpages.
+    api_text = read_api_docs()
+    assert _MIN_RELEVANCE_DOC_MARKER in api_text, (
+        "docs/API.md (incl. docs/api/*.md subpages) must state that "
+        "min_relevance=0 is the intentional Phase 1 recall-first default, "
+        "not an omission"
+    )
     for rel in (
-        "docs/API.md",
         "references/GROUNDED_QUERY_PLAYBOOK.md",
         "tools/_skill_artifacts/references/GROUNDED_QUERY_PLAYBOOK.md",
     ):
@@ -1207,7 +1214,7 @@ def test_q_child_failed_is_a_closed_vocabulary_reason_with_real_path() -> None:
         "index_not_fresh",
     }
 
-    api_text = (Path(__file__).resolve().parents[2] / "docs" / "API.md").read_text(encoding="utf-8")
+    api_text = read_api_docs()
     assert "child_failed" in api_text, (
         "the documented partial_reasons vocabulary must advertise the reachable "
         "child_failed reason"
