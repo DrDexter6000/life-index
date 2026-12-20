@@ -160,5 +160,6 @@ def test_confirm_candidate_id_uses_write_time_snapshot_when_context_recomputed(
             "candidate_id": 1,
             "rel_path": "Journals/2026/03/old-match.md",
             "title": "Old Match",
+            "entry_kind": "journal",
         }
     ]

@@ -42,8 +42,9 @@ def test_total_exports_count():
     # Post R2-A2C: +1 reviewed location metadata ranking constant
     # Post gbrain Phase B: +1 reviewed source-tier ranking constant
     # Post WP-CLI-LEGACY-PURGE: -3 removed semantic runtime constants.
-    # If this grows beyond 49, a new constant was added — review it.
-    assert len(__all__) <= 49, (
-        f"__all__ has {len(__all__)} exports (max 49). "
+    # Post CHARTER v1.21.0 Slice 2: +22 reviewed related_candidates scoring & stopword constants.
+    # If this grows beyond 71, a new constant was added — review it.
+    assert len(__all__) <= 71, (
+        f"__all__ has {len(__all__)} exports (max 71). "
         "New constants must be reviewed for synonym merging."
     )
