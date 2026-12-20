@@ -6,6 +6,15 @@ Versioning follows [`docs/VERSIONING.md`](docs/VERSIONING.md). Earlier explorato
 
 ## [Unreleased]
 
+### Added / Changed
+- **Day-digest logical bidirectional links & relation-graph parity (`CHARTER.md` v1.21.0 Revision 21).**
+  - Day digests now support optional structural `related_entries` (independent of the 9 descriptive fields and not requiring `written_by`, three-state preserved across `digest write` rewrites, and updatable without rewriting body prose via `life-index digest link --date ... --add/--remove` with optimistic concurrency `--expected-revision` / `--expected-file-sha256`, `.revisions/` archiving, and three-way non-blocking `post_commit` index refreshes).
+  - `entry_relations` rebuilds atomically across both journals and admitted day digests (on both full and incremental `life-index index`) while keeping digests strictly isolated from FTS5, per-fragment `metadata_cache` rows, `content_term`, entity candidate edges, and `journal get/batch-get` target admission.
+  - Strictly read-only `backlinked_by` queries (zero DB/directory creation; `null` + explicit `relation_index_status` when absent) are now surfaced across `digest show` (`backlinked_by_scope: "current_live_sources"`), `journal get` / `batch-get`, and uncached `search` fallback.
+  - Added read-only `life-index digest candidates` (`--date`, `--data`/`--data-file`, `--all-missing`) and upgraded shared `related_candidates` to a unified cross-kind pool (journals + admitted digests, folding only digest-covered raw fragments) with evidence-first anti-crowding ranking, single/boundary-root tag matching, and CJK+English lexical concept recall (preserving rare standalone/low-DF single-character concepts such as `"熵"`). `write --compact` and confirmation snapshots now preserve `entry_kind`.
+  - Added non-destructive `related_entries` target integrity check to `life-index verify` and fixed `maintenance` `orphan_related_entries` to audit real journal/digest file targets instead of entity names.
+  - **Upgrade note (reader-first):** Older binaries enforce a closed digest frontmatter allowlist and will fail closed (`unexpected_fields`) on digests carrying `related_entries`. Upgrade all local `life-index` readers before enabling `digest link` or `digest write` with `related_entries`.
+
 ## [1.7.0] - 2026-12-19
 
 ### What users get

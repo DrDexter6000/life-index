@@ -59,7 +59,7 @@
    **`existing.problems` 或 `problems` 含 `conflict_scan_incomplete`（或
    `scan.complete == false`）时，这一天不处于可安全写入状态**：先把这些原因告诉用户
    （列出的目录读不出，工具无法确认当天是否已有 digest），不要写。
-3. **写正文**：只读 `fragments` 里的材料。引用规则见下一节。
+3. **写正文与备关联候选**：只读 `fragments` 里的材料（引用规则见下一节）。拟好当日元数据（`title` / `abstract` / `people` / `tags` / `topic` / `project`）后，可调用只读 `life-index digest candidates --data-file <draft.json> --json` 拿 Top 8 跨日志/跨整理稿候选，挑出 1–4 篇真正有叙事或主题呼应的放入 `related_entries`（宁缺毋滥，不要硬凑），随 `digest write` 一次落盘成 `revision 1`。
 4. **提交**：
 
    ```bash
@@ -91,7 +91,9 @@
    仍然成功，但 `write_outcome: "success_degraded"`，失败的记录带显式
    `recovery_strategy`（`life-index generate-index --rebuild` 或
    `life-index index-tree ensure --json`）——按提示补跑一次即可，绝不要重写 digest
-   本身。幂等重放（`deduplicated: true`）不做任何刷新。当日整理稿落盘后，按
+   本身。幂等重放（`deduplicated: true`）不做任何刷新。真实提交后还会非阻断同步派生
+   关系索引（`metadata_relations`），且 `related_entries` 采用三态保留语义（重写时省略
+   该键保留既有链接、传非空列表替换、传 `[]` 显式清空）。当日整理稿落盘后，按
    [Alfred role playbook](ALFRED_ROLE.md) 第 2 节执行常设文件轻扫（有实际变化才按对应
    playbook 更新，无变化直接跳过）。
 6. **失败就重来，不要绕过**：
@@ -169,6 +171,23 @@ marker_outside_quote`）；普通正文里的标记（例如指路用的引用�
 - **没有标记的块引用是普通 Markdown**：不检查、不会拒绝。写完后看 `digest write`
   响应里的 `unchecked_blockquotes`（每项一个 `body_line`），确认哪些块没有被当成
   引用检查——如果那本该是一句引用，补上标记再写一次。
+
+## 关联链接（逻辑双链：`related_entries` / `digest candidates` / `digest link`）
+
+day digest 与正式 `write` 日志在关系图谱层完全平权：单向声明 `related_entries`（最多 10 项，规范 `Journals/YYYY/MM/(life-index_...|digest_...).md`，禁自链、禁链当日已被覆盖的原始碎片，同日结构化日志允许互链），由可重建的 `entry_relations` 索引提供跨种类反向链接 `backlinked_by`。`related_entries` 是独立结构字段，**不要求 `written_by`**（早期无署名 10 字段旧稿同样可安全补链）。
+
+- **日常新写 digest（先落盘、再自然告知）**：拟好草稿元数据后跑 `life-index digest candidates --data-file <draft.json> --json`，按候选的 `entry_kind` 区分对象（`"journal"` → `journal get`，`"digest"` → `digest show`），精选强呼应条目直接写入 `digest write` 的 `related_entries`；晚间回顾顺带轻提关联了哪几篇，用户有异议时用 `digest link --remove` 撤掉。
+- **事后补链 / 拆链（零正文重写）**：
+  ```bash
+  life-index digest link --date YYYY-MM-DD --add Journals/2026/03/life-index_2026-03-09_001.md [--remove ...] [--expected-revision N --expected-file-sha256 <sha>] --json
+  ```
+  正文、`inputs`、`day_boundary` 与其他元数据一字节不动；旧版自动归档到 `.revisions/` 并生成 `revision_change_kind: "relation_only"` 新修订（若此前用户曾用 `reply_to` 回复旧修订，`digest show` 会客观显示该回复对应旧版本号，无需据此催用户重新回复）。集合无变化时幂等返回 `deduplicated: true`（不递增修订号，但会重试关系索引同步）。
+- **历史存量 digest 批量补链流程**：
+  1. 一次备料：`life-index digest candidates --all-missing --json`（只读、不建库，返回全部缺外链 digest 的身份/哈希与各自 Top 8 候选，不含正文）；
+  2. 逐篇语义精选：挑出 1–4 篇真正强呼应条目（无强相关或 `evidence_status == "insufficient_metadata"` 时直接留空，绝不硬凑）；
+  3. 逐篇落盘：`life-index digest link --date <D> --add <target...> --expected-revision <rev> --expected-file-sha256 <sha> --json`；
+  4. 收口复核：`life-index verify --json` 确认 `related_entries` 零断链。
+- **`digest show` 的反链口径**：`backlinked_by` 反映**当前现役归档**中指向本 digest 的所有日志与整理稿（`backlinked_by_scope: "current_live_sources"`）；若关系索引缺失或不可读，严格只读返回 `backlinked_by: null` 与 `relation_index_status: "missing" | "unavailable"`（绝不偷偷建库或伪装空数组）。
 
 ## 回复
 

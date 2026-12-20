@@ -810,7 +810,7 @@ note 区损坏的文件：`fragment note` 拒绝在其后追加（E0209），原
   `location`/`weather`/`project` 单行非空字符串，`topic`/`mood`/`tags`/`people`
   非空单行字符串列表，`topic` 每项属于 `VALID_TOPICS`；**携带任一字段时
   `written_by` 必填**），以及 1 个独立的可选结构关系字段 `related_entries`
-  （修订 21，待 Slices 1–3 落地：规范 `Journals/YYYY/MM/(life-index_...|digest_...).md`
+  （修订 21，已落地：规范 `Journals/YYYY/MM/(life-index_...|digest_...).md`
   单向出链列表，最多 10 项，禁自链、禁重复、禁指向 `.revisions/` 或已被覆盖的当日原始碎片，
   不强制要求 `written_by`；`digest write` 省略时保留既有链接、显式列表替换、显式 `[]` 清空并
   省略键，并可通过确定性仅改关系的 `digest link` 生成新修订）。上述 9 个描述字段是宿主署名的描述元数据，按存储原样作为**平铺的顶层键**
@@ -848,7 +848,7 @@ note 区损坏的文件：`fragment note` 拒绝在其后追加（E0209），原
   候选或 `pending_writes` 条目；它不被搜索（`journal_files` 的 kinds 规则与
   `is_live_fragment_path()` 准入谓词）。digest 的派生投影仅限 C3 现役日稿投影
   （下条）以及修订 21 批准的确定性关系图投影（`entry_relations` / `backlinked_by` 与跨种类共享
-  `related_candidates` 池，待 Slices 1–3 落地）；FTS5、per-fragment metadata cache 行、`content_term` 词表、entity 候选/
+  `related_candidates` 池，已落地）；FTS5、per-fragment metadata cache 行、`content_term` 词表、entity 候选/
   邻居、C8 原话与 `journal get/batch-get` 目标准入保持严格 fragment-only（零 digest 泄漏）；
   digest 的读取入口是 `digest show`，宿主绝不用 `journal get/batch-get` 读 digest。
 - **C3 现役日稿投影（修订 19，M3 Slice B 已落地）**：现役、结构有效的 day digest

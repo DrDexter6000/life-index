@@ -202,8 +202,8 @@ life-index fragment add --data '{"text":"用户刚说的话，一字不改"}'
 
 **触发条件按「高频记录热路径卡」正交分流（完整判尺见 [Alfred role playbook](references/ALFRED_ROLE.md) 第 3 节）；本节只管 `write` 工具执行规则（历史补记时 `date` 传目标历史日期 `YYYY-MM-DD`，工具自动归档至对应历史月份目录与附件目录）。**
 
-1. **解析意图**：title, content, date, topic；**提取元数据**：mood(1-3个)、tags、people、project（提取不到传空值如 `"people": []`）；**撰写摘要**：abstract ≤100字
-2. **调用工具**：`write` 包含所有必填字段（title/content/date/abstract/topic/mood/tags 必须有值）；完整字段表与类型运行 `life-index write --help` 查看；payload 很长时用 `--data @entry.json` 或 `--data-file <file>`（`write` / `search` / `timeline` 均支持 `--json` 输出稳定 envelope）
+1. **解析意图与主动关联**：title, content, date, topic；**提取元数据**：mood(1-3个)、tags（用到复合热词如 `低熵体` 时顺手保留上位母题词如 `熵`）、people、project（提取不到传空值如 `"people": []`）；**撰写摘要**：abstract ≤100字；撰写跨时间线思考类日志时，除用户明确点名的线索外，顺手对 1–2 个核心意象/主题词跑一次 `search`（`compact: true`），把强相关的跨月旧文或日整理稿直接带入 `related_entries`
+2. **调用工具**：`write` 包含所有必填字段（title/content/date/abstract/topic/mood/tags 必须有值）；完整字段表与类型运行 `life-index write --help` 查看；payload 很长时用 `--data @entry.json` 或 `--data-file <file>`（`write` / `search` / `timeline` 均支持 `--json` 输出稳定 envelope）；`related_candidates` 同时涵盖正式日志与日整理稿，按 `entry_kind` 解引用（`"journal"` → `journal get`，`"digest"` → `digest show`）
 3. **地点/天气/时间**：用户正文或照片中已明确提及的日期、具体小地点（区县/古镇/景点/地标）与天气感受均属用户明示事实，必须按 [WEATHER_FLOW.md](references/WEATHER_FLOW.md) 第一层 SOP 提取——具体小地点必保留并据常识补全 `<城市>, <国家>`（绝不粗化删掉小地点）；正文写明天气时阴晴以用户为准并归一化为标准天气词，同时照常查接口补齐气温（绝不用接口阴晴覆盖用户体感）。无正文地点线索时按 `当次/设备地点 → user_profile.md 常驻城市 → 省略交由 Core 回退` 顺序处理；trim 后非空参数为权威值，正文 marker 行保持普通原文
 4. **检查确认（Save-First 条件位）**：`confirmation.persisted: true` 即已保存，先告诉用户"已保存"；`needs_confirmation` 为 `false`（地点与天气均为用户明示、无候选关联）→ 干净收尾；为 `true` → 按上方「天气与地点确认」第 3/4 条展示 `confirmation_message`（默认值无需回复、候选关联仅 opt-in）
 5. **澄清规则**：分不清"新写一篇"还是"修改已有日志"，或无法负责任地构造最小可写 payload → 先澄清，不得把缺失的用户意图留给工具运行时"猜"

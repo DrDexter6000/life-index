@@ -1381,6 +1381,8 @@ life-index digest write --data -            # JSON on stdin
 life-index digest write --data @file        # '@' 前缀，与 fragment 相同的加载器
 life-index digest show --date YYYY-MM-DD [--revision N]
 life-index digest show --id <32 lowercase hex> [--revision N]
+life-index digest link --date YYYY-MM-DD [--add PATH ...] [--remove PATH ...] [--expected-revision N] [--expected-file-sha256 SHA]
+life-index digest candidates (--date YYYY-MM-DD | --data '<json>' | --data-file <path> | --all-missing) [--limit N]
 python -m tools digest prepare --date 2026-03-07
 ```
 
@@ -1393,12 +1395,12 @@ python -m tools digest prepare --date 2026-03-07
 （*Day attribution and ordering*、*Digest stored form*、*Digest quote grammar*、
 *Digest staleness on read*、*每种类的必需字段*），本节只写命令契约。
 
-四个命令都只在 stdout 打印**一个** JSON 对象并以 `0`（成功）/`1`（拒绝）退出；
+六个子命令都只在 stdout 打印**一个** JSON 对象并以 `0`（成功）/`1`（拒绝）退出；
 成功 envelope 与错误 envelope 都带 `schema_version: "m16.digest.v1"`。控制台编码
 无法表示输出内容时（例如 Windows 的 GBK 无法表示 `〔` `〕` 或中文正文），
 JSON 以 `ensure_ascii=True` 重新序列化，stdout 因此始终可直接解析。
 
-`prepare` / `show` / `pending` 都是**只读**命令：不取锁、不写文件、不创建任何目录。
+`prepare` / `show` / `pending` / `candidates` 都是**只读**命令：不取锁、不写文件、不创建任何目录或 SQLite 文件。
 
 `digest write --data -` 读的是 stdin 的**字节**并按 UTF-8 解码（管线里的 payload 是
 UTF-8，不用控制台代码页）；不是合法 UTF-8 时以 `E0001` 拒绝，绝不按 GBK 猜。
@@ -1899,6 +1901,8 @@ fingerprint）、已存的历史修订清单、正文里声明的引用及其现
   `topic`/`mood`/`tags`/`people` 中出现的键，按存储原样返回，未存的键省略，没有
   描述字段时为 `{}`）：历史修订返回**它自己那一版**的元数据，旧值不因新修订覆盖而
   丢失。
+- `digest.related_entries` — 所选修订存储的结构化外链列表（无则为空数组）。
+- `backlinked_by` / `backlinked_by_scope` / `relation_index_status` — 严格只读查询 `entry_relations` 得到的当前现役反链来源列表（`backlinked_by_scope: "current_live_sources"`，含日志与日整理稿）；当关系索引不存在或不可读时返回 `backlinked_by: null` 与 `relation_index_status: "missing" | "unavailable"`，绝不创建目录或数据库。
 - `revisions` — 已存的历史修订（`list_digest_revisions` 的结果，按修订号排序；
   不含现役文件）。每项带自己的 `file_sha256` 与结构问题。**同一个修订号被两个文件
   声明时**，两项都带上 `{"kind": "duplicate_revision", "revision": N, "rel_paths":
@@ -1936,6 +1940,21 @@ fingerprint）、已存的历史修订清单、正文里声明的引用及其现
 | `--revision N` 没有存过 | E0907 | `{"date"｜"id": …, "revision": N, "revisions_available": [...]}` |
 | `--revision N` 被两个已存文件同时声明 | E0905 | `{"path", "problems": [{"kind": "duplicate_revision", "revision": N, "rel_paths": ["…", "…"]}]}`（不取舍） |
 | 选中的 digest 文件（或其历史修订）不是可读 day digest | E0905 | `{"path", "problems": [...]}`（问题 `kind` 同 `write`；含其存储 `day_boundary` 不是规范 `HH:MM` 的情形） |
+
+### `digest link`
+
+对已存在的现役有效 day digest 做轻量、确定性的仅改关系修订（在 journals 锁内）：只更新 `revision`、`written_at` 与 `related_entries`，原样保留 `body` 字节、`inputs`、`day_boundary`、`written_by`、全部描述字段及 `schema_version`，旧版原字节归档至 `.revisions/`。允许 `stale`、`04:00` 遗留日界及无 `written_by` 的 10 字段旧稿补链。
+
+- 参数：`--date YYYY-MM-DD`（必填）、`--add PATH ...` / `--remove PATH ...`（至少提供一个；同一路径不可同时出现；`--add` 须为磁盘存在的规范日志/digest 路径且非自链/非已覆盖当日原始碎片；`--remove` 允许清理断链）、可选乐观并发前置条件 `--expected-revision N` / `--expected-file-sha256 SHA`。
+- 上限与幂等：最终列表上限 10 项，超出直接 `E0001` 拒绝（绝不静默截断）；删除最后一项时从 YAML 省略 `related_entries` 键；集合无变化返回 `deduplicated: true`、`revision_change_kind: "none"`（不递增修订号，但仍会重试 `metadata_relations` 投影）；真实修改返回 `revision_change_kind: "relation_only"` 并执行 `legacy_indices`、`index_b`、`metadata_relations` 三路非阻断 `post_commit` 刷新。
+
+### `digest candidates`
+
+严格只读的跨种类关联候选备料命令（零写盘、零建目录、零建 SQLite），候选池同时覆盖正式日志与现役有效 day digest，并自动折叠已被现役 digest 严格覆盖的原始碎片（保留同日结构化 `write` 日志）。三选一模式（默认 `--limit 8`，范围 `1..50`）：
+
+- `--date YYYY-MM-DD`：为指定现役 digest 生成候选及乐观并发身份（`id` / `revision` / `file_sha256`）。
+- `--data '<json>'` / `--data-file <path>`：写新 digest 前按草稿元数据（`date` 必填，可选 `title`/`abstract`/`topic`/`people`/`project`/`tags`/`related_entries`）预查候选。
+- `--all-missing`：一次性返回所有尚未填写 `related_entries` 的现役 digest 的紧凑身份与各自候选列表（不含正文与全量 `inputs`），供宿主批量补链。
 
 ### `show` 不做什么
 
@@ -5840,7 +5859,7 @@ life-index maintenance proposal validate --file proposal.json --json [--data-dir
 |------|------|-----------|
 | `index_freshness` | FTS index health and freshness | `index --check --json` |
 | `entity_audit` | Entity graph quality audit (duplicates, pending candidates, incomplete relationships) | `entity --audit` |
-| `orphan_related_entries` | Journal `related_entries` referencing unknown entities | Read-only file inspection |
+| `orphan_related_entries` | Fragments and day digests with broken or invalid `related_entries` target paths | Read-only shared relation audit (`audit_related_entries`) |
 | `search_eval_smoke` | Minimal ablation eval smoke test (3 queries) | `entity-graph-eval --queries <fixture>` |
 | `backup_verification` | Backup catalog accessibility check (0 backups → `needs-user-action`; >0 backups → `pass`; restore/recovery is not verified) | `backup --list --dest <path>` |
 | `candidate_edges` | Candidate relationship edges report | `entity --candidate-edges` |
