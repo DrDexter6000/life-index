@@ -31,9 +31,9 @@ RATIFIED_CORE_DOMAINS = (
     ("C8", "User-owned standing documents"),
 )
 EXPECTED_CHARTER_METADATA = {
-    "版本": "v1.20.0",
-    "批准日期": "2026-12-18",
-    "修订次数": "20",
+    "版本": "v1.21.0",
+    "批准日期": "2026-12-20",
+    "修订次数": "21",
 }
 EXPECTED_CHARTER_DATA_SOVEREIGNTY_RULE_BLOCK = "\n".join(
     (
@@ -273,15 +273,23 @@ EXPECTED_CORE_ADMISSION_DOMAINS = "\n".join(
         "  `people` — including proposed `mood` under `written_by`). Core validates",
         "  their closed shape, stores and reads them verbatim, and preserves prior",
         "  values in `.revisions/`; Core never infers, edits, or owns those",
-        "  interpretations.",
+        "  interpretations. A day digest may also carry optional structural",
+        "  `related_entries` (one-way canonical journal/digest target links, independent",
+        "  of the 9 descriptive fields and not requiring `written_by`, preserved across",
+        "  `digest write` rewrites unless explicitly replaced or cleared, and updatable",
+        "  via deterministic relation-only `digest link` revisions with prior bytes",
+        "  preserved in `.revisions/`).",
         "- C3 may deterministically project the stored descriptive fields of a current,",
         "  structurally valid day digest into rebuildable navigation and generated time",
         "  indexes (`Index B` and monthly/yearly indexes) as attributed digest pointers",
-        "  counted separately from journal entries. A digest never enters FTS5,",
-        "  per-fragment metadata cache, `content_term` vocabularies, entity",
-        "  candidates/neighbors, C8 verbatim evidence, or `journal get/batch-get`",
-        "  (digests are read via `digest show`). Digest staleness remains computed on",
-        "  read and is never materialized into indexes.",
+        "  counted separately from journal entries, and may deterministically project",
+        "  its `related_entries` into the rebuildable relation graph (`entry_relations`",
+        "  / `backlinked_by`) and shared cross-kind `related_candidates` pool. A digest",
+        "  never enters FTS5, per-fragment metadata cache rows, `content_term`",
+        "  vocabularies, entity candidates/neighbors, C8 verbatim evidence, or",
+        "  `journal get/batch-get` target admission (digests are read via `digest show`).",
+        "  Digest staleness remains computed on read and is never materialized into",
+        "  indexes.",
         "- C8 covers plain-text documents that the user owns and that must outlive any",
         "  runtime or module. Core reads and writes them, verifies that quoted user words",
         "  exist in the cited fragment, and keeps their versions; it performs no",
@@ -576,9 +584,9 @@ def test_charter_header_records_latest_owner_ratification() -> None:
     assert "31-route" not in charter
 
     latest_revision = _charter_metadata_value(charter, "最近修订")
-    assert latest_revision.startswith("2026-12-18")
-    assert "Delegated Human Edit" in latest_revision
-    assert "Direct-Edit SOP" in latest_revision
+    assert latest_revision.startswith("2026-12-20")
+    assert "related_entries" in latest_revision
+    assert "digest link" in latest_revision
     assert "docs/CHARTER_AMENDMENTS.md" in latest_revision
     assert "owner" in latest_revision.casefold()
 
@@ -649,6 +657,7 @@ def test_charter_records_structured_input_authority_and_substantive_gate() -> No
         "*修订 18：2026-12-14",
         "*修订 19：2026-12-15",
         "*修订 20：2026-12-18",
+        "*修订 21：2026-12-20",
     ):
         assert rev in amendments
 
@@ -787,6 +796,26 @@ def test_admission_block_records_single_source_pointers_gate_record() -> None:
         "Irreversible deletion risk",
     ):
         assert objection in rev20_flat
+
+    # Revision 21 approves C1/C3 day-digest structural related_entries and relation-graph parity.
+    rev21_heading = (
+        "**Substantive-gate ratification record "
+        "(C1/C3 day-digest structural `related_entries` and relation-graph parity)**:"
+    )
+    assert amendments.count(rev21_heading) == 1
+    rev21_record = amendments[amendments.index(rev21_heading) + len(rev21_heading) :]
+    for gate_record in (
+        "**Current rule**:",
+        "**Target rule**:",
+        "**Triggering real scenario and evidence**:",
+        "**Executed deterministic verification**:",
+        "**Rationale**:",
+        "**Opposition addressed**:",
+        "**Impact**:",
+        "**Rollback**:",
+        "**Human Owner ack**: COMPLETE — 2026-12-20",
+    ):
+        assert gate_record in rev21_record
 
 
 def test_charter_records_bounded_delegated_human_edit_exception() -> None:

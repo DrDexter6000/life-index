@@ -1,12 +1,12 @@
 # Life Index Charter | 生命索引宪章
 
-> **版本**：v1.20.0
-> **批准日期**：2026-12-18
+> **版本**：v1.21.0
+> **批准日期**：2026-12-20
 > **批准人**：Life Index Developer
 > **下次评审**：随项目开发节奏触发（见 §5.1）
-> **修订次数**：20
-> **最近修订**：2026-12-18 — Owner approved bounded Delegated Human Edit (Break-Glass Direct-Edit SOP) exception under §1.3/§1.5/§2.2/§4.1 for low-frequency long-tail L1 data repairs explicitly authorized by the user, gated by pre-edit .trash snapshot, blacklist protection, zero physical deletion, and mandatory post-edit index + verify reconciliation with rollback; see docs/CHARTER_AMENDMENTS.md
-> **历史修订**：完整修订 1–20 流水与历次 §5.2 审批档案见 [docs/CHARTER_AMENDMENTS.md](./docs/CHARTER_AMENDMENTS.md)
+> **修订次数**：21
+> **最近修订**：2026-12-20 — Owner approved C1/C3 scope notes for day-digest structural `related_entries` (independent of descriptive fields and `written_by`, with `digest link` relation-only revision and three-state preservation on `digest write`) and deterministic relation-graph projection (`entry_relations` / `backlinked_by` and shared cross-kind `related_candidates`), while maintaining strict isolation from FTS5, per-fragment metadata cache rows, `content_term`, entity candidates/neighbors, C8 verbatim evidence, and `journal get/batch-get` target admission; see docs/CHARTER_AMENDMENTS.md
+> **历史修订**：完整修订 1–21 流水与历次 §5.2 审批档案见 [docs/CHARTER_AMENDMENTS.md](./docs/CHARTER_AMENDMENTS.md)
 
 ---
 
@@ -325,15 +325,23 @@ Every added Core domain requires new Human Owner substantive approval.
   `people` — including proposed `mood` under `written_by`). Core validates
   their closed shape, stores and reads them verbatim, and preserves prior
   values in `.revisions/`; Core never infers, edits, or owns those
-  interpretations.
+  interpretations. A day digest may also carry optional structural
+  `related_entries` (one-way canonical journal/digest target links, independent
+  of the 9 descriptive fields and not requiring `written_by`, preserved across
+  `digest write` rewrites unless explicitly replaced or cleared, and updatable
+  via deterministic relation-only `digest link` revisions with prior bytes
+  preserved in `.revisions/`).
 - C3 may deterministically project the stored descriptive fields of a current,
   structurally valid day digest into rebuildable navigation and generated time
   indexes (`Index B` and monthly/yearly indexes) as attributed digest pointers
-  counted separately from journal entries. A digest never enters FTS5,
-  per-fragment metadata cache, `content_term` vocabularies, entity
-  candidates/neighbors, C8 verbatim evidence, or `journal get/batch-get`
-  (digests are read via `digest show`). Digest staleness remains computed on
-  read and is never materialized into indexes.
+  counted separately from journal entries, and may deterministically project
+  its `related_entries` into the rebuildable relation graph (`entry_relations`
+  / `backlinked_by`) and shared cross-kind `related_candidates` pool. A digest
+  never enters FTS5, per-fragment metadata cache rows, `content_term`
+  vocabularies, entity candidates/neighbors, C8 verbatim evidence, or
+  `journal get/batch-get` target admission (digests are read via `digest show`).
+  Digest staleness remains computed on read and is never materialized into
+  indexes.
 - C8 covers plain-text documents that the user owns and that must outlive any
   runtime or module. Core reads and writes them, verifies that quoted user words
   exist in the cited fragment, and keeps their versions; it performs no

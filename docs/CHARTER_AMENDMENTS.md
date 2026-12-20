@@ -5,7 +5,7 @@
 
 ---
 
-## 一、修订总览（修订 1–20）
+## 一、修订总览（修订 1–21）
 
 *本宪章首次批准于 Round 17 · Task 1*
 *修订 1：Round 17 Phase 6-B — §4.5 搜索性能 SLO（2026-05-01）*
@@ -28,6 +28,7 @@
 *修订 18：2026-12-14 — Owner 批准将 `user_profile.md` 列入 §1.10 C8 用户拥有的常设文档清单（`docs/ARCHITECTURE.md` §4.1，标记“已批准，待实现”），定位为带参考条目上限与运行时双向指针感知的独立用户画像文档；不修改任何 §5.3 保护条款，也不在本修订中落实现*
 *修订 19：2026-12-15 — Owner 批准增补 §1.10 C1 / C3 范围说明：允许日整理稿（day digest）携带可选的、由宿主撰写并署名的日级描述元数据（含 `written_by` 下的 `mood` 提议），并允许 C3 将现役有效日稿确定性投影进可重建的 Index B 导航树（含 `entry_count` / `digest_count` / `day_count`）与人类月/年索引（独立计数、独立指针），同时严格维持 FTS5、`content_term`、实体候选/邻居、C8 原话与 `journal get/batch-get` 的零进入隔离；不弱化任何 §5.3 保护条款，本修订仅落条文，待 M3 实施*
 *修订 20：2026-12-18 — Owner 批准在 §1.3 / §1.5 / §2.2 / §4.1 增设严格受限的 Delegated Human Edit（Break-Glass Direct-Edit SOP）例外：仅现有 CLI 明确未覆盖的低频长尾 L1 数据修复/批改且经用户当轮明确点名或确认授权时，宿主 Agent 可充当用户双手机械直改，受前置 `.trash/direct-edit/<timestamp>/` 快照、黑名单文件禁改、零物理删除、改后强制 `life-index index` + `life-index verify --json` 与新增异常字节级回滚约束；日常读写、CLI 报错与常规路径严禁借道，不弱化任何 §5.3 保护条款*
+*修订 21：2026-12-20 — Owner 批准增补 §1.10 C1 / C3 范围说明：允许日整理稿（day digest）携带独立于 9 项描述元数据的可选结构关系字段 `related_entries`（不要求 `written_by`，`digest write` 默认三态保留，并支持确定性仅改关系的 `digest link` 修订与 `.revisions/` 留痕），并允许 C3 将现役有效日稿投影进可重建关系图（`entry_relations` / `backlinked_by`）及跨种类共享候选推荐池（`related_candidates`），同时继续严格维持 FTS5、per-fragment metadata cache 行、`content_term`、实体候选/邻居、C8 原话与 `journal get/batch-get` 目标准入的零泄漏隔离；不弱化任何 §5.3 保护条款*
 
 ---
 
@@ -468,3 +469,72 @@ This ratification lands D0 Charter authority only. It does not implement #163,
   strictly bounded Dual-Track model (Delegated Human Edit / Break-Glass
   Direct-Edit SOP) in writing during the conversation on 2026-12-18. The
   decision is the Owner's own; only the transcription was done by the agent.
+
+### 修订 21 · C1/C3 日整理稿逻辑双链与共享候选推荐（2026-12-20）
+
+**Substantive-gate ratification record (C1/C3 day-digest structural `related_entries` and relation-graph parity)**:
+
+- **Current rule**: Under `CHARTER.md` v1.20.0 §1.10 (Revision 19), a day digest
+  carries a closed key set (10 core keys plus 9 optional `written_by`-attributed
+  descriptive fields) without `related_entries`, and C3 projects admitted day
+  digests only into Index B and monthly/yearly indexes. Derived backlinks
+  (`entry_relations` / `backlinked_by`) and `related_candidates` cover journal
+  entries only, leaving day digests disconnected from the archive's link graph.
+- **Target rule**: Under C1, add optional structural `related_entries` (one-way
+  canonical journal/digest links, independent of the 9 descriptive fields and
+  not requiring `written_by`, three-state preserved on `digest write`, and
+  updatable via deterministic relation-only `digest link` revisions preserving
+  prior bytes in `.revisions/`). Under C3, allow deterministic projection of
+  admitted live day digests into the rebuildable `entry_relations` /
+  `backlinked_by` graph and the shared cross-kind `related_candidates` pool
+  (folding only digest-covered raw fragments while preserving same-day
+  structured journals). Strictly preserve isolation of digests from FTS5,
+  per-fragment `metadata_cache` rows, `content_term` vocabularies, entity
+  candidates/neighbors (including filtering digest targets out of journal
+  `related_entries` entity edge extraction), C8 verbatim evidence, and
+  `journal get/batch-get` target admission.
+- **Triggering real scenario and evidence**: After M3 promoted day digests into
+  first-class daily narrative records with full day-level metadata, real usage
+  exposed a link-graph gap: all existing day digests had zero outgoing or
+  incoming links, journals could neither link/discover digests nor see digest
+  backlinks, and cross-month conceptual journals (e.g., single-character or
+  compound-tag themes) were crowded out of `related_candidates` by weak
+  `same_topic + close_in_time` ties.
+- **Executed deterministic verification**: `tests/contract/test_platform_ssot_absorption.py`
+  and `.github/scripts/check_doc_sync.py` verify the governance commit; full
+  implementation, unit/contract tests, and dual-platform `scripts/gate.py`
+  follow in Slices 1–3.
+- **Rationale**: Achieve relation-graph parity between structured journals and
+  day digests under the existing one-way declaration + derived reverse-index
+  architecture (zero ripple writes to historical files, zero new top-level CLI
+  commands, zero MCP surface expansion) while keeping verbatim user-word
+  evidence and digest snapshot/revision guards uncompromised.
+- **Opposition addressed**: (1) "Relation projection could leak AI-authored
+  digest prose into FTS5 search, entity extraction, or verbatim quotes."
+  Addressed by projecting only canonical `related_entries` paths into
+  `entry_relations` and metadata-only entries into `related_candidates`,
+  filtering digest targets out of `entity/candidate_edges.py`, and keeping
+  digests strictly excluded from FTS5, `metadata_cache` rows, `content_term`,
+  and `journal get/batch-get`. (2) "Requiring `written_by` on `related_entries`
+  would block backfilling legacy 10-field digests or force false body
+  attribution, while full-replace `digest write` could silently erase links."
+  Addressed by defining `related_entries` as an independent structural relation
+  field not requiring `written_by` and using three-state preservation on
+  `digest write`. (3) "Older binaries enforce a closed digest key set and fail
+  closed with `unexpected_fields` on digests carrying `related_entries`."
+  Addressed as safe fail-closed rejection with zero data loss; release notes
+  require upgrading readers before writing digest links.
+- **Impact**: `CHARTER.md` (v1.20.0 → v1.21.0, revision 21; C1/C3 scope notes
+  only, zero weakening of §5.3-protected clauses), `docs/CHARTER_AMENDMENTS.md`,
+  `docs/ARCHITECTURE.md` (§4.8 target note marked pending Slices 1–3), and
+  `tests/contract/test_platform_ssot_absorption.py`. Runtime code lands in
+  Slices 1–3.
+- **Rollback**: `git revert` restores `CHARTER.md` v1.20.0 and prior docs with
+  zero data impact.
+- **Human Owner ack**: COMPLETE — 2026-12-20; the Human Owner explicitly
+  approved the converged Astra + Kimi review architecture (C1/C3 scope notes
+  for day-digest `related_entries`, independent structural relation field
+  allowing legacy unattributed digest backfill, `digest link` / `digest
+  candidates`, and relation-graph parity with preserved FTS5/edit isolation)
+  in writing on 2026-12-20. The decision is the Owner's own; only the
+  transcription was done by the agent.
