@@ -125,7 +125,8 @@ class TestVerifyCommand:
         assert result["success"] is True
         assert result["issues_count"] == 0
         # frontmatter, required fields, FTS, attachments, by-topic, entry ids,
-        # day digests, the steward document, the user profile document
+        # day digests, related_entries targets, the steward document, the
+        # user profile document
         assert [c["name"] for c in result["checks"]] == [
             "frontmatter_valid",
             "required_fields",
@@ -134,6 +135,7 @@ class TestVerifyCommand:
             "topic_consistency",
             "entry_ids",
             "digest_files",
+            "related_entries",
             "steward_file",
             "user_profile_file",
         ]
@@ -1079,3 +1081,165 @@ class TestVerifyDigests:
         assert _check(result, "topic_consistency")["status"] == "ok"
         assert _check(result, "digest_files")["status"] == "ok"
         assert result["success"] is True
+
+
+class TestVerifyRelatedEntries:
+    """The shared related_entries relation-target check (Slice 3A).
+
+    Source-aware: fragments and day digests both carry ``related_entries``,
+    and every target must be a canonical live file inside the archive.
+    """
+
+    def _write_digest_file(
+        self,
+        journals_dir: Path,
+        *,
+        day: str,
+        related: list[str] | None = None,
+    ) -> Path:
+        """A structurally valid handcrafted day digest (passes digest_files)."""
+        target = journals_dir / day[:4] / day[5:7] / f"digest_{day}.md"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        lines = [
+            'kind: "digest"',
+            'level: "day"',
+            'id: "' + "d" * 32 + '"',
+            "revision: 1",
+            "schema_version: 3",
+            f'date: "{day}"',
+            'day_boundary: "04:00"',
+            "inputs: []",
+            'written_at: "2026-03-08T01:00:00+00:00"',
+        ]
+        if related is not None:
+            items = ", ".join(f'"{item}"' for item in related)
+            lines.append(f"related_entries: [{items}]")
+        target.write_text(
+            "---\n" + "\n".join(lines) + "\n---\n\ndigest body\n", encoding="utf-8"
+        )
+        return target
+
+    def test_valid_journal_and_digest_links_are_not_issues(
+        self, verify_paths: dict[str, Path]
+    ) -> None:
+        """A fragment→digest and a digest→fragment link both verify clean."""
+        fragment = _write_journal(
+            verify_paths["journals_dir"],
+            year="2026",
+            month="03",
+            filename="life-index_2026-03-07_001.md",
+            frontmatter=(
+                'title: "A"\ndate: 2026-03-07\n'
+                'related_entries: ["Journals/2026/03/digest_2026-03-07.md"]'
+            ),
+            body="Body A",
+        )
+        self._write_digest_file(
+            verify_paths["journals_dir"],
+            day="2026-03-07",
+            related=["Journals/2026/03/life-index_2026-03-07_001.md"],
+        )
+        _create_fts_db(
+            verify_paths["base_dir"],
+            [_rel_path(verify_paths["base_dir"], fragment)],
+        )
+
+        result = run_verify()
+        check = _check(result, "related_entries")
+
+        assert check["status"] == "ok"
+        assert check["count"] == 0
+        assert check["issues"] == []
+        assert _check(result, "digest_files")["status"] == "ok"
+        assert result["success"] is True
+
+    def test_dangling_target_is_a_warning(
+        self, verify_paths: dict[str, Path]
+    ) -> None:
+        missing = "Journals/2026/03/digest_2026-03-09.md"
+        _write_journal(
+            verify_paths["journals_dir"],
+            year="2026",
+            month="04",
+            filename="life-index_2026-04-03_001.md",
+            frontmatter=f'title: "A"\ndate: 2026-04-03\nrelated_entries: ["{missing}"]',
+            body="Body",
+        )
+
+        result = run_verify()
+        check = _check(result, "related_entries")
+
+        assert check["status"] == "warning"
+        assert check["issues"] == [
+            "Journals/2026/04/life-index_2026-04-03_001.md: "
+            f"related_entries missing_target -> {missing}"
+        ]
+        assert result["success"] is False
+
+    def test_digest_self_link_is_a_warning(self, verify_paths: dict[str, Path]) -> None:
+        self_path = "Journals/2026/03/digest_2026-03-07.md"
+        self._write_digest_file(
+            verify_paths["journals_dir"],
+            day="2026-03-07",
+            related=[self_path],
+        )
+
+        result = run_verify()
+        check = _check(result, "related_entries")
+
+        assert check["status"] == "warning"
+        assert check["issues"] == [
+            f"{self_path}: related_entries self_link -> {self_path}"
+        ]
+        assert result["success"] is False
+
+    def test_revisions_target_is_an_invalid_target(
+        self, verify_paths: dict[str, Path]
+    ) -> None:
+        stored = "Journals/2026/03/.revisions/digest_2026-03-07.md"
+        self._write_digest_file(
+            verify_paths["journals_dir"],
+            day="2026-03-07",
+            related=[stored],
+        )
+        # Make the stored revision physically exist: it still is not a live
+        # relation target, because the canonical shape refuses the segment.
+        (verify_paths["journals_dir"] / "2026" / "03" / ".revisions").mkdir(
+            parents=True, exist_ok=True
+        )
+        revision = (
+            verify_paths["journals_dir"]
+            / "2026"
+            / "03"
+            / ".revisions"
+            / "digest_2026-03-07.md"
+        )
+        revision.write_text("---\nkind: \"digest\"\n---\n\nstale\n", encoding="utf-8")
+
+        result = run_verify()
+        check = _check(result, "related_entries")
+
+        assert check["status"] == "warning"
+        assert check["issues"] == [
+            f"Journals/2026/03/digest_2026-03-07.md: related_entries invalid_target -> {stored}"
+        ]
+
+    def test_unreadable_file_is_reported_not_silently_green(
+        self, verify_paths: dict[str, Path]
+    ) -> None:
+        """A file the audit cannot read must fail the check, never pass it."""
+        target = verify_paths["journals_dir"] / "2026" / "04" / "life-index_2026-04-03_001.md"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(
+            b"---\ntitle: broken\ndate: 2026-04-03\nrelated_entries: []\n---\n\n\xff\xfe\n"
+        )
+
+        result = run_verify()
+        check = _check(result, "related_entries")
+
+        assert check["status"] == "warning"
+        assert check["issues"] == [
+            "Journals/2026/04/life-index_2026-04-03_001.md: "
+            "unreadable file during related_entries scan"
+        ]
+        assert result["success"] is False

@@ -484,6 +484,105 @@ class TestBackupVerificationBackupCounts:
         assert null_elem_res["status"] == "fail"
 
 
+# ── orphan_related_entries: shared relation-audit contract ──────────
+
+
+def _write_sandbox_journal(data_dir: Path, rel: str, related: list[str] | None) -> Path:
+    """One sandbox journal/digest file with an optional related_entries list."""
+    target = data_dir / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    lines = ['title: "F"', "date: 2026-03-07"]
+    if related is not None:
+        items = ", ".join(f'"{item}"' for item in related)
+        lines.append(f"related_entries: [{items}]")
+    target.write_text("---\n" + "\n".join(lines) + "\n---\n\nbody\n", encoding="utf-8")
+    return target
+
+
+class TestOrphanRelatedEntriesContract:
+    """The orphan check audits related_entries file paths, never entity names.
+
+    Delegated to the shared ``tools.lib.relation_audit`` audit: both journal
+    fragments and day digests are scanned, and a reference is judged by the
+    canonical live-file rule, not by ``entity_graph.yaml``.
+    """
+
+    def test_clean_bidirectional_links_pass_without_entity_graph(
+        self, tmp_path: Path
+    ) -> None:
+        from tools.maintenance import checks
+
+        fragment_rel = "Journals/2026/03/life-index_2026-03-07_001.md"
+        digest_rel = "Journals/2026/03/digest_2026-03-07.md"
+        _write_sandbox_journal(tmp_path, fragment_rel, [digest_rel])
+        _write_sandbox_journal(tmp_path, digest_rel, [fragment_rel])
+        assert not (tmp_path / "entity_graph.yaml").exists()
+
+        result = checks.check_orphan_related_entries(data_dir=str(tmp_path))
+
+        assert result["category"] == "orphan_related_entries"
+        assert result["status"] == "pass"
+        details = result["details"]
+        assert details["orphans_found"] == 0
+        assert details["scan_complete"] is True
+        assert details["journals_scanned"] == 1
+        assert details["digests_scanned"] == 1
+        assert details["files_scanned"] == 2
+
+    def test_broken_reference_reports_a_structured_orphan(self, tmp_path: Path) -> None:
+        from tools.maintenance import checks
+
+        missing = "Journals/2026/03/digest_2026-03-09.md"
+        _write_sandbox_journal(
+            tmp_path, "Journals/2026/03/life-index_2026-03-07_001.md", [missing]
+        )
+
+        result = checks.check_orphan_related_entries(data_dir=str(tmp_path))
+
+        assert result["status"] == "needs-user-action"
+        details = result["details"]
+        assert details["orphans_found"] == 1
+        assert details["scan_complete"] is True
+        orphan = details["orphans"][0]
+        assert set(orphan) == {"source_file", "source_kind", "target", "reason"}
+        assert orphan["target"] == missing
+        assert orphan["reason"] == "missing_target"
+        assert "1 broken or invalid related_entries reference(s)" in details["message"]
+
+    def test_entity_graph_names_are_never_compared(self, tmp_path: Path) -> None:
+        """``related_entries`` are file paths; a seeded graph must not flag them."""
+        from tools.maintenance import checks
+
+        (tmp_path / "entity_graph.yaml").write_text(
+            "entities:\n  - primary_name: work\n    aliases: []\n", encoding="utf-8"
+        )
+        fragment_rel = "Journals/2026/03/life-index_2026-03-07_001.md"
+        digest_rel = "Journals/2026/03/digest_2026-03-07.md"
+        _write_sandbox_journal(tmp_path, fragment_rel, [digest_rel])
+        _write_sandbox_journal(tmp_path, digest_rel, [fragment_rel])
+
+        result = checks.check_orphan_related_entries(data_dir=str(tmp_path))
+
+        assert result["status"] == "pass"
+
+    def test_orphan_check_is_read_only(self, tmp_path: Path) -> None:
+        """The check itself writes nothing (the CLI-level zero-write sibling)."""
+        from tools.maintenance import checks
+
+        _write_sandbox_journal(
+            tmp_path,
+            "Journals/2026/03/life-index_2026-03-07_001.md",
+            ["Journals/2026/03/digest_2026-03-09.md"],
+        )
+        before = _file_hashes(tmp_path)
+        assert len(before) > 0
+
+        result = checks.check_orphan_related_entries(data_dir=str(tmp_path))
+
+        assert result["status"] == "needs-user-action"
+        assert _file_hashes(tmp_path) == before
+
+
 # ── Data Doctor CLI surface additions ───────────────────────────────
 
 

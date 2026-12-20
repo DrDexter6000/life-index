@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from tools.lib.journal_files import iter_journal_files
+from tools.lib.relation_audit import audit_related_entries
 
 SCHEMA_VERSION = "m16.maintenance.v0"
 
@@ -238,100 +238,62 @@ def check_entity_audit(data_dir: str | None = None) -> dict[str, Any]:
 
 
 def check_orphan_related_entries(data_dir: str | None = None) -> dict[str, Any]:
-    """Scan journal frontmatter for related_entries not matching any entity.
+    """Scan fragments and day digests for broken ``related_entries`` targets.
 
-    This is a read-only inspection. It does NOT import tools.entity internals.
-    It reads entity_graph.yaml and journal files directly.
+    Read-only inspection, delegated to the shared
+    ``tools.lib.relation_audit.audit_related_entries`` audit. A
+    ``related_entries`` item is a canonical journal/digest file path — never
+    an entity name — so ``entity_graph.yaml`` is deliberately not consulted.
     """
     ddir = Path(_resolve_data_dir(data_dir))
-    graph_path = ddir / "entity_graph.yaml"
-    journals_dir = ddir / "Journals"
+    report = audit_related_entries(user_data_dir=ddir, journals_dir=ddir / "Journals")
 
-    # Load entity names from entity_graph.yaml
-    known_entities: set[str] = set()
-    if graph_path.exists():
-        try:
-            import yaml
-
-            with graph_path.open("r", encoding="utf-8") as f:
-                data = yaml.safe_load(f) or {}
-            for entity in data.get("entities", []):
-                primary = entity.get("primary_name", "")
-                if primary:
-                    known_entities.add(primary.lower())
-                for alias in entity.get("aliases", []):
-                    if alias:
-                        known_entities.add(alias.lower())
-        except Exception as e:
-            return _check_result(
-                "orphan_related_entries",
-                "fail",
-                {"error": f"Failed to parse entity_graph.yaml: {e}"},
-            )
-
-    if not known_entities:
+    if not report.complete:
         return _check_result(
             "orphan_related_entries",
-            "needs-user-action",
+            "fail",
             {
-                "message": "No entities in entity_graph.yaml — seed the graph first",
-                "entity_count": 0,
+                "error": "related_entries scan incomplete",
+                "scan_complete": False,
+                "unreadable_directories": list(report.unreadable_directories),
+                "unreadable_files": list(report.unreadable_files),
+                "files_scanned": report.files_scanned,
             },
         )
 
-    # Scan journal (fragment) files for related_entries
-    orphan_refs: list[dict[str, Any]] = []
-    journal_count = 0
-
-    if journals_dir.exists():
-        for md_file in iter_journal_files(journals_dir):
-            journal_count += 1
-            try:
-                import yaml
-
-                with md_file.open("r", encoding="utf-8") as f:
-                    content = f.read()
-
-                if content.startswith("---"):
-                    parts = content.split("---", 2)
-                    if len(parts) >= 3:
-                        frontmatter = yaml.safe_load(parts[1]) or {}
-                        related = frontmatter.get("related_entries", [])
-                        if isinstance(related, list):
-                            for ref in related:
-                                ref_str = str(ref).strip()
-                                if ref_str and ref_str.lower() not in known_entities:
-                                    orphan_refs.append(
-                                        {
-                                            "entry": ref_str,
-                                            "source_file": md_file.relative_to(
-                                                journals_dir
-                                            ).as_posix(),
-                                        }
-                                    )
-            except Exception:
-                continue  # Skip files that can't be parsed
-
-    if not orphan_refs:
+    if not report.issues:
         return _check_result(
             "orphan_related_entries",
             "pass",
             {
-                "journals_scanned": journal_count,
+                "journals_scanned": report.journals_scanned,
+                "digests_scanned": report.digests_scanned,
+                "files_scanned": report.files_scanned,
                 "orphans_found": 0,
-                "known_entities": len(known_entities),
+                "scan_complete": True,
             },
         )
 
+    orphans: list[dict[str, str]] = [
+        {
+            "source_file": issue.source_path,
+            "source_kind": issue.source_kind,
+            "target": issue.target,
+            "reason": issue.reason,
+        }
+        for issue in report.issues[:50]  # Limit to 50 to avoid huge output
+    ]
     return _check_result(
         "orphan_related_entries",
         "needs-user-action",
         {
-            "journals_scanned": journal_count,
-            "orphans_found": len(orphan_refs),
-            "known_entities": len(known_entities),
-            "orphans": orphan_refs[:50],  # Limit to 50 to avoid huge output
-            "message": f"{len(orphan_refs)} related_entries reference unknown entities",
+            "journals_scanned": report.journals_scanned,
+            "digests_scanned": report.digests_scanned,
+            "files_scanned": report.files_scanned,
+            "orphans_found": len(report.issues),
+            "orphans": orphans,
+            "scan_complete": True,
+            "message": f"{len(report.issues)} broken or invalid related_entries reference(s)",
         },
     )
 

@@ -26,6 +26,7 @@ from ..lib.journal_files import (
 )
 from ..lib.path_contract import build_journal_path_fields
 from ..lib.paths import get_by_topic_dir, get_journals_dir, get_user_data_dir
+from ..lib.relation_audit import audit_related_entries
 from ..digest.files import DigestFileReadError, read_digest_file
 from ..lib.c8_documents import C8_DOCUMENTS, DocumentSpec
 from ..steward.files import StewardFileReadError, read_steward_file
@@ -249,6 +250,38 @@ def _digest_problem_text(problems: Any) -> List[str]:
     return text
 
 
+def _related_entries_check() -> Dict[str, Any]:
+    """The shared related_entries relation-target check (fragments + day digests).
+
+    One issue per broken or invalid reference found by the shared audit
+    (``tools.lib.relation_audit``), formatted deterministically as
+    ``<source rel_path>: related_entries <reason> -> <target>``. An incomplete
+    scan — a directory that could not be listed, a file that could not be
+    read — is reported too, so a partial scan is never silently green. The
+    check is read-only: a broken reference is reported, never repaired.
+    """
+    check = CheckResult(name="related_entries", status="ok", count=0)
+    report = audit_related_entries(
+        user_data_dir=get_user_data_dir(),
+        journals_dir=get_journals_dir(),
+    )
+    for issue in report.issues:
+        check.count += 1
+        check.status = "warning"
+        check.issues.append(
+            f"{issue.source_path}: related_entries {issue.reason} -> {issue.target}"
+        )
+    for directory in report.unreadable_directories:
+        check.count += 1
+        check.status = "warning"
+        check.issues.append(f"{directory}: unreadable directory during related_entries scan")
+    for unreadable in report.unreadable_files:
+        check.count += 1
+        check.status = "warning"
+        check.issues.append(f"{unreadable}: unreadable file during related_entries scan")
+    return asdict(check)
+
+
 def _document_check(name: str, spec: DocumentSpec) -> tuple[Dict[str, Any], int]:
     """The steward-file structural check (rules: ARCHITECTURE, *Steward stored form*).
 
@@ -455,6 +488,11 @@ def run_verify() -> Dict[str, Any]:
     digest_check, total_digests = _digest_check()
     result["checks"].append(digest_check)
     result["total_digests"] = total_digests
+
+    # Check 6b: related_entries relation targets of fragments and digests
+    # (the shared source-aware audit; grouped right after the journal/digest
+    # file checks it extends)
+    result["checks"].append(_related_entries_check())
 
     # Check 7: the steward document (structure only; a hand edit is never an
     # issue, a missing file is the normal pre-first-write state)
