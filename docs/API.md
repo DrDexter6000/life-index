@@ -132,6 +132,7 @@ access, shell access, LLM/provider behavior, planning, or orchestration.
 | `search` | `read` | `false` | May refresh only `.index`, a rebuildable derived tree |
 | `attachment.inspect` | `read` | `true` | None; physically read-only EXIF/metadata probe over archived attachment refs, local files, or local directories (non-recursive batch) |
 | `fragment.add` | `write` | `false` | Canonical create-only fragment commit under `Journals/` plus optional staged local `attachments/` and best-effort write-through to rebuildable `.index`; never overwrites or deletes existing files |
+| `brief` | `read` | `true` | None; physically read-only briefing snapshot (`brief.v1`) over the standing documents, calendar facts, digest backlog status, the exact seven-day calendar window, archive activity, and prior-year on-this-day matches |
 
 The dispatcher validates structured parameters before Core and invokes the same
 canonical application functions used by the direct CLI.  It preserves the
@@ -142,9 +143,13 @@ through the same canonical fragment write, lock, staging, and index path as
 direct CLI and introduces zero parallel write semantics; it adds no network or
 LLM behavior. `search` does not mutate journals, frontmatter, attachments,
 entity graph, metadata cache, or search metrics through this channel.
+`brief` is physically read-only and performs no derived-state write: no locks,
+no writes, no directories, no subprocesses, and no scheduling or cadence
+policy fields (those belong to the Host Agent).
 The optional MCP projection derives its tool annotations from the same
 registry. `health` and `journal.get` declare `readOnlyHint=true`.
-`attachment.inspect` also declares `readOnlyHint=true`. `search` remains a logical `read`, but its MCP `readOnlyHint=false` honestly
+`attachment.inspect` also declares `readOnlyHint=true`. `brief` also declares
+`readOnlyHint=true`. `search` remains a logical `read`, but its MCP `readOnlyHint=false` honestly
 reflects that its only allowed effect is a refresh of rebuildable `.index` derived state. `fragment.add` remains a logical `write` with MCP `readOnlyHint=false`. Every method declares `destructiveHint=false` and `openWorldHint=false`;
 `idempotentHint` remains registry-specific.
 The validation-only tool-call trace remains available as external control
@@ -165,7 +170,8 @@ python -m tools.mcp_projection
 To remain compatible with host MCP clients enforcing the standard
 `^[a-zA-Z0-9_-]{1,64}$` tool-name rule, `tools.mcp_projection` projects
 canonical dotted method IDs 1:1 onto underscore MCP wire tool names
-(`health`, `search`, `journal_get`, `attachment_inspect`, `fragment_add`)
+(`health`, `search`, `journal_get`, `attachment_inspect`, `fragment_add`,
+`brief`)
 without duplicating dotted names. Incoming wire calls resolve back to the
 canonical `CAPABILITY_REGISTRY` method ID before validation and dispatch;
 structured `ToolError` JSON envelopes continue to report canonical dotted
@@ -1362,6 +1368,82 @@ content terms / `aggregate` 词条谓词索引原文 + 各 note 的 `text`（not
 metadata cache、on-this-day）只取原文；`fragment add` 去重只比较原文；entity 候
 选、`verify` 附件扫描、maintenance 链接审计只扫原文；`search --read-top` 的
 `full_content` 是原文、`notes` 与 `journal get` 相同；`backup` 保持字节复制不变。
+
+---
+
+## brief
+
+字段与错误码以命令自己的 `--help` 为准（`life-index brief --help`）；本节是对
+同一契约的展开说明。
+
+```bash
+life-index brief                          # session 视图（默认）
+life-index brief --view day --date 2026-12-20
+life-index brief --json                   # --json 为兼容 no-op（本命令只输出 JSON）
+python -m tools brief --view day
+```
+
+`brief` 一次给出**纯确定性事实**的会话/当日简报快照（`schema_version` 为
+`brief.v1`）：宿主 agent 用它做会话开场或当日概览；调度、沉默节律、建议动作
+等一切判断属于 Host Agent，本命令**绝不输出**任何策略字段
+（`should_knock` / `silence_cadence_hit` / `sunday_sweep` /
+`recommended_action` 均不存在）。
+
+**严格物理只读**：无锁、零写入、零目录创建、零派生索引刷新、零子进程——在
+不存在的 `LIFE_INDEX_DATA_DIR` 上运行 `brief` 后该目录仍然不存在。
+
+### 参数
+
+| Flag | 说明 |
+|---|---|
+| `--view session\|day` | 默认 `session`（常设文档会话快照）；`day` 为完整当日事实包 |
+| `--date YYYY-MM-DD` | 锚定日期；缺省为本地墙钟今天；非真实日历日返回 `E0001`、exit 1 |
+| `--json` | 兼容 no-op；输出恒为单个 JSON 对象，`success: true` exit 0、`success: false` exit 1 |
+
+### 输出结构（`brief.v1`）
+
+公共字段：`success`、`command`（`"brief"`）、`schema_version`、`view`、
+`as_of`（本地时间 ISO）、`date`（锚定日）、`timezone`（`±HH:MM`）、
+`steward`（`steward show --view session` 的完整 payload，仅去掉外层
+`success`）、`user_profile`（同上）。两路读取之一失败时返回结构化错误
+envelope（`success: false`，error 携带底层失败），绝不静默吞掉。
+
+`--view day` 额外携带：
+
+- **`calendar`**：`date` / `yesterday` / `weekday`（ISO 1=周一..7=周日）/
+  `weekday_name`（英文星期名）/ `is_sunday` —— 纯日历事实。
+- **`standing_ages`**：从 `steward.items` 的 `open` / `watch` 段与
+  `user_profile.items` 的 `focus` 段逐条给出
+  `{id, text, date, age_days, source_kind}`；`age_days = 锚定日 − 条目日期`
+  （按天），条目无合法 `YYYY-MM-DD` 日期时 `date` 与 `age_days` 均为 `null`。
+- **`digest_status`**：复用只读的 `digest pending` 扫描——
+  `today` / `yesterday` 各给 `{date, pending, stale, has_digest,
+  digest_revision, fragment_count}`（`has_digest`/`digest_revision` 来自该日
+  canonical `digest_YYYY-MM-DD.md` 的只读读取，`fragment_count` 为当日原始
+  碎片数）；`backlog_pending_count` 为准确的全库待写天数，
+  `backlog_pending_dates` 只回列其中**严格早于昨天**的日期（降序、最多 20 条
+  预览）；`stale_dates` 为全部过期整理稿日期（降序）；`scan_complete: false`
+  时如实给出 `scan_problems` / `unreadable_paths`，绝不把读不到的日期当作
+  空日期。
+- **`recent_7_days`**：精确的 `[锚定日−6 .. 锚定日]` 日历窗口，自动跨月/跨年
+  （如 `2026-01-03` 同时扫 `Journals/2025/12/` 与 `Journals/2026/01/`）；
+  只读扫描涉及的 1–2 个月目录，**不依赖 Index B 新鲜度、不写任何东西**；
+  同时计入碎片（`entry_kind: "fragment"`）、结构化日志（`"journal"`）与当日
+  已归档日整理稿（`"digest"`）；`entries` 按 `(date, rel_path)` 升序，每条含
+  `date` / `rel_path` / `entry_kind` / `title` / `display_label` / `topic` /
+  `mood` / `tags`；`months_scanned` 列出实际扫过的月份。
+- **`archive_activity`**：`last_entry_date`（`YYYY-MM-DD` | `null`）与
+  `days_since_last_journal`（int | `null`）锚定到 `--date`——**严格晚于锚定
+  日的条目一律忽略**，历史日期查询保持确定性；扫描不完整且锚定日当天没有
+  读到条目时 `days_since_last_journal` 如实为 `null`（不拿残缺扫描冒充天数）。
+- **`on_this_day`**：直接调用纯读取的 on-this-day reader
+  （`years_back=10`、`limit=5`），返回 `{total, matches}`。
+
+### 拒绝（exit 1，单个 JSON envelope）
+
+| 码 | 条件 |
+|---|---|
+| E0001 | `--view` 不是 `session` / `day`，或 `--date` 不是 `YYYY-MM-DD` 形式的真实日历日 |
 
 ---
 

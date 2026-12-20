@@ -27,6 +27,7 @@ EXPECTED_WIRE_NAMES = {
     "journal_get",
     "attachment_inspect",
     "fragment_add",
+    "brief",
 }
 WIRE_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 
@@ -172,6 +173,12 @@ def test_projection_exposes_only_registry_tools_with_registry_owned_metadata() -
             "idempotentHint": CAPABILITY_REGISTRY["fragment.add"].idempotent,
             "openWorldHint": False,
         },
+        "brief": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": CAPABILITY_REGISTRY["brief"].idempotent,
+            "openWorldHint": False,
+        },
     }
 
     assert set(tools) == EXPECTED_WIRE_NAMES
@@ -231,6 +238,17 @@ def test_projection_exposes_only_registry_tools_with_registry_owned_metadata() -
     ):
         assert optional_field not in fragment_schema["required"]
 
+    brief_capability = CAPABILITY_REGISTRY["brief"]
+    brief_schema = tools["brief"].inputSchema
+    brief_properties = brief_schema["properties"]
+    expected_brief_fields = {field.name: field for field in fields(brief_capability.params_type)}
+    assert set(brief_properties) == set(expected_brief_fields) == {"view", "date"}
+    for name, definition in expected_brief_fields.items():
+        assert brief_properties[name]["description"] == definition.metadata["description"]
+    assert brief_properties["view"]["default"] == "session"
+    assert brief_properties["date"]["default"] is None
+    assert brief_schema.get("required", []) == []
+
 
 @pytest.mark.usefixtures("optional_mcp_sdk")
 def test_mcp_wire_tool_names_are_exactly_the_projected_registry_ids() -> None:
@@ -251,7 +269,7 @@ def test_mcp_wire_tool_names_are_exactly_the_projected_registry_ids() -> None:
         assert WIRE_NAME_PATTERN.fullmatch(wire_name), wire_name
         assert "." not in wire_name
     # No dotted tool name is exposed alongside its wire name: the only registry
-    # ids that may appear verbatim are the two without a dot (health, search).
+    # ids that may appear verbatim are those without a dot (health, search, brief).
     dotted_registry_ids = {name for name in CAPABILITY_REGISTRY if "." in name}
     assert dotted_registry_ids == {"journal.get", "attachment.inspect", "fragment.add"}
     assert set(tools).isdisjoint(dotted_registry_ids)
@@ -263,6 +281,7 @@ def test_mcp_wire_tool_names_are_exactly_the_projected_registry_ids() -> None:
         "journal_get": "journal.get",
         "attachment_inspect": "attachment.inspect",
         "fragment_add": "fragment.add",
+        "brief": "brief",
     }
     # The mapping is 1:1 in both directions and derives from the registry ids.
     assert len(mapping) == len(CAPABILITY_REGISTRY)
@@ -604,6 +623,7 @@ def test_projection_has_no_resources_or_prompts() -> None:
         ("attachment_inspect", "attachment.inspect", {"paths": ["a.jpg"]}),
         ("fragment_add", "fragment.add", {"text": "hello"}),
         ("search", "search", {"query": "needle"}),
+        ("brief", "brief", {"view": "day", "date": "2026-05-28"}),
     ],
 )
 @pytest.mark.usefixtures("optional_mcp_sdk")

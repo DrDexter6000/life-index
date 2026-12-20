@@ -42,6 +42,7 @@ EXPECTED_CORE_REFS = {
     "analyze": ("C4",),
     "attachment": ("C3",),
     "backup": ("C6",),
+    "brief": ("C3", "C8"),
     "confirm": ("C1", "C2"),
     "digest": ("C1", "C2"),
     "edit": ("C1", "C2"),

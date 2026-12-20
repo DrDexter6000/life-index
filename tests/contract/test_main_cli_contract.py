@@ -24,6 +24,7 @@ STABLE_COMMANDS = {
     "fragment",
     "write",
     "edit",
+    "brief",
     "digest",
     "steward",
     "user-profile",

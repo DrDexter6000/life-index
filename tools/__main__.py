@@ -25,6 +25,7 @@ Commands:
     verify    Verify data integrity
     timeline  Output chronological summary stream
     on-this-day  Find prior-year entries on same month/day
+    brief     Read-only session or daily briefing snapshot (session / day)
     recall    Deprecated compatibility wrapper over search
     trajectory  Typed observations (weight/sleep/mood/location/project)
     migrate   Schema migration tool
@@ -40,7 +41,7 @@ Commands:
               --cache-audit  Read-only cache version audit (JSON)
     import    Import provider (plan, run, status, rollback)
     index-tree  Index Tree Evidence Navigation
-    digest    Day digests: pending / prepare / write / show
+    digest    Day digests: pending / prepare / write / show / candidates / link
     version   Show package and bootstrap manifest version info
 """
 
@@ -181,6 +182,7 @@ def main() -> None:
         "generate-index": "tools.generate_index.__main__",
         "abstract": "tools.generate_index.__main__",
         "backup": "tools.backup.__main__",
+        "brief": "tools.brief.__main__",
         "verify": "tools.verify.__main__",  # Task 1.3.2
         "timeline": "tools.timeline.__main__",  # Task 3.2
         "migrate": "tools.migrate.__main__",  # Round 6 Phase 1
@@ -241,7 +243,8 @@ def print_usage(show_all: bool = False) -> None:
     print("  fragment  Store the user's own words as a fragment")
     print("  write     Write a journal entry")
     print("  edit      Edit a journal entry")
-    print("  digest    Day digests: pending / prepare / write / show")
+    print("  brief     Read-only session or daily briefing snapshot (session / day)")
+    print("  digest    Day digests: pending / prepare / write / show / candidates / link")
     print("  steward   User-owned standing document alfred.md: show / write")
     print(
         "  user-profile  Standing facts about the user (entity profile shows graph relationships)"

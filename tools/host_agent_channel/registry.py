@@ -249,8 +249,32 @@ class FragmentAddParams:
     )
 
 
+@dataclass(frozen=True)
+class BriefParams:
+    """Typed read-only inputs accepted by the channel brief method."""
+
+    view: Literal["session", "day"] = field(
+        default="session",
+        metadata={
+            "description": (
+                "Briefing view: 'session' (standing session snapshot) or 'day'"
+                " (full daily facts packet)."
+            )
+        },
+    )
+    date: str | None = field(
+        default=None,
+        metadata={"description": "Optional YYYY-MM-DD anchor date (defaults to local today)."},
+    )
+
+
 CapabilityParams: TypeAlias = (
-    HealthParams | JournalGetParams | SearchParams | AttachmentInspectParams | FragmentAddParams
+    HealthParams
+    | JournalGetParams
+    | SearchParams
+    | AttachmentInspectParams
+    | FragmentAddParams
+    | BriefParams
 )
 
 
@@ -348,6 +372,24 @@ CAPABILITY_REGISTRY: Mapping[str, CapabilityDefinition] = MappingProxyType(
             derived_state_rebuildable=True,
             destructive=False,
             idempotent=False,
+            open_world=False,
+        ),
+        "brief": CapabilityDefinition(
+            method_id="brief",
+            description=(
+                "Serve the read-only session or daily briefing snapshot (steward and "
+                "user-profile session payloads, calendar facts, standing-item ages, digest "
+                "backlog status, the exact seven-day calendar window, archive activity, and "
+                "prior-year on-this-day matches). Logical read; it performs no derived-state "
+                "write and is physically read-only: no locks, no writes, no directories, and "
+                "no subprocesses. It reports pure deterministic facts and owns no scheduling "
+                "or cadence policy."
+            ),
+            params_type=BriefParams,
+            operation_class=OperationClass.READ,
+            derived_state_effect=DerivedStateEffect.NONE,
+            destructive=False,
+            idempotent=True,
             open_world=False,
         ),
     }

@@ -264,9 +264,10 @@ class TestProcessAttachments:
         assert "未找到" in result[0]["filename"]
 
     def test_process_url_attachment_downloads_and_archives(self, tmp_path):
-        """URL attachment entries should be downloaded then normalized into archived attachments."""
+        """A real run downloads the URL then normalizes it into archived attachments."""
         from tools.write_journal.attachments import process_attachments
 
+        attachments_root = tmp_path / "attachments"
         downloaded = tmp_path / "downloads" / "2026" / "03" / "photo.jpg"
         downloaded.parent.mkdir(parents=True, exist_ok=True)
         downloaded.write_bytes(b"jpeg-bytes")
@@ -288,7 +289,7 @@ class TestProcessAttachments:
         ):
             with patch(
                 "tools.write_journal.attachments.get_attachments_dir",
-                return_value=tmp_path / "attachments",
+                return_value=attachments_root,
             ):
                 result = process_attachments(
                     attachments=[
@@ -298,7 +299,7 @@ class TestProcessAttachments:
                         }
                     ],
                     date_str="2026-03-10",
-                    dry_run=True,
+                    dry_run=False,
                 )
 
         assert result == [
@@ -312,6 +313,97 @@ class TestProcessAttachments:
                 "content_type": "image/jpeg",
                 "size": 10,
             }
+        ]
+        assert (attachments_root / "2026" / "03" / "photo.jpg").read_bytes() == b"jpeg-bytes"
+
+    def test_dry_run_url_attachment_performs_zero_downloads_and_writes(self, tmp_path):
+        """`dry_run=True` with a `source_url` never touches network or filesystem."""
+        from tools.write_journal.attachments import process_attachments
+
+        attachments_root = tmp_path / "attachments"
+
+        async def fail_download(url: str, target_dir: Path, date_str: str):
+            raise AssertionError(
+                f"dry_run=True must not download: {url} -> {target_dir} ({date_str})"
+            )
+
+        with patch(
+            "tools.write_journal.attachments.download_attachment_from_url",
+            new=fail_download,
+        ):
+            with patch(
+                "tools.write_journal.attachments.get_attachments_dir",
+                return_value=attachments_root,
+            ):
+                result = process_attachments(
+                    attachments=[
+                        {
+                            "source_url": "https://example.com/photos/photo.jpg?w=800",
+                            "description": "远程图片",
+                        }
+                    ],
+                    date_str="2026-03-10",
+                    dry_run=True,
+                )
+
+        # No directory was created and no file was written anywhere.
+        assert not attachments_root.exists()
+        assert list(tmp_path.rglob("*")) == []
+
+        assert result == [
+            {
+                "filename": "photo.jpg",
+                "rel_path": "../../../attachments/2026/03/photo.jpg",
+                "description": "远程图片",
+                "original_name": "photo.jpg",
+                "auto_detected": False,
+                "content_type": "image/jpeg",
+                "size": None,
+                "source_url": "https://example.com/photos/photo.jpg?w=800",
+                "dry_run_preview": True,
+            }
+        ]
+
+    def test_dry_run_url_attachment_falls_back_and_avoids_collisions(self, tmp_path):
+        """A bare URL falls back to `remote_attachment`; collisions get `_001`."""
+        from tools.write_journal.attachments import process_attachments
+
+        attachments_root = tmp_path / "attachments"
+        month_dir = attachments_root / "2026" / "03"
+        month_dir.mkdir(parents=True)
+        (month_dir / "report.pdf").write_bytes(b"existing")
+        (month_dir / "remote_attachment.pdf").write_bytes(b"existing too")
+
+        async def fail_download(url: str, target_dir: Path, date_str: str):
+            raise AssertionError(f"dry_run=True must not download: {url}")
+
+        with patch(
+            "tools.write_journal.attachments.download_attachment_from_url",
+            new=fail_download,
+        ):
+            with patch(
+                "tools.write_journal.attachments.get_attachments_dir",
+                return_value=attachments_root,
+            ):
+                result = process_attachments(
+                    attachments=[
+                        {"source_url": "https://example.com/files/report.pdf"},
+                        {"source_url": "https://example.com/"},
+                    ],
+                    date_str="2026-03-10",
+                    dry_run=True,
+                )
+
+        assert [entry["filename"] for entry in result] == [
+            "report_001.pdf",
+            "remote_attachment",
+        ]
+        for entry in result:
+            assert entry["dry_run_preview"] is True
+        # The two pre-existing files are untouched and nothing new appeared.
+        assert sorted(path.name for path in month_dir.iterdir()) == [
+            "remote_attachment.pdf",
+            "report.pdf",
         ]
 
     def test_process_url_attachment_surfaces_download_failure(self, tmp_path):
@@ -341,7 +433,7 @@ class TestProcessAttachments:
                         }
                     ],
                     date_str="2026-03-10",
-                    dry_run=True,
+                    dry_run=False,
                 )
 
         assert result == [

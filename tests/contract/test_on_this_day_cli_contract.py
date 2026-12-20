@@ -417,3 +417,40 @@ class TestOnThisDayCliContract:
         payload = json.loads(result.stdout)
         assert payload["success"] is False
         assert payload["error"]["code"] == "E2402"
+
+
+class TestOnThisDayPureReadCore:
+    def test_run_on_this_day_never_invokes_subprocess(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """The core reads timeline directly: subprocess.run must never be called.
+
+        Prior-year same-day matches must still be found through the direct
+        deterministic timeline reader (same result contract, zero subprocess).
+        """
+        import subprocess
+
+        data_dir = tmp_path / "Life-Index"
+        data_dir.mkdir()
+        _write_journal(data_dir, "2025-05-19", "Past", "Body", "Abstract")
+        _write_journal(data_dir, "2026-05-19", "Current Year", "Body", "Abstract")
+        monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(data_dir))
+
+        def fail_if_called(*_args, **_kwargs):
+            raise AssertionError("run_on_this_day invoked subprocess.run")
+
+        monkeypatch.setattr(subprocess, "run", fail_if_called)
+
+        import tools.on_this_day.core as on_this_day_core
+
+        # The module no longer even carries a subprocess dependency.
+        assert "subprocess" not in vars(on_this_day_core)
+        assert not hasattr(on_this_day_core, "json")
+
+        result = on_this_day_core.run_on_this_day(date_str="2026-05-19", years_back=3, limit=5)
+
+        assert result["success"] is True
+        assert result["command"] == "on-this-day"
+        assert result["schema_version"] == "m24.on_this_day.v0"
+        assert [m["date"] for m in result["matches"]] == ["2025-05-19"]
+        assert result["total"] == 1

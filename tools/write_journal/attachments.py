@@ -12,6 +12,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
+from urllib.parse import unquote, urlparse
 
 from ..lib.paths import get_attachments_dir
 from ..lib.logger import get_logger
@@ -330,6 +331,42 @@ def _resolve_target_attachment_name(
     return target_name, False
 
 
+def _preview_name_from_url(source_url: str) -> str:
+    """The clean local filename a URL's path basename predicts (no network).
+
+    A URL whose path carries no usable basename (a bare host or a directory
+    URL) falls back to ``remote_attachment``.
+    """
+    name = os.path.basename(unquote(urlparse(source_url).path).strip())
+    if not name or name in (".", ".."):
+        return "remote_attachment"
+    return name
+
+
+def _resolve_preview_target_name(
+    preview_name: str,
+    *,
+    directories: Sequence[Path],
+    reserved_names: set[str],
+) -> str:
+    """A non-colliding target filename predicted without touching the filesystem.
+
+    Same suffix rule as :func:`_resolve_target_attachment_name` (`_001`,
+    `_002`, ...), but only reads directory listings that already exist — no
+    directory is created and no file is written.
+    """
+    base_name = Path(preview_name).stem
+    ext = Path(preview_name).suffix
+    target_name = preview_name
+    counter = 1
+    while target_name in reserved_names or any(
+        (directory / target_name).exists() for directory in directories
+    ):
+        target_name = f"{base_name}_{counter:03d}{ext}"
+        counter += 1
+    return target_name
+
+
 def process_attachments(
     attachments: Sequence[Dict[str, str] | str],
     date_str: str,
@@ -391,7 +428,40 @@ def process_attachments(
         source_url = att.get("source_url", "")
         description = att.get("description", "")
         auto_detected = att.get("auto_detected", False)
+        input_content_type = att.get("content_type")
+        input_size = att.get("size")
         download_result: dict[str, Any] = {}
+
+        if source_url and dry_run:
+            # Dry-run preview: zero network, zero disk. The preview predicts
+            # the filename the real download would file (same collision rule)
+            # without creating directories or writing any file.
+            preview_name = _preview_name_from_url(source_url)
+            target_name = _resolve_preview_target_name(
+                preview_name,
+                directories=[collision_dir, att_dir, final_att_dir],
+                reserved_names=reserved_names,
+            )
+            reserved_names.add(target_name)
+            preview_content_type = (
+                str(input_content_type)
+                if input_content_type is not None
+                else guess_media_content_type(target_name)
+            )
+            processed.append(
+                {
+                    "filename": target_name,
+                    "rel_path": f"../../../attachments/{year}/{month:02d}/{target_name}",
+                    "description": description,
+                    "original_name": preview_name,
+                    "auto_detected": auto_detected,
+                    "content_type": preview_content_type,
+                    "size": int(input_size) if input_size is not None else None,
+                    "source_url": source_url,
+                    "dry_run_preview": True,
+                }
+            )
+            continue
 
         if source_url:
             download_result = asyncio.run(
@@ -410,9 +480,6 @@ def process_attachments(
                 continue
 
             source_path = str(download_result.get("path", ""))
-
-        input_content_type = att.get("content_type")
-        input_size = att.get("size")
 
         if not source_path:
             continue

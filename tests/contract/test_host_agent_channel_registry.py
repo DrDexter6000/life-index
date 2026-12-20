@@ -10,10 +10,11 @@ import pytest
 
 
 def test_registry_is_the_single_exact_closed_authority() -> None:
-    """Exactly the approved five method IDs may be exposed by the registry."""
+    """Exactly the approved six method IDs may be exposed by the registry."""
     from tools.host_agent_channel.registry import (
         CAPABILITY_REGISTRY,
         AttachmentInspectParams,
+        BriefParams,
         DerivedStateEffect,
         FragmentAddParams,
         HealthParams,
@@ -29,6 +30,7 @@ def test_registry_is_the_single_exact_closed_authority() -> None:
         "search",
         "attachment.inspect",
         "fragment.add",
+        "brief",
     )
     assert "write" not in CAPABILITY_REGISTRY
     assert isinstance(CAPABILITY_REGISTRY, MappingProxyType)
@@ -40,12 +42,13 @@ def test_registry_is_the_single_exact_closed_authority() -> None:
     assert CAPABILITY_REGISTRY["search"].params_type is SearchParams
     assert CAPABILITY_REGISTRY["attachment.inspect"].params_type is AttachmentInspectParams
     assert CAPABILITY_REGISTRY["fragment.add"].params_type is FragmentAddParams
+    assert CAPABILITY_REGISTRY["brief"].params_type is BriefParams
 
     assert {capability.operation_class for capability in CAPABILITY_REGISTRY.values()} == {
         OperationClass.READ,
         OperationClass.WRITE,
     }
-    for method_id in ("health", "journal.get", "search", "attachment.inspect"):
+    for method_id in ("health", "journal.get", "search", "attachment.inspect", "brief"):
         assert CAPABILITY_REGISTRY[method_id].operation_class is OperationClass.READ
     assert CAPABILITY_REGISTRY["fragment.add"].operation_class is OperationClass.WRITE
 
@@ -56,6 +59,7 @@ def test_registry_is_the_single_exact_closed_authority() -> None:
     assert (
         CAPABILITY_REGISTRY["fragment.add"].derived_state_effect is DerivedStateEffect.INDEX_REFRESH
     )
+    assert CAPABILITY_REGISTRY["brief"].derived_state_effect is DerivedStateEffect.NONE
 
     assert CAPABILITY_REGISTRY["health"].derived_state_paths == ()
     assert CAPABILITY_REGISTRY["journal.get"].derived_state_paths == ()
@@ -65,11 +69,13 @@ def test_registry_is_the_single_exact_closed_authority() -> None:
     assert CAPABILITY_REGISTRY["attachment.inspect"].derived_state_rebuildable is False
     assert CAPABILITY_REGISTRY["fragment.add"].derived_state_paths == (".index",)
     assert CAPABILITY_REGISTRY["fragment.add"].derived_state_rebuildable is True
+    assert CAPABILITY_REGISTRY["brief"].derived_state_paths == ()
+    assert CAPABILITY_REGISTRY["brief"].derived_state_rebuildable is False
 
     for capability in CAPABILITY_REGISTRY.values():
         assert capability.destructive is False
         assert capability.open_world is False
-    for method_id in ("health", "journal.get", "attachment.inspect"):
+    for method_id in ("health", "journal.get", "attachment.inspect", "brief"):
         assert CAPABILITY_REGISTRY[method_id].idempotent is True
     for method_id in ("search", "fragment.add"):
         assert CAPABILITY_REGISTRY[method_id].idempotent is False
@@ -108,6 +114,12 @@ def test_registry_is_the_single_exact_closed_authority() -> None:
             "idempotentHint": False,
             "openWorldHint": False,
         },
+        "brief": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
     }
 
 
@@ -115,6 +127,7 @@ def test_parameter_dataclasses_are_frozen_typed_and_fully_described() -> None:
     """Every projected field carries a description; new params are immutable."""
     from tools.host_agent_channel.registry import (
         AttachmentInspectParams,
+        BriefParams,
         FragmentAddParams,
     )
 
@@ -156,6 +169,20 @@ def test_parameter_dataclasses_are_frozen_typed_and_fully_described() -> None:
     with pytest.raises(FrozenInstanceError):
         cast(Any, fragment_params).text = "改一下"
 
+    brief_fields = {definition.name: definition for definition in fields(BriefParams)}
+    assert set(brief_fields) == {"view", "date"}
+    assert brief_fields["view"].default == "session"
+    assert brief_fields["date"].default is None
+    for definition in brief_fields.values():
+        assert isinstance(definition.metadata.get("description"), str)
+        assert definition.metadata["description"]
+
+    brief_params = BriefParams()
+    assert brief_params.view == "session"
+    assert brief_params.date is None
+    with pytest.raises(FrozenInstanceError):
+        cast(Any, brief_params).view = "day"
+
 
 def test_registry_is_runtime_immutable_and_owns_capability_descriptions() -> None:
     """The closed registry rejects mutation and owns the projection facts."""
@@ -182,13 +209,17 @@ def test_registry_is_runtime_immutable_and_owns_capability_descriptions() -> Non
     ):
         assert protected_target in search.description
 
-    for method_id in ("health", "journal.get", "attachment.inspect"):
+    for method_id in ("health", "journal.get", "attachment.inspect", "brief"):
         description = CAPABILITY_REGISTRY[method_id].description
         assert "Logical read" in description
         assert "no derived-state write" in description
 
     attachment = CAPABILITY_REGISTRY["attachment.inspect"]
     assert "physically read-only" in attachment.description
+
+    brief = CAPABILITY_REGISTRY["brief"]
+    assert "physically read-only" in brief.description
+    assert "no subprocesses" in brief.description
 
     fragment = CAPABILITY_REGISTRY["fragment.add"]
     for token in (

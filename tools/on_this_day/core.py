@@ -2,17 +2,17 @@
 """
 Life Index - On This Day Core Logic
 
-Deterministic same-month/day recall aid. Consumes the existing `timeline` CLI
-via subprocess to find prior-year journal entries that share the same month
-and day as the target date.
+Deterministic same-month/day recall aid. Calls the deterministic `timeline`
+reader directly (pure read: no subprocess, no lock, no writes) to find
+prior-year journal entries that share the same month and day as the target
+date.
 """
 
-import json
-import subprocess
-import sys
 import time
 from datetime import datetime
 from typing import Any, Dict, List, Optional
+
+from ..timeline.core import run_timeline
 
 SCHEMA_VERSION = "m24.on_this_day.v0"
 
@@ -42,34 +42,8 @@ def _call_timeline(
     range_start: str,
     range_end: str,
 ) -> Dict[str, Any]:
-    """Invoke timeline CLI via subprocess and return parsed JSON."""
-    proc = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "tools",
-            "timeline",
-            "--range",
-            range_start,
-            range_end,
-        ],
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
-    try:
-        payload = json.loads(proc.stdout)
-    except (json.JSONDecodeError, TypeError) as exc:
-        return {
-            "success": False,
-            "error": f"timeline output not valid JSON: {exc}",
-        }
-    if not isinstance(payload, dict):
-        return {
-            "success": False,
-            "error": "timeline output JSON was not an object",
-        }
-    return payload
+    """Call the deterministic timeline reader directly and return its payload."""
+    return run_timeline(range_start, range_end)
 
 
 def run_on_this_day(
@@ -136,7 +110,7 @@ def run_on_this_day(
             err_msg = tl_result.get("error", "unknown timeline error")
             return _error_result(
                 "E2403",
-                f"timeline subprocess failed for {month_start}: {err_msg}",
+                f"timeline reader failed for {month_start}: {err_msg}",
                 {"range": [month_start, month_end]},
             )
 
@@ -199,7 +173,7 @@ def run_on_this_day(
         ],
         "limitations": [
             "Deterministic same-month/day recall aid; not narrative synthesis.",
-            "Relies on timeline CLI subprocess for journal discovery.",
+            "Relies on the deterministic timeline reader for journal discovery.",
         ],
         "performance": {
             "timeline_calls": timeline_calls,

@@ -196,6 +196,40 @@ def test_attachment_inspect_is_physically_read_only(
     assert _snapshot(isolated_data_dir) == before
 
 
+def test_brief_is_physically_read_only(isolated_data_dir: Path) -> None:
+    """brief serves pure facts with zero writes, zero dirs, zero derived state."""
+    from tools.host_agent_channel.dispatcher import dispatch
+
+    _seed_data(isolated_data_dir)
+    before = _snapshot(isolated_data_dir)
+
+    session = dispatch("brief", {"view": "session"})
+    day = dispatch("brief", {"view": "day", "date": "2026-05-28"})
+
+    assert session["success"] is True
+    assert session["schema_version"] == "brief.v1"
+    assert day["success"] is True
+    assert day["date"] == "2026-05-28"
+    assert day["recent_7_days"]["scan_complete"] is True
+
+    assert _snapshot(isolated_data_dir) == before
+
+
+def test_brief_on_a_nonexistent_data_dir_creates_nothing(tmp_path: Path, monkeypatch) -> None:
+    """The strict read-only boundary holds on a missing data directory."""
+    from tools.host_agent_channel.dispatcher import dispatch
+
+    data_dir = tmp_path / "brief-absent-data"
+    monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(data_dir))
+
+    result = dispatch("brief", {"view": "day", "date": "2026-05-28"})
+
+    assert result["success"] is True
+    assert result["steward"]["exists"] is False
+    assert result["recent_7_days"]["counts"]["total"] == 0
+    assert not data_dir.exists()
+
+
 def test_fragment_add_writes_only_canonical_fragment_attachment_and_derived_state(
     isolated_data_dir: Path,
     tmp_path: Path,

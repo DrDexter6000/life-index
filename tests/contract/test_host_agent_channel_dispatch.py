@@ -658,6 +658,100 @@ def test_fragment_add_rejects_non_string_top_level_parameter_names(
         dispatcher.dispatch("fragment.add", {1: "bad"})  # type: ignore[dict-item]
 
 
+def test_brief_dispatch_matches_direct_canonical_application(isolated_data_dir: Path) -> None:
+    from tools.brief.core import run_brief
+    from tools.host_agent_channel.dispatcher import dispatch
+
+    _seed_journal(
+        isolated_data_dir,
+        date="2026-05-27",
+        seq="001",
+        body="brief channel snapshot source.",
+    )
+
+    direct = run_brief(view="day", date_str="2026-05-28")
+    via_dispatcher = dispatch("brief", {"view": "day", "date": "2026-05-28"})
+
+    assert via_dispatcher == direct
+    assert via_dispatcher["success"] is True
+    assert via_dispatcher["command"] == "brief"
+    assert via_dispatcher["schema_version"] == "brief.v1"
+    assert via_dispatcher["view"] == "day"
+    assert via_dispatcher["date"] == "2026-05-28"
+    assert "as_of" in via_dispatcher
+
+    session_direct = run_brief(view="session", date_str="2026-05-28")
+    session_via = dispatch("brief", {"view": "session", "date": "2026-05-28"})
+    assert session_via == session_direct
+
+    default_via = dispatch("brief", {})
+    assert default_via == run_brief(view="session", date_str=None)
+
+
+def test_brief_is_physically_read_only_through_the_channel(isolated_data_dir: Path) -> None:
+    """brief serves facts without touching the data directory at all."""
+    from hashlib import sha256
+
+    from tools.host_agent_channel.dispatcher import dispatch
+
+    _seed_journal(isolated_data_dir, date="2026-05-28", seq="001", body="brief read-only probe.")
+
+    def snapshot(root: Path) -> dict[str, str]:
+        state: dict[str, str] = {}
+        for path in sorted(root.rglob("*")):
+            relative = path.relative_to(root).as_posix()
+            state[f"{relative}/" if path.is_dir() else relative] = (
+                "directory" if path.is_dir() else sha256(path.read_bytes()).hexdigest()
+            )
+        return state
+
+    before = snapshot(isolated_data_dir)
+    assert dispatch("brief", {"view": "day", "date": "2026-05-28"})["success"] is True
+    assert snapshot(isolated_data_dir) == before
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"view": "full"},
+        {"view": "SESSION"},
+        {"view": 123},
+        {"view": None},
+        {"view": "day", "date": 20260528},
+        {"view": "day", "date": ["2026-05-28"]},
+        {"view": "day", "unknown": True},
+    ],
+)
+def test_brief_rejects_invalid_channel_parameters_before_core_execution(
+    monkeypatch: pytest.MonkeyPatch,
+    params: dict[str, Any],
+) -> None:
+    import tools.host_agent_channel.dispatcher as dispatcher
+
+    def fail_if_called(*_args, **_kwargs):
+        raise AssertionError("invalid brief parameters reached Core")
+
+    monkeypatch.setattr(dispatcher, "_dispatch_registered", fail_if_called)
+
+    with pytest.raises(dispatcher.InvalidParameters):
+        dispatcher.dispatch("brief", params)
+
+
+def test_brief_dispatch_surfaces_an_invalid_anchor_date_envelope(
+    isolated_data_dir: Path,
+) -> None:
+    """A malformed date passes channel type checks and is refused by Core as E0001."""
+    from tools.brief.core import run_brief
+    from tools.host_agent_channel.dispatcher import dispatch
+
+    direct = run_brief(view="session", date_str="2026-02-30")
+    via_dispatcher = dispatch("brief", {"view": "session", "date": "2026-02-30"})
+
+    assert via_dispatcher == direct
+    assert via_dispatcher["success"] is False
+    assert via_dispatcher["error"]["code"] == "E0001"
+
+
 def test_run_fragment_add_wraps_ensure_dirs_oserror_as_clean_error_envelope(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

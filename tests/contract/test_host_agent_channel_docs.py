@@ -12,7 +12,14 @@ def test_public_docs_describe_the_closed_generic_projection() -> None:
     architecture = (REPO_ROOT / "docs" / "ARCHITECTURE.md").read_text(encoding="utf-8")
     skill = (REPO_ROOT / "SKILL.md").read_text(encoding="utf-8")
 
-    for method_id in ("health", "journal.get", "search", "attachment.inspect", "fragment.add"):
+    for method_id in (
+        "health",
+        "journal.get",
+        "search",
+        "attachment.inspect",
+        "fragment.add",
+        "brief",
+    ):
         assert method_id in api
         assert method_id in architecture
         assert method_id in skill
@@ -26,12 +33,15 @@ def test_public_docs_describe_the_closed_generic_projection() -> None:
     assert "openWorldHint" in api
     assert "| `attachment.inspect` | `read` | `true` |" in api
     assert "| `fragment.add` | `write` | `false` |" in api
+    assert "| `brief` | `read` | `true` |" in api
     assert "`health` and `journal.get` declare `readOnlyHint=true`" in api
     assert "`attachment.inspect` also declares `readOnlyHint=true`" in api
+    assert "`brief` also declares\n`readOnlyHint=true`" in api
     assert "`search` remains a logical `read`, but its MCP `readOnlyHint=false`" in api
     assert "`fragment.add` remains a logical `write` with MCP `readOnlyHint=false`" in api
     assert "only allowed effect is a refresh of rebuildable `.index` derived state" in api
     assert "`attachment.inspect` is physically read-only and performs no derived-state" in api
+    assert "`brief` is physically read-only and performs no derived-state write" in api
     assert "`fragment.add` is a canonical create-only fragment commit" in api
     assert "zero parallel write semantics" in api
     assert "Every method declares `destructiveHint=false` and `openWorldHint=false`" in api
@@ -40,21 +50,29 @@ def test_public_docs_describe_the_closed_generic_projection() -> None:
     assert "MCP projection explicitly disables trace emission" in api
     assert "configured trace target that resolves into or" in api
     assert "overlaps the data directory is rejected before it can create source state" in api
+    assert "`brief` is physically read-only deterministic fact serving" in architecture
+    assert "## brief" in api
+    assert "brief.v1" in api
+    assert "E0001" in api.split("## brief", 1)[1].split("## digest", 1)[0]
+    assert (
+        "should_knock" in api.split("## brief", 1)[1].split("## digest", 1)[0]
+    ), "the brief section must name the forbidden policy fields it never outputs"
+    assert "silence_cadence" in api.split("## brief", 1)[1].split("## digest", 1)[0]
     assert "Codex is the first consumer" in skill
     assert "not yet implemented" not in skill
     assert (
         "Its closed `CAPABILITY_REGISTRY` exposes `health`, `journal.get`, `search`, "
-        "`attachment.inspect`, and `fragment.add`" in skill
+        "`attachment.inspect`, `fragment.add`, and `brief`" in skill
     )
-    assert "`attachment.inspect` is physically read-only" in skill
+    assert "`attachment.inspect` and `brief` are physically read-only" in skill
     assert "`fragment.add` passes through the same canonical fragment write path as direct CLI" in (
         skill
     )
     assert (
-        "直接调用 MCP `fragment_add`（批量带 `compact: true`）、`attachment_inspect`、`journal_get` 与 `search`"
+        "直接调用 MCP `fragment_add`（批量带 `compact: true`）、`attachment_inspect`、`journal_get`、`brief`（会话/当日只读简报快照）与 `search`"
         in skill
     )
-    for wire_name in ("journal_get", "attachment_inspect", "fragment_add"):
+    for wire_name in ("journal_get", "attachment_inspect", "fragment_add", "brief"):
         assert wire_name in api
         assert wire_name in architecture
         assert wire_name in skill

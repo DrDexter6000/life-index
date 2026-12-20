@@ -9,6 +9,7 @@ from typing import Any
 from .registry import (
     CAPABILITY_REGISTRY,
     AttachmentInspectParams,
+    BriefParams,
     CapabilityDefinition,
     CapabilityParams,
     FragmentAddParams,
@@ -108,6 +109,9 @@ def _coerce_params(
     if isinstance(typed, FragmentAddParams):
         _validate_fragment_add(typed)
         return typed
+    if isinstance(typed, BriefParams):
+        _validate_brief(typed)
+        return typed
     raise InvalidParameters(f"Unsupported typed parameters for {capability.method_id}.")
 
 
@@ -206,6 +210,13 @@ def _validate_fragment_add(params: FragmentAddParams) -> None:
         raise InvalidParameters("fragment.add compact must be a boolean.")
 
 
+def _validate_brief(params: BriefParams) -> None:
+    if params.view not in ("session", "day"):
+        raise InvalidParameters("brief view must be 'session' or 'day'.")
+    if params.date is not None and not isinstance(params.date, str):
+        raise InvalidParameters("brief date must be a string or null.")
+
+
 def _fragment_add_payload(params: FragmentAddParams) -> dict[str, Any]:
     payload: dict[str, Any] = {"text": params.text}
     for field_name in (
@@ -281,4 +292,9 @@ def _dispatch_registered(
 
         assert isinstance(params, FragmentAddParams)
         return run_fragment_add(_fragment_add_payload(params), compact=params.compact)
+    if capability.method_id == "brief":
+        from tools.brief.core import run_brief
+
+        assert isinstance(params, BriefParams)
+        return run_brief(view=params.view, date_str=params.date)
     raise MethodNotAllowed(f"Method not allowed: {capability.method_id}")

@@ -453,6 +453,7 @@ class TestTieredUsage:
         "fragment",
         "write",
         "edit",
+        "brief",
         "digest",
         "steward",
         "user-profile",

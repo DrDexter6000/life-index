@@ -3,7 +3,8 @@
 
 Subcommands: ``pending`` (read-only work list), ``prepare`` (read-only
 snapshot of one day), ``write`` (publish the day's digest), ``show``
-(read-only: serve a stored digest or one stored earlier revision) and
+(read-only: serve a stored digest or one stored earlier revision),
+``candidates`` (read-only candidate pool for a day or a digest draft) and
 ``link`` (edit one stored digest's ``related_entries``).
 
 Every invocation prints exactly one JSON object on stdout and exits 0 on

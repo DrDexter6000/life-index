@@ -85,6 +85,7 @@ def test_skill_daily_routes_stay_visible_in_default_help_menu() -> None:
         "fragment",
         "write",
         "edit",
+        "brief",
         "digest",
         "steward",
         "user-profile",
