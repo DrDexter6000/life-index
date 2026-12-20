@@ -14,7 +14,8 @@ from tools.lib.frontmatter import parse_frontmatter
 from tools.lib.paths import get_user_data_dir
 
 ENTITIES_DIR_NAME = "Entities"
-ENTITY_PROFILE_GENERATOR = "life-index abstract --entities"
+ENTITY_PROFILE_GENERATOR = "life-index generate-index --entities"
+LEGACY_ENTITY_PROFILE_GENERATOR = "life-index abstract --entities"
 ROOT_ENTITIES_START = "<!-- LIFE_INDEX_ENTITIES_START -->"
 ROOT_ENTITIES_END = "<!-- LIFE_INDEX_ENTITIES_END -->"
 USER_PROFILE_POINTER_LINE = (
@@ -104,7 +105,7 @@ def _render_profile_doc(profile: dict[str, Any], *, source_hash: str, path: Path
         f"# {identity['primary_name']}",
         "",
         "> Generated profile. Edit `entity_graph.yaml` or journals, then rerun "
-        "`life-index abstract --entities`.",
+        "`life-index generate-index --entities`.",
         "",
         "## Identity",
         "",
@@ -248,7 +249,12 @@ def _generated_profile_metadata(path: Path) -> dict[str, Any] | None:
         metadata, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
     except OSError:
         return None
-    if metadata.get("generated_by") != ENTITY_PROFILE_GENERATOR:
+    # Profiles written by prior versions carry the legacy `abstract` command;
+    # they must stay recognized (and cleanable) across the rename.
+    if metadata.get("generated_by") not in (
+        ENTITY_PROFILE_GENERATOR,
+        LEGACY_ENTITY_PROFILE_GENERATOR,
+    ):
         return None
     return metadata
 

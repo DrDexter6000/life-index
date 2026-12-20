@@ -52,7 +52,6 @@ def fetch_journals_via_l2(
         date_from,
         "--date-to",
         date_to,
-        "--no-semantic",
         "--no-index",
         "--limit",
         "1000",
@@ -66,8 +65,9 @@ def fetch_journals_via_l2(
     proc = subprocess.run(
         cmd,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         env=env,
+        stdin=subprocess.DEVNULL,
         timeout=timeout,
     )
 

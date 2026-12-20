@@ -840,7 +840,7 @@ def _update_postcommit_derived_projections(
         blocking=False,
         error=abstract_error,
         recovery_strategy=(
-            f"life-index abstract --month {year:04d}-{month:02d}" if abstract_error else None
+            f"life-index generate-index --month {year:04d}-{month:02d}" if abstract_error else None
         ),
     )
 

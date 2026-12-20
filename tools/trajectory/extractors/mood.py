@@ -1,60 +1,39 @@
-"""Mood extractor: frontmatter mood list + body emoji/description words."""
+"""Mood extractor: explicit frontmatter ``mood`` entries only.
+
+Moods are user-stated facts, not inferences. Only ``metadata["mood"]`` is
+trusted; body text and emojis are never mined for mood labels, and values
+are kept verbatim in their original language (e.g. ``"踏实"`` or
+``"stressed"``).
+"""
 
 from __future__ import annotations
 
 from typing import Any, Dict, List
 
-# Common mood emojis mapped to descriptive labels
-_EMOJI_MOOD_MAP = {
-    "🎉": "celebratory",
-    "😰": "stressed",
-    "🚀": "excited",
-    "🎄": "festive",
-    "😞": "sad",
-    "😊": "happy",
-    "😢": "sad",
-    "😠": "angry",
-    "😴": "sleepy",
-    "🤔": "pensive",
-}
-
-# Body description words that indicate mood (in addition to frontmatter)
-_BODY_MOOD_WORDS = {
-    "stressed",
-    "happy",
-    "sad",
-    "tired",
-    "excited",
-    "calm",
-    "joyful",
-    "melancholy",
-    "grateful",
-    "neutral",
-    "warm",
-}
-
 
 def extract_mood(metadata: Dict[str, Any], body: str) -> List[str]:
-    """Return list of mood strings found in metadata or body."""
-    values: List[str] = []
+    """Return explicit frontmatter mood strings, deduplicated in original order.
+
+    ``body`` is accepted so the shared extractor signature
+    ``(metadata, body)`` stays uniform; it is intentionally ignored.
+    """
+    del body
 
     raw = metadata.get("mood")
-    if isinstance(raw, list):
-        for item in raw:
-            if isinstance(item, str) and item.strip():
-                values.append(item.strip())
-    elif isinstance(raw, str) and raw.strip():
-        values.append(raw.strip())
+    if isinstance(raw, str):
+        candidates: List[Any] = [raw]
+    elif isinstance(raw, list):
+        candidates = list(raw)
+    else:
+        return []
 
-    # Emoji extraction from body
-    for emoji, label in _EMOJI_MOOD_MAP.items():
-        if emoji in body and label not in values:
-            values.append(label)
-
-    # Description word extraction (simple whole-word match)
-    body_lower = body.lower()
-    for word in _BODY_MOOD_WORDS:
-        if word in body_lower and word not in values:
-            values.append(word)
-
+    values: List[str] = []
+    seen: set[str] = set()
+    for item in candidates:
+        if not isinstance(item, str):
+            continue
+        value = item.strip()
+        if value and value not in seen:
+            seen.add(value)
+            values.append(value)
     return values

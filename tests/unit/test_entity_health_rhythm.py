@@ -72,8 +72,8 @@ def test_health_reports_entity_profiles_stale_event(
     matching = [event for event in events if event["type"] == "entity_profiles_stale"]
     assert len(matching) == 1
     assert matching[0]["severity"] == "info"
-    assert "life-index abstract --entities" in matching[0]["message"]
-    assert matching[0]["data"]["suggested_command"] == "life-index abstract --entities"
+    assert "life-index generate-index --entities" in matching[0]["message"]
+    assert matching[0]["data"]["suggested_command"] == "life-index generate-index --entities"
     assert matching[0]["data"]["side_effect"] == "write"
     assert "derived" in matching[0]["data"]["side_effect_note"]
     assert "entity_graph.yaml" in matching[0]["data"]["side_effect_note"]

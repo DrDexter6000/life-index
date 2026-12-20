@@ -39,8 +39,8 @@ entities the command fails closed with `ENTITY_PROFILE_AMBIGUOUS_NAME` — rerun
 with `--id`. Then read `<data>/Entities/<entity_id>.md` first. Follow the
 profile's `mentions` pointers into journals; if the profile is missing or
 insufficient, run
-`life-index abstract --entities --id ENTITY_ID --json` (or the full
-`life-index abstract --entities --json`) to generate it, then continue with
+`life-index generate-index --entities --id ENTITY_ID --json` (or the full
+`life-index generate-index --entities --json`) to generate it, then continue with
 `search`. When search expands aliases or relationships, use the
 `entity_expansion` attribution block to explain why a result matched. Profiles
 are derived reading material; never write them back into `entity_graph.yaml`.

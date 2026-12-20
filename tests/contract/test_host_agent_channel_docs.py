@@ -69,8 +69,8 @@ def test_public_docs_describe_the_closed_generic_projection() -> None:
         skill
     )
     assert (
-        "直接调用 MCP `fragment_add`（批量带 `compact: true`）、`attachment_inspect`、`journal_get`、`brief`（会话/当日只读简报快照）与 `search`"
-        in skill
+        "直接调用 MCP `fragment_add`（批量带 `compact: true`）、"
+        "`attachment_inspect`、`journal_get`、`brief`（会话/当日只读简报快照）与 `search`" in skill
     )
     for wire_name in ("journal_get", "attachment_inspect", "fragment_add", "brief"):
         assert wire_name in api
@@ -89,3 +89,18 @@ def test_public_docs_describe_the_closed_generic_projection() -> None:
     )
     assert "zero parallel write semantics" in architecture
     assert "No D5 hand-written newline JSON-RPC server" in architecture
+
+
+def test_architecture_documents_thin_projection_boundary() -> None:
+    """ARCHITECTURE.md must retain the constitutional thin MCP projection boundary."""
+    text = (REPO_ROOT / "docs" / "ARCHITECTURE.md").read_text(encoding="utf-8")
+
+    for phrase in (
+        "2026-07-02",
+        "1:1 projection",
+        "CLI JSON contract",
+        "zero new capability",
+        "zero new write path",
+        "CLI remains the authority",
+    ):
+        assert phrase in text

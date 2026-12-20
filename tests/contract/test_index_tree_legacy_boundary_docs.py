@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import subprocess
 import sys
 from pathlib import Path
@@ -10,7 +9,6 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 API_MD = REPO_ROOT / "docs" / "API.md"
 SKILL_MD = REPO_ROOT / "SKILL.md"
-CAPABILITIES_JSON = REPO_ROOT / "tools" / "mcp_discovery" / "capabilities.json"
 
 
 def _api_endpoint_block() -> str:
@@ -53,16 +51,6 @@ def test_skill_routes_host_agents_to_navigation_not_legacy_diagnostics() -> None
     assert "Do not use `index-tree nodes`, `index-tree lens`, or `index-tree shadow`" in skill
     assert "debug-only legacy" in skill
     assert "diagnostics retained for compatibility" in skill
-
-
-def test_mcp_capability_marks_nodes_lens_shadow_as_legacy_diagnostics() -> None:
-    capabilities = json.loads(CAPABILITIES_JSON.read_text(encoding="utf-8"))
-    index_tree = next(entry for entry in capabilities if entry["name"] == "index-tree")
-    description = index_tree["description"]
-
-    assert description.startswith("Deterministic Index B navigation:")
-    assert "ensure, discover, navigate" in description
-    assert "legacy diagnostics: nodes, lens, shadow" in description
 
 
 def test_index_tree_help_marks_legacy_subcommands_debug_only() -> None:

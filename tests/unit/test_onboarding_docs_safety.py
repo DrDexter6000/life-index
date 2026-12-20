@@ -616,8 +616,8 @@ def test_skill_entity_reference_teaches_workflow_facades_not_update_shortcut() -
     for command in (
         "life-index entity build --from-journals --preview --json",
         "life-index entity profile --id ENTITY_ID --json",
-        "life-index abstract --entities --json",
-        "life-index abstract --entities --id ENTITY_ID --json",
+        "life-index generate-index --entities --json",
+        "life-index generate-index --entities --id ENTITY_ID --json",
         "life-index entity audit --json",
         "life-index entity maintain --normalize --preview --json",
         "life-index entity maintain --delete --id ENTITY_ID --preview --json",
@@ -661,7 +661,7 @@ def test_api_documents_entity_profiles_stale_event() -> None:
     api = _read("docs/API.md")
 
     assert "`entity_profiles_stale`" in api
-    assert "life-index abstract --entities" in api
+    assert "life-index generate-index --entities" in api
 
 
 def test_api_marks_retired_entity_primitives_as_removed_with_replacements() -> None:
@@ -669,7 +669,7 @@ def test_api_marks_retired_entity_primitives_as_removed_with_replacements() -> N
 
     assert "Retired top-level primitives" in api
     assert "profile --id ENTITY_ID --json" in api
-    assert "life-index abstract --entities --json" in api
+    assert "life-index generate-index --entities --json" in api
     assert "`Entities/<entity_id>.md`" in api
     assert "candidate entities fail closed" in api.lower()
     assert "`--seed`" in api

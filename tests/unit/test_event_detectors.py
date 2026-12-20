@@ -127,8 +127,10 @@ class TestMonthlyReviewDueDetector:
         assert len(matching_events) == 1
         event = matching_events[0]
         assert event.data.get("expected_artifact") == f"index_{month_str}.md"
-        assert event.data.get("suggested_command") == f"life-index abstract --month {month_str}"
-        assert f"life-index abstract --month {month_str}" in event.message
+        assert (
+            event.data.get("suggested_command") == f"life-index generate-index --month {month_str}"
+        )
+        assert f"life-index generate-index --month {month_str}" in event.message
 
     def test_no_event_if_monthly_index_exists(self, tmp_path: Path):
         """Existing generated monthly index should not trigger event."""
@@ -209,8 +211,8 @@ class TestEntityProfilesStaleDetector:
         event = events[0]
         assert event.type == "entity_profiles_stale"
         assert event.severity.value == "info"
-        assert "life-index abstract --entities" in event.message
-        assert event.data["suggested_command"] == "life-index abstract --entities"
+        assert "life-index generate-index --entities" in event.message
+        assert event.data["suggested_command"] == "life-index generate-index --entities"
         assert event.data["side_effect"] == "write"
         assert "derived" in event.data["side_effect_note"]
         assert "entity_graph.yaml" in event.data["side_effect_note"]
@@ -269,7 +271,7 @@ class TestEntityProfilesStaleDetector:
         assert check_entity_profiles_stale({"data_dir": tmp_path})
 
         proc = subprocess.run(
-            [sys.executable, "-m", "tools", "abstract", "--entities", "--json"],
+            [sys.executable, "-m", "tools", "generate-index", "--entities", "--json"],
             cwd=REPO_ROOT,
             env={**os.environ, "LIFE_INDEX_DATA_DIR": str(tmp_path)},
             text=True,

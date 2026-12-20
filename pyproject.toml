@@ -96,7 +96,6 @@ tools = [
 "tools.edit_journal" = ["schema.json"]
 "tools.entity" = ["schema.json"]
 "tools.generate_index" = ["schema.json"]
-"tools.mcp_discovery" = ["capabilities.json"]
 "tools.query_weather" = ["schema.json"]
 "tools.search_journals" = ["schema.json", "stopwords_*.txt"]
 "tools.upgrade" = ["schema.json"]

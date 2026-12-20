@@ -201,6 +201,52 @@ def test_abstract_entities_materializes_profiles_idempotently_and_readonly(
     assert (isolated_data_dir / "entity_graph.yaml").read_bytes() == graph_before
 
 
+def test_legacy_generated_stale_profile_is_still_recognized_and_cleaned(
+    isolated_data_dir: Path,
+) -> None:
+    """Prior versions wrote ``generated_by: life-index abstract --entities``.
+
+    Those profiles must stay recognized after the canonical command rename,
+    so a stale legacy profile is still reported and cleaned up on delete or
+    graph changes instead of silently lingering.
+    """
+    _setup_fixture(isolated_data_dir)  # actor-morgan.md carries the legacy generated_by
+
+    payload = _run_abstract_entities(isolated_data_dir)
+
+    result = payload[0]
+    assert result["success"] is True
+    assert result["removed_stale_profiles"] == ["actor-morgan.md"]
+    assert not (isolated_data_dir / "Entities" / "actor-morgan.md").exists()
+
+
+def test_user_authored_entity_doc_without_generator_marker_is_preserved(
+    isolated_data_dir: Path,
+) -> None:
+    """Only generated profiles are cleanup candidates; hand-written files stay."""
+    _setup_fixture(isolated_data_dir)
+    note_path = isolated_data_dir / "Entities" / "actor-morgan.md"
+    note_path.write_text(
+        "\n".join(
+            [
+                "---",
+                "entity_id: actor-morgan",
+                "generated_by: manual",
+                "---",
+                "",
+                "# Morgan (hand-written notes)",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    payload = _run_abstract_entities(isolated_data_dir)
+
+    assert payload[0]["success"] is True
+    assert payload[0]["removed_stale_profiles"] == []
+    assert note_path.exists()
+
+
 def test_self_profile_signpost_is_static_and_does_not_create_user_profile(
     isolated_data_dir: Path,
 ) -> None:
