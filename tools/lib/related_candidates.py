@@ -227,9 +227,7 @@ def _lexical_overlap_score(
         pool_size=pool_size,
     )
     title_tags_hits = [
-        token
-        for token in hits
-        if token in current.title_tags and token in candidate.title_tags
+        token for token in hits if token in current.title_tags and token in candidate.title_tags
     ]
     abstract_hits = len(hits) - len(title_tags_hits)
     if len(title_tags_hits) >= 2:

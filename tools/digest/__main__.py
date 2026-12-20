@@ -158,8 +158,7 @@ def _cmd_candidates(args: argparse.Namespace) -> int:
         )
         return 1
     if args.limit is None or not (
-        isinstance(args.limit, int)
-        and CANDIDATES_LIMIT_MIN <= args.limit <= CANDIDATES_LIMIT_MAX
+        isinstance(args.limit, int) and CANDIDATES_LIMIT_MIN <= args.limit <= CANDIDATES_LIMIT_MAX
     ):
         emit_json(
             error_envelope(
@@ -372,12 +371,12 @@ _LINK_EPILOG = (
     "    never truncated automatically\n"
     "    an idempotent request (final list equals the stored list) writes\n"
     "    nothing, bumps no revision, and still refreshes the relation index\n"
-    "    (revision_change_kind \"none\", deduplicated true)\n"
+    '    (revision_change_kind "none", deduplicated true)\n'
     "\n"
     "Fields worth reading in the response:\n"
     "    added / removed        what actually changed, in request order\n"
     "    related_entries        the final stored list\n"
-    "    revision_change_kind   \"relation_only\" (real update) or \"none\"\n"
+    '    revision_change_kind   "relation_only" (real update) or "none"\n'
     "                           (idempotent no-op)\n"
     "    side_effects           revision_publish / journal_commit (commit), then\n"
     "                           legacy_indices, index_b and metadata_relations\n"
@@ -430,10 +429,10 @@ _CANDIDATES_EPILOG = (
     "\n"
     "Fields worth reading in the response:\n"
     "    candidates          scored rel_paths with score, evidence_score,\n"
-    "                        entry_kind (\"journal\" | \"digest\") and\n"
+    '                        entry_kind ("journal" | "digest") and\n'
     "                        score_breakdown; time-only candidates are never\n"
     "                        returned\n"
-    "    evidence_status     \"ok\", or \"insufficient_metadata\" when the digest\n"
+    '    evidence_status     "ok", or "insufficient_metadata" when the digest\n'
     "                        carries none of title/abstract/people/project/\n"
     "                        topic/tags (candidates stays empty)\n"
     "    scan / pool_counts  scan.complete=false means the answer is partial;\n"
@@ -442,7 +441,7 @@ _CANDIDATES_EPILOG = (
     "\n"
     "Examples:\n"
     "    life-index digest candidates --date 2026-03-07\n"
-    "    life-index digest candidates --data '{\"date\": \"2026-03-07\", \"tags\": [\"熵\"]}'\n"
+    '    life-index digest candidates --data \'{"date": "2026-03-07", "tags": ["熵"]}\'\n'
     "    life-index digest candidates --data-file draft.json\n"
     "    life-index digest candidates --all-missing\n"
     "\n"

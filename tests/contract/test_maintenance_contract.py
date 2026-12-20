@@ -507,9 +507,7 @@ class TestOrphanRelatedEntriesContract:
     canonical live-file rule, not by ``entity_graph.yaml``.
     """
 
-    def test_clean_bidirectional_links_pass_without_entity_graph(
-        self, tmp_path: Path
-    ) -> None:
+    def test_clean_bidirectional_links_pass_without_entity_graph(self, tmp_path: Path) -> None:
         from tools.maintenance import checks
 
         fragment_rel = "Journals/2026/03/life-index_2026-03-07_001.md"
@@ -533,9 +531,7 @@ class TestOrphanRelatedEntriesContract:
         from tools.maintenance import checks
 
         missing = "Journals/2026/03/digest_2026-03-09.md"
-        _write_sandbox_journal(
-            tmp_path, "Journals/2026/03/life-index_2026-03-07_001.md", [missing]
-        )
+        _write_sandbox_journal(tmp_path, "Journals/2026/03/life-index_2026-03-07_001.md", [missing])
 
         result = checks.check_orphan_related_entries(data_dir=str(tmp_path))
 

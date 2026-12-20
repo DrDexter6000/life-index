@@ -190,8 +190,7 @@ def _invalid_digest_envelope(rel_path: str, problems: Any) -> dict[str, Any]:
         ErrorCode.DIGEST_FILE_INVALID,
         "the existing digest file is not a readable day digest; it will not be edited",
         {"path": rel_path, "problems": [dict(problem) for problem in problems]},
-        "Report the file and its problems to the user; do not retry or repair it"
-        " automatically",
+        "Report the file and its problems to the user; do not retry or repair it" " automatically",
     )
 
 
@@ -360,8 +359,7 @@ def _sidecar_conflict_envelope(rel_path: str, exc: DigestRevisionConflict) -> di
             "expected": {"revision": exc.revision},
             "actual": {"path": rel_path_of(exc.revision_path)},
         },
-        "Inspect the stored revision file and report it to the user; nothing was"
-        " overwritten",
+        "Inspect the stored revision file and report it to the user; nothing was" " overwritten",
     )
 
 
@@ -495,8 +493,7 @@ def _link_locked(
             ErrorCode.DIGEST_NOT_FOUND,
             "no day digest exists for this day",
             {"date": day, "rel_path": rel_path},
-            "Build it with `digest prepare --date` and `digest write`, or check"
-            " the date",
+            "Build it with `digest prepare --date` and `digest write`, or check" " the date",
         )
     try:
         existing = read_digest_file(target)

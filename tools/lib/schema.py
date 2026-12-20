@@ -342,15 +342,10 @@ def validate_canonical_relation_target(path: str) -> str | None:
 
 def digest_self_relation_path(filename_date: str) -> str:
     """The canonical ``rel_path`` a day digest of ``filename_date`` lives at."""
-    return (
-        f"Journals/{filename_date[:4]}/{filename_date[5:7]}/"
-        f"digest_{filename_date}.md"
-    )
+    return f"Journals/{filename_date[:4]}/{filename_date[5:7]}/" f"digest_{filename_date}.md"
 
 
-def _digest_related_entries_issues(
-    value: Any, filename_date: str | None
-) -> list[dict[str, str]]:
+def _digest_related_entries_issues(value: Any, filename_date: str | None) -> list[dict[str, str]]:
     """Issues of the structural ``related_entries`` relation list of a digest.
 
     The list must be non-empty (an empty list is stored by omission, never as

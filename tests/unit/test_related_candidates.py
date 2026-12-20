@@ -85,9 +85,7 @@ def test_suggest_related_entries_skips_self_and_existing_relations() -> None:
     assert candidates == []
 
 
-def test_suggest_related_entries_includes_structured_reasons_and_human_summary() -> (
-    None
-):
+def test_suggest_related_entries_includes_structured_reasons_and_human_summary() -> None:
     current = {
         "path": "Journals/2026/04/current.md",
         "date": "2026-04-03",
@@ -115,9 +113,7 @@ def test_suggest_related_entries_includes_structured_reasons_and_human_summary()
     assert candidates[0]["match_reason"]
     assert candidates[0]["reasons"]
     assert candidates[0]["score_breakdown"]
-    assert candidates[0]["score"] == sum(
-        item["score"] for item in candidates[0]["score_breakdown"]
-    )
+    assert candidates[0]["score"] == sum(item["score"] for item in candidates[0]["score_breakdown"])
 
 
 def test_suggest_related_entries_assigns_stable_candidate_ids() -> None:

@@ -424,7 +424,13 @@ def test_candidates_for_draft_excludes_own_date_fragments(isolated_data_dir: Pat
     )
 
     envelope = candidates_for_draft(
-        {"date": DAY, "title": "新的摘要", "abstract": "关于熵", "tags": ["熵"], "topic": ["think"]},
+        {
+            "date": DAY,
+            "title": "新的摘要",
+            "abstract": "关于熵",
+            "tags": ["熵"],
+            "topic": ["think"],
+        },
         limit=8,
     )
 
@@ -623,7 +629,9 @@ def test_cli_draft_payload_from_stdin(
 
 def _seed_entropy_archive(data_dir: Path) -> str:
     """An old entropy journal + one admitted digest; returns the digest rel_path."""
-    _write_journal_file(data_dir, day=OLD_DAY, seq=1, title="熵与秩序", tags=["熵"], topic=["think"])
+    _write_journal_file(
+        data_dir, day=OLD_DAY, seq=1, title="熵与秩序", tags=["熵"], topic=["think"]
+    )
     conn = init_metadata_cache()
     try:
         for path in sorted((data_dir / "Journals").rglob("life-index_*.md")):

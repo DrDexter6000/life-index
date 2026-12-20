@@ -225,9 +225,7 @@ def _attach_relation_fields(items: list[dict[str, Any]]) -> None:
     created): ``backlinked_by`` is ``None`` exactly when the index is missing
     or unreadable, ``relation_index_status`` says which.
     """
-    rel_paths = [
-        str(item["rel_path"]) for item in items if isinstance(item.get("rel_path"), str)
-    ]
+    rel_paths = [str(item["rel_path"]) for item in items if isinstance(item.get("rel_path"), str)]
     backlinks, status = query_backlinked_by_readonly(rel_paths)
     table = backlinks or {}
     for item in items:

@@ -133,9 +133,7 @@ def _prepare_and_write(
     return _write_digest(data_dir, payload)
 
 
-def _stored_triples(
-    data_dir: Path, fragments: list[tuple[str, Path]]
-) -> list[dict[str, str]]:
+def _stored_triples(data_dir: Path, fragments: list[tuple[str, Path]]) -> list[dict[str, str]]:
     return [
         {
             "id": fragment_id,
@@ -222,18 +220,14 @@ class TestSchemaRelatedEntries:
 
     def test_empty_list_and_non_list_are_rejected(self):
         for value in ([], "Journals/2026/03/x.md", 3, None):
-            issues = validate_digest_metadata(
-                self._metadata_with_related(value), filename_date=DAY
-            )
+            issues = validate_digest_metadata(self._metadata_with_related(value), filename_date=DAY)
             assert issues, f"value {value!r} must be rejected"
             assert all(issue["kind"] == "bad_field" for issue in issues)
             assert all(issue["field"] == "related_entries" for issue in issues)
 
     def test_duplicates_and_more_than_ten_are_rejected(self):
         duplicate = [OTHER_FRAGMENT_REL, OTHER_FRAGMENT_REL]
-        issues = validate_digest_metadata(
-            self._metadata_with_related(duplicate), filename_date=DAY
-        )
+        issues = validate_digest_metadata(self._metadata_with_related(duplicate), filename_date=DAY)
         assert any("duplicate" in issue["message"] for issue in issues)
 
         eleven = [f"Journals/2026/03/life-index_2026-03-0{day}_1.md" for day in range(1, 9)]
@@ -272,8 +266,7 @@ class TestSchemaRelatedEntries:
         metadata["title"] = "A digest with descriptive fields"
         issues = validate_digest_metadata(metadata, filename_date=DAY)
         assert any(
-            issue["field"] == "written_by" and issue["kind"] == "missing_fields"
-            for issue in issues
+            issue["field"] == "written_by" and issue["kind"] == "missing_fields" for issue in issues
         )
 
 
@@ -635,14 +628,10 @@ class TestDigestLink:
         assert empty["success"] is False
         assert empty["error"]["code"] == "E0001"
 
-    def test_more_than_ten_entries_is_refused_without_truncation(
-        self, isolated_data_dir: Path
-    ):
+    def test_more_than_ten_entries_is_refused_without_truncation(self, isolated_data_dir: Path):
         self._written_digest(isolated_data_dir)
         ten_links = [
-            f"Journals/2026/03/digest_2026-03-{day:02d}.md"
-            for day in range(1, 12)
-            if day != 7
+            f"Journals/2026/03/digest_2026-03-{day:02d}.md" for day in range(1, 12) if day != 7
         ]
         assert len(ten_links) == 10
         for target in ten_links:
@@ -708,9 +697,7 @@ class TestDigestLink:
         assert covered["error"]["code"] == "E0001"
         assert covered["error"]["details"]["reason"] == "covered_fragment"
 
-    def test_archived_revision_holds_the_exact_previous_bytes(
-        self, isolated_data_dir: Path
-    ):
+    def test_archived_revision_holds_the_exact_previous_bytes(self, isolated_data_dir: Path):
         self._written_digest(isolated_data_dir)
         before = digest_path(DAY).read_bytes()
 
@@ -762,9 +749,7 @@ class TestDigestShowRelations:
             extra_metadata={"related_entries": [OTHER_FRAGMENT_REL]},
         )
 
-    def test_show_without_index_is_readonly_and_reports_missing(
-        self, isolated_data_dir: Path
-    ):
+    def test_show_without_index_is_readonly_and_reports_missing(self, isolated_data_dir: Path):
         self._plant_linked_digest(isolated_data_dir)
         cache_dir = isolated_data_dir / ".cache"
         shutil.rmtree(cache_dir, ignore_errors=True)
@@ -847,21 +832,13 @@ def _seed_journal_pair(isolated_data_dir: Path) -> tuple[Path, Path]:
         isolated_data_dir,
         wall_day=OTHER_DAY,
         seq=2,
-        content=(
-            "---\n"
-            'title: "Target"\n'
-            f"date: {OTHER_DAY}\n"
-            "---\n\n"
-            "Target body\n"
-        ),
+        content=("---\n" 'title: "Target"\n' f"date: {OTHER_DAY}\n" "---\n\n" "Target body\n"),
     )
     return source, target
 
 
 class TestJournalGetRelations:
-    def test_get_reports_relations_and_stored_metadata_untouched(
-        self, isolated_data_dir: Path
-    ):
+    def test_get_reports_relations_and_stored_metadata_untouched(self, isolated_data_dir: Path):
         source, _target = _seed_journal_pair(isolated_data_dir)
         from tools.journal.__main__ import run_journal_get
 
@@ -900,9 +877,7 @@ class TestJournalGetRelations:
         assert result["data"]["relation_index_status"] == "ok"
         assert result["data"]["related_entries"] == []
 
-    def test_batch_get_reports_backlinks_and_refuses_digests(
-        self, isolated_data_dir: Path
-    ):
+    def test_batch_get_reports_backlinks_and_refuses_digests(self, isolated_data_dir: Path):
         source, target = _seed_journal_pair(isolated_data_dir)
         conn = init_metadata_cache()
         try:
@@ -1083,9 +1058,7 @@ class TestBuildIndexRelations:
             unreadable_paths=("Journals/2026/03/locked",),
             admitted=(),
         )
-        monkeypatch.setattr(
-            admission_module, "scan_digest_admission", lambda *_a, **_k: incomplete
-        )
+        monkeypatch.setattr(admission_module, "scan_digest_admission", lambda *_a, **_k: incomplete)
 
         from tools.build_index import build_all
 
@@ -1109,9 +1082,7 @@ class TestBuildIndexRelations:
 
 
 class TestSearchFallbackIncludesDigests:
-    def test_source_backlinks_see_journals_and_admitted_digests(
-        self, isolated_data_dir: Path
-    ):
+    def test_source_backlinks_see_journals_and_admitted_digests(self, isolated_data_dir: Path):
         from tools.search_journals.ranking import _build_source_backlinks
 
         journal = write_fragment(

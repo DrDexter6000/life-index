@@ -1114,9 +1114,7 @@ class TestVerifyRelatedEntries:
         if related is not None:
             items = ", ".join(f'"{item}"' for item in related)
             lines.append(f"related_entries: [{items}]")
-        target.write_text(
-            "---\n" + "\n".join(lines) + "\n---\n\ndigest body\n", encoding="utf-8"
-        )
+        target.write_text("---\n" + "\n".join(lines) + "\n---\n\ndigest body\n", encoding="utf-8")
         return target
 
     def test_valid_journal_and_digest_links_are_not_issues(
@@ -1153,9 +1151,7 @@ class TestVerifyRelatedEntries:
         assert _check(result, "digest_files")["status"] == "ok"
         assert result["success"] is True
 
-    def test_dangling_target_is_a_warning(
-        self, verify_paths: dict[str, Path]
-    ) -> None:
+    def test_dangling_target_is_a_warning(self, verify_paths: dict[str, Path]) -> None:
         missing = "Journals/2026/03/digest_2026-03-09.md"
         _write_journal(
             verify_paths["journals_dir"],
@@ -1188,14 +1184,10 @@ class TestVerifyRelatedEntries:
         check = _check(result, "related_entries")
 
         assert check["status"] == "warning"
-        assert check["issues"] == [
-            f"{self_path}: related_entries self_link -> {self_path}"
-        ]
+        assert check["issues"] == [f"{self_path}: related_entries self_link -> {self_path}"]
         assert result["success"] is False
 
-    def test_revisions_target_is_an_invalid_target(
-        self, verify_paths: dict[str, Path]
-    ) -> None:
+    def test_revisions_target_is_an_invalid_target(self, verify_paths: dict[str, Path]) -> None:
         stored = "Journals/2026/03/.revisions/digest_2026-03-07.md"
         self._write_digest_file(
             verify_paths["journals_dir"],
@@ -1208,13 +1200,9 @@ class TestVerifyRelatedEntries:
             parents=True, exist_ok=True
         )
         revision = (
-            verify_paths["journals_dir"]
-            / "2026"
-            / "03"
-            / ".revisions"
-            / "digest_2026-03-07.md"
+            verify_paths["journals_dir"] / "2026" / "03" / ".revisions" / "digest_2026-03-07.md"
         )
-        revision.write_text("---\nkind: \"digest\"\n---\n\nstale\n", encoding="utf-8")
+        revision.write_text('---\nkind: "digest"\n---\n\nstale\n', encoding="utf-8")
 
         result = run_verify()
         check = _check(result, "related_entries")
