@@ -59,8 +59,14 @@ from ..lib.config import (
 )
 from ..lib.entry_id import classify_stored_entry_id
 from ..lib.errors import ErrorCode
-from ..lib.journal_files import JournalFileKind, is_new_form_fragment, iter_journal_files_of_kind
+from ..lib.journal_files import (
+    JournalFileKind,
+    classify_entry_kind,
+    is_new_form_fragment,
+    iter_journal_files_of_kind,
+)
 from ..lib.paths import get_journals_dir
+from .admission import AdmittedDigest
 from .attribution import attribute_fragment, parse_day_boundary
 from .files import (
     DigestFile,
@@ -265,6 +271,86 @@ def _pending_entry(
     }
 
 
+def _record_covered_by(record: FragmentInput, *, digest_day: str, boundary: str) -> bool:
+    """The one coverage verification rule, shared by legacy and admitted reads.
+
+    A digest input names its fragment by **path and id together** (checked by
+    the caller's record lookup): the pair still covers the record only when
+    re-attributing the record under the digest's own stored boundary lands it
+    on the digest's own day **and** the record sits in that day's folder
+    window. A fragment whose time or id was edited after the digest was
+    written has left that digest's day and is uncovered again.
+    """
+    if attribute_fragment(record.path, record.metadata, boundary).day != digest_day:
+        return False
+    return record.attribution.folder_month in day_month_keys(digest_day, boundary)
+
+
+def fragment_records_by_key(archive_scan: ArchiveScan) -> dict[tuple[str, str], FragmentInput]:
+    """The scan's **raw fragments** keyed by ``(rel_path, id)``.
+
+    Only records whose ``classify_entry_kind`` is ``"fragment"`` enter the
+    map, so a same-day structured ``write`` journal can never be treated as a
+    covered raw fragment even when a digest names it among its inputs.
+    """
+    records: dict[tuple[str, str], FragmentInput] = {}
+    for record in archive_scan.records:
+        if classify_entry_kind(record.path, record.metadata) != "fragment":
+            continue
+        records.setdefault((record.rel_path, str(record.digest_id)), record)
+    return records
+
+
+def covered_fragment_paths_for_digest(
+    admitted: AdmittedDigest,
+    records_by_key: Mapping[tuple[str, str], FragmentInput],
+) -> set[str]:
+    """The raw-fragment rel_paths one admitted digest strictly covers.
+
+    Works for every admitted digest — natural-day ``00:00`` and legacy
+    (e.g. ``04:00``) boundaries alike: the digest's own stored ``day_boundary``
+    decides the re-attribution and the folder window. The input must name the
+    fragment by **path and id together**, so a fragment edited after the
+    digest was written is uncovered, never silently folded.
+    """
+    try:
+        boundary = canonical_day_boundary(admitted.file.day_boundary)
+    except DayBoundaryConfigError:
+        return set()
+    covered: set[str] = set()
+    for item in admitted.inputs:
+        path = item.get("path")
+        item_id = item.get("id")
+        if not (isinstance(path, str) and path and isinstance(item_id, str) and item_id):
+            continue
+        record = records_by_key.get((path, item_id))
+        if record is None:
+            continue
+        if _record_covered_by(record, digest_day=admitted.date, boundary=boundary):
+            covered.add(record.rel_path)
+    return covered
+
+
+def digest_covered_fragment_paths(
+    admitted_digests: Sequence[AdmittedDigest],
+    archive_scan: ArchiveScan,
+) -> set[str]:
+    """The raw-fragment rel_paths these admitted digests strictly cover.
+
+    The one reusable coverage read for every consumer that folds covered raw
+    fragments (``digest candidates`` pool assembly and its callers): every
+    admitted digest — ``00:00`` natural-day and legacy ``04:00`` boundaries
+    alike — is checked with the same strict rule ``pending`` applies to
+    legacy digests (path + id together, re-attributed under the digest's own
+    stored boundary, inside its folder window, raw fragments only).
+    """
+    records_by_key = fragment_records_by_key(archive_scan)
+    covered: set[str] = set()
+    for admitted in admitted_digests:
+        covered |= covered_fragment_paths_for_digest(admitted, records_by_key)
+    return covered
+
+
 def _legacy_coverage(
     digest_entries: Sequence[_DigestEntry],
     placement_problems: Mapping[str, Sequence[Mapping[str, Any]]],
@@ -321,11 +407,9 @@ def _legacy_cover(
     and must be reported as uncovered work again.
     """
     for candidate in covered.get((record.rel_path, str(record.digest_id)), ()):
-        boundary = candidate["day_boundary"]
-        attribution = attribute_fragment(record.path, record.metadata, boundary)
-        if attribution.day != candidate["date"]:
-            continue
-        if record.attribution.folder_month not in day_month_keys(candidate["date"], boundary):
+        if not _record_covered_by(
+            record, digest_day=candidate["date"], boundary=candidate["day_boundary"]
+        ):
             continue
         return dict(candidate)
     return None
@@ -593,6 +677,9 @@ def pending_digests(range_text: Any = None) -> dict[str, Any]:
 
 
 __all__ = [
+    "covered_fragment_paths_for_digest",
+    "digest_covered_fragment_paths",
+    "fragment_records_by_key",
     "parse_range",
     "pending_digests",
 ]

@@ -72,6 +72,7 @@ from .index_updater import (
 )
 from ..lib.pending_writes import mark_pending
 from ..entity.candidate_pool import capture_write_time_candidates
+from ..digest.candidates import build_related_candidate_pool
 from .confirmation import (
     _build_confirmation_payload,
     _build_post_write_confirmation,
@@ -310,6 +311,12 @@ def _resolve_related_candidates(
     cannot be opened after its bounded wait (another process holds it mid-
     initialization or write), the write proceeds without candidates and
     records the degraded step instead of failing the journal.
+
+    The candidate pool is the unified cross-kind pool (Slice 2, CHARTER
+    v1.21.0): historical journals AND historical admitted digests, with raw
+    fragments a live digest strictly covers folded out. It is read-only; a
+    pool-assembly failure degrades to the metadata-cache rows alone (also
+    non-blocking — the journal write never depends on candidates).
     """
     candidate_entries: list[dict[str, Any]] = []
     try:
@@ -332,13 +339,35 @@ def _resolve_related_candidates(
                 "life-index index --rebuild only if this record keeps appearing"
             ),
         )
+    try:
+        candidate_entries, _pool_diagnostics = build_related_candidate_pool(
+            metadata_entries=candidate_entries
+        )
+    except Exception as exc:  # noqa: BLE001 - advisory step, never fails the write
+        logger.warning("统一候选池装配失败，降级为元数据缓存行：%s", exc)
+        _record_side_effect(
+            result,
+            name="related_candidate_pool",
+            phase="pre_commit",
+            status=SideEffectExecutionStatus.FAILED,
+            blocking=False,
+            error=str(exc),
+            recovery_strategy=(
+                "no action needed for this write: related candidates are "
+                "advisory and the cache rows above were still used; run "
+                "life-index index --rebuild only if this record keeps appearing"
+            ),
+        )
     current_entry = {
         "date": data.get("date"),
+        "title": data.get("title", ""),
+        "abstract": data.get("abstract", ""),
         "topic": data.get("topic"),
         "people": data.get("people"),
         "project": data.get("project"),
         "tags": data.get("tags"),
         "related_entries": data.get("related_entries", []),
+        "entry_kind": "journal",
     }
     result["related_candidates"] = suggest_related_entries(current_entry, candidate_entries)
     result["confirmation"] = _build_confirmation_payload(

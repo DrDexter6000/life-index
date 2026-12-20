@@ -96,6 +96,10 @@
                 "title": {"type": "string"},
                 "date": {"type": "string"},
                 "abstract": {"type": "string"},
+                "entry_kind": {
+                  "type": "string",
+                  "description": "The candidate's file kind: \"digest\" for an admitted day digest, \"journal\" otherwise."
+                },
                 "score": {"type": "number"},
                 "match_reason": {"type": "string"},
                 "reasons": {"type": "array"},
@@ -117,6 +121,10 @@
             "title": {"type": "string"},
             "date": {"type": "string"},
             "abstract": {"type": "string"},
+            "entry_kind": {
+              "type": "string",
+              "description": "The candidate's file kind: \"digest\" for an admitted day digest, \"journal\" otherwise."
+            },
             "score": {"type": "number"},
             "match_reason": {"type": "string"},
             "reasons": {"type": "array"},

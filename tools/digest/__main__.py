@@ -23,6 +23,14 @@ from ..lib.errors import ErrorCode
 from ..lib.help_fields import render_field_help
 from ..lib.json_output import add_json_compat_flag, emit_json
 from ..lib.stdin_text import read_stdin_utf8
+from .candidates import (
+    CANDIDATES_DEFAULT_LIMIT,
+    CANDIDATES_LIMIT_MAX,
+    CANDIDATES_LIMIT_MIN,
+    candidates_all_missing,
+    candidates_for_date,
+    candidates_for_draft,
+)
 from .files import error_envelope
 from .link import link_digest
 from .pending import pending_digests
@@ -121,6 +129,60 @@ def _cmd_link(args: argparse.Namespace) -> int:
 def _cmd_pending(args: argparse.Namespace) -> int:
     """Execute digest pending (read-only: no lock, no writes, no directories)."""
     result = pending_digests(args.range)
+    emit_json(result)
+    return 0 if result.get("success") else 1
+
+
+def _selected_candidate_modes(args: argparse.Namespace) -> list[str]:
+    """The mode flags this invocation selected (must be exactly one)."""
+    flags = (
+        ("--date", args.date is not None),
+        ("--data", args.data is not None),
+        ("--data-file", args.data_file is not None),
+        ("--all-missing", bool(args.all_missing)),
+    )
+    return [name for name, selected in flags if selected]
+
+
+def _cmd_candidates(args: argparse.Namespace) -> int:
+    """Execute digest candidates (read-only: no lock, no writes, no directories)."""
+    selected = _selected_candidate_modes(args)
+    if len(selected) != 1:
+        emit_json(
+            error_envelope(
+                ErrorCode.INVALID_INPUT,
+                "exactly one of --date / --data / --data-file / --all-missing is required",
+                {"selected": selected},
+                "pass exactly one mode flag; nothing was read or written",
+            )
+        )
+        return 1
+    if args.limit is None or not (
+        isinstance(args.limit, int)
+        and CANDIDATES_LIMIT_MIN <= args.limit <= CANDIDATES_LIMIT_MAX
+    ):
+        emit_json(
+            error_envelope(
+                ErrorCode.INVALID_INPUT,
+                "--limit must be an integer between 1 and 50",
+                {"field": "limit", "value": args.limit},
+                f"pass --limit as an integer in [{CANDIDATES_LIMIT_MIN}, {CANDIDATES_LIMIT_MAX}]",
+            )
+        )
+        return 1
+    mode = selected[0]
+    if mode == "--all-missing":
+        result = candidates_all_missing(limit=args.limit)
+    elif mode == "--date":
+        result = candidates_for_date(args.date, limit=args.limit)
+    else:
+        try:
+            payload = _load_payload(args)
+        except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
+            # FileNotFoundError is an OSError; the shared helper reports it as E0100.
+            emit_json(_payload_error(args, exc))
+            return 1
+        result = candidates_for_draft(payload, limit=args.limit)
     emit_json(result)
     return 0 if result.get("success") else 1
 
@@ -342,6 +404,57 @@ _LINK_EPILOG = (
     "    E0200  a filesystem failure while publishing; resolve it and retry\n"
 )
 
+_CANDIDATES_EPILOG = (
+    "Read-only related-entry candidates over the unified cross-kind pool:\n"
+    "historical journals AND admitted day digests, with raw fragments a live\n"
+    "digest strictly covers folded out. No lock, no writes, no directories, no\n"
+    "SQLite creation — a missing metadata cache is never built, the archive is\n"
+    "scanned read-only instead. Select exactly one mode:\n"
+    "\n"
+    "Modes:\n"
+    "    --date D          candidates for one stored day digest; excludes the\n"
+    "                      digest itself, its stored related_entries and its own\n"
+    "                      covered raw fragments; E0906 when the day has no\n"
+    "                      digest, E0905 when the file is not a current valid\n"
+    "                      day digest\n"
+    "    --data JSON       pre-write lookup from a draft payload (same loader\n"
+    "                      as digest write: inline JSON, '-' = stdin,\n"
+    "                      '@file' = file); date required; excludes the draft's\n"
+    "                      future digest path, the supplied related_entries and\n"
+    "                      the raw fragments currently attributed to date\n"
+    "    --data-file PATH  read the draft payload from a file\n"
+    "    --all-missing     one compact item per admitted digest that has no\n"
+    "                      related_entries yet (chronological): identity,\n"
+    "                      evidence status and candidates — never body bytes,\n"
+    "                      never the full inputs list\n"
+    "\n"
+    "Fields worth reading in the response:\n"
+    "    candidates          scored rel_paths with score, evidence_score,\n"
+    "                        entry_kind (\"journal\" | \"digest\") and\n"
+    "                        score_breakdown; time-only candidates are never\n"
+    "                        returned\n"
+    "    evidence_status     \"ok\", or \"insufficient_metadata\" when the digest\n"
+    "                        carries none of title/abstract/people/project/\n"
+    "                        topic/tags (candidates stays empty)\n"
+    "    scan / pool_counts  scan.complete=false means the answer is partial;\n"
+    "                        pool_counts separates journals, fragments,\n"
+    "                        digests and folded_fragments\n"
+    "\n"
+    "Examples:\n"
+    "    life-index digest candidates --date 2026-03-07\n"
+    "    life-index digest candidates --data '{\"date\": \"2026-03-07\", \"tags\": [\"熵\"]}'\n"
+    "    life-index digest candidates --data-file draft.json\n"
+    "    life-index digest candidates --all-missing\n"
+    "\n"
+    "Refusals (exit 1, one JSON envelope; success exits 0):\n"
+    "    E0001  no mode flag or more than one, a non-calendar --date, a broken\n"
+    "           payload, or --limit outside 1..50\n"
+    "    E0100  the payload file (--data-file or --data @file) does not exist\n"
+    "    E0906  no digest exists for that day\n"
+    "    E0905  the day's digest file is not a current valid day digest;\n"
+    "           report it, do not repair\n"
+)
+
 
 def main() -> None:
     """CLI entry point."""
@@ -357,6 +470,7 @@ Examples:
     life-index digest show --date 2026-03-07
     life-index digest show --id <digest id> --revision 1
     life-index digest link --date 2026-03-07 --add Journals/2026/03/life-index_2026-03-07_001.md
+    life-index digest candidates --date 2026-03-07
         """,
     )
     add_json_compat_flag(parser)
@@ -466,6 +580,53 @@ Examples:
     )
     add_json_compat_flag(link_parser)
     link_parser.set_defaults(func=_cmd_link)
+
+    candidates_parser = subparsers.add_parser(
+        "candidates",
+        help=(
+            "Read-only related-entry candidates over the unified cross-kind pool"
+            " (journals + digests)"
+        ),
+        description=(
+            "Read-only related-entry candidates over the unified cross-kind pool:"
+            " historical journals and admitted day digests, with covered raw"
+            " fragments folded. No lock, no writes, no directories, no SQLite"
+            " creation."
+        ),
+        epilog=_CANDIDATES_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    candidates_parser.add_argument(
+        "--date",
+        help="Candidates for the stored day digest of DATE, YYYY-MM-DD",
+    )
+    candidates_parser.add_argument(
+        "--data",
+        help=(
+            "Draft payload JSON for a pre-write lookup; '-' reads the payload"
+            " from stdin, '@file' from a file"
+        ),
+    )
+    candidates_parser.add_argument(
+        "--data-file",
+        help="Read the draft payload JSON from a file",
+    )
+    candidates_parser.add_argument(
+        "--all-missing",
+        action="store_true",
+        help=(
+            "One compact item per admitted digest that has no related_entries"
+            " yet (chronological backfill prep)"
+        ),
+    )
+    candidates_parser.add_argument(
+        "--limit",
+        type=int,
+        default=CANDIDATES_DEFAULT_LIMIT,
+        help=f"Maximum candidates per digest, 1..50 (default {CANDIDATES_DEFAULT_LIMIT})",
+    )
+    add_json_compat_flag(candidates_parser)
+    candidates_parser.set_defaults(func=_cmd_candidates)
 
     args = parser.parse_args()
     if not getattr(args, "func", None):

@@ -320,6 +320,97 @@ SOURCE_TIER_WEIGHTS = {
 
 
 # =============================================================================
+# Related-Entry Candidate Scoring (Slice 2, day-digest logical links)
+# =============================================================================
+
+# ADR-018: deterministic related-entry candidate weights and caps.
+#
+# The scorer (tools/lib/related_candidates.py) stays pure and imports only
+# from tools.lib — never from tools.digest or any feature package. These
+# constants are the single source of truth for its weights. The thematic
+# signals (single exact tag, separator-bounded root tag, lightweight lexical
+# concept overlap) exist to fix cross-month conceptual recall (e.g. tags
+# "低熵体" / "熵增" / "熵") without digest FTS5 ingestion.
+#
+# Anti-crowding: candidates whose only evidence is time proximity are never
+# returned, and ranking is by (evidence_score, score, -distance, rel_path) so
+# a cross-month entry with real thematic evidence outranks a crowd of recent
+# topic-only entries while time still breaks ties among equal-evidence peers.
+
+# Core structural signals (preserved from the pre-Slice-2 engine).
+RELATED_SAME_PEOPLE_SCORE: int = 40
+RELATED_SAME_PROJECT_SCORE: int = 30
+RELATED_SAME_TOPIC_SCORE: int = 20
+
+# Exact tag overlap (NFKC + casefold normalized comparison). One signal,
+# non-stacking: >= 2 shared tags score 15, exactly 1 shared tag scores 10.
+RELATED_TAG_OVERLAP_MULTI_SCORE: int = 15
+RELATED_TAG_OVERLAP_SINGLE_SCORE: int = 10
+
+# Separator-bounded root/hierarchy tag overlap ("ai/agents" matches "ai" or
+# "ai/memory"; ONLY explicit hierarchy/compound separators split a tag, never
+# arbitrary substrings — "art" never matches "start"). Capped once per
+# candidate; tags already matched by exact tag_overlap are excluded.
+RELATED_ROOT_TAG_SEPARATORS: tuple[str, ...] = ("/", ":", "-", "_", " ")
+RELATED_ROOT_TAG_OVERLAP_SCORE: int = 6
+
+# Lightweight lexical concept overlap on title + tags + abstract (query-mode
+# segmentation; never digest bodies, never FTS5).
+RELATED_LEXICAL_TITLE_TAGS_SINGLE: int = 8  # one distinct title/tags concept hit
+RELATED_LEXICAL_TITLE_TAGS_CAP: int = 12  # two or more distinct title/tags hits
+RELATED_LEXICAL_ABSTRACT_SINGLE: int = 3  # abstract-only supplementary hit
+RELATED_LEXICAL_ABSTRACT_CAP: int = 4  # two or more abstract-only hits
+RELATED_LEXICAL_TOTAL_CAP: int = 12
+
+# Time proximity: distance <= 30 days scores 10..1 (closer is higher).
+RELATED_CLOSE_IN_TIME_MAX_DAYS: int = 30
+RELATED_CLOSE_IN_TIME_MAX_SCORE: int = 10
+RELATED_CLOSE_IN_TIME_MIN_SCORE: int = 1
+# A candidate without a parsable date sorts as if it were this far away.
+RELATED_UNKNOWN_DISTANCE_DAYS: int = 9999
+
+# Lexical token filters.
+RELATED_MIN_TOKEN_CHARS: int = 2
+# Common English function words (the Chinese ones are filtered by the shared
+# tokenizer in query mode and by the single-char list below).
+RELATED_ENGLISH_STOP_WORDS: frozenset[str] = frozenset(
+    {
+        "the", "a", "an", "and", "or", "of", "to", "in", "on", "for", "with",
+        "is", "are", "was", "were", "be", "been", "am", "it", "its", "this",
+        "that", "these", "those", "i", "you", "he", "she", "we", "they", "my",
+        "your", "his", "her", "our", "their", "at", "as", "by", "from", "not",
+        "no", "but", "so", "if", "then", "do", "does", "did", "have", "has",
+        "had", "will", "would", "can", "could", "should", "may", "might",
+    }
+)
+# High-frequency generic single CJK characters. A 1-char CJK token outside
+# this list can still match when it is a distinctive rare concept (see the
+# rules below) — e.g. "熵" matches, "的"/"低"/"体" never do.
+RELATED_CJK_SINGLE_CHAR_STOP_WORDS: frozenset[str] = frozenset(
+    {
+        "的", "了", "在", "是", "我", "你", "他", "她", "它", "们", "有", "和",
+        "与", "或", "也", "都", "就", "很", "不", "没", "人", "大", "小", "多",
+        "少", "好", "坏", "新", "旧", "高", "低", "长", "短", "上", "下", "中",
+        "前", "后", "里", "外", "日", "月", "年", "天", "时", "分", "体", "增",
+        "减", "做", "去", "来", "看", "说", "想", "用", "为", "把", "被", "给",
+        "到", "从", "向", "对", "于", "等", "着", "过", "这", "那", "一", "二",
+        "三", "四", "五", "六", "七", "八", "九", "十", "个", "次", "件", "篇",
+    }
+)
+# Distinctive-rare single CJK character thresholds: a kept 1-char CJK token
+# matches only when it is a standalone exact tag somewhere in the pool/current
+# entry, or when its document frequency across the pool is low AND it appears
+# in the title/tags surface of both sides.
+RELATED_SINGLE_CJK_SMALL_POOL_SIZE: int = 4  # pools smaller than this are "small"
+RELATED_SINGLE_CJK_SMALL_POOL_MAX_DF: int = 2  # df <= 2 in small pools
+RELATED_SINGLE_CJK_DF_FLOOR: int = 3  # df <= max(floor, len(entries) * ratio)
+RELATED_SINGLE_CJK_DF_RATIO: float = 0.15
+
+# Candidate defaults.
+RELATED_DEFAULT_MAX_CANDIDATES: int = 5
+
+
+# =============================================================================
 # Export all constants
 # =============================================================================
 
@@ -390,4 +481,29 @@ __all__ = [
     "STRUCTURED_INTENT_MATCH_BONUS_KEYWORD",
     # Source-tier ranking boost (gbrain absorption Phase B)
     "SOURCE_TIER_WEIGHTS",
+    # Related-entry candidate scoring (Slice 2, day-digest logical links)
+    "RELATED_SAME_PEOPLE_SCORE",
+    "RELATED_SAME_PROJECT_SCORE",
+    "RELATED_SAME_TOPIC_SCORE",
+    "RELATED_TAG_OVERLAP_MULTI_SCORE",
+    "RELATED_TAG_OVERLAP_SINGLE_SCORE",
+    "RELATED_ROOT_TAG_SEPARATORS",
+    "RELATED_ROOT_TAG_OVERLAP_SCORE",
+    "RELATED_LEXICAL_TITLE_TAGS_SINGLE",
+    "RELATED_LEXICAL_TITLE_TAGS_CAP",
+    "RELATED_LEXICAL_ABSTRACT_SINGLE",
+    "RELATED_LEXICAL_ABSTRACT_CAP",
+    "RELATED_LEXICAL_TOTAL_CAP",
+    "RELATED_CLOSE_IN_TIME_MAX_DAYS",
+    "RELATED_CLOSE_IN_TIME_MAX_SCORE",
+    "RELATED_CLOSE_IN_TIME_MIN_SCORE",
+    "RELATED_UNKNOWN_DISTANCE_DAYS",
+    "RELATED_MIN_TOKEN_CHARS",
+    "RELATED_ENGLISH_STOP_WORDS",
+    "RELATED_CJK_SINGLE_CHAR_STOP_WORDS",
+    "RELATED_SINGLE_CJK_SMALL_POOL_SIZE",
+    "RELATED_SINGLE_CJK_SMALL_POOL_MAX_DF",
+    "RELATED_SINGLE_CJK_DF_FLOOR",
+    "RELATED_SINGLE_CJK_DF_RATIO",
+    "RELATED_DEFAULT_MAX_CANDIDATES",
 ]

@@ -326,6 +326,7 @@ def _project_compact_write_result(result: dict, *, dry_run: bool) -> dict:
                     "title",
                     "display_label",
                     "date",
+                    "entry_kind",
                     "match_reason",
                 ),
             )

@@ -52,7 +52,13 @@ def _confirmation_snapshot_path(journal_path: Path) -> Path:
 
 
 def _candidate_snapshot(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Keep only stable, public candidate fields needed by confirm."""
+    """Keep only stable, public candidate fields needed by confirm.
+
+    ``entry_kind`` (journal vs digest) is preserved when the candidate carries
+    it — every Slice 2 candidate does. Older snapshots and legacy contexts
+    without the key keep their exact old shape instead of gaining a
+    fabricated default.
+    """
     snapshot: list[dict[str, Any]] = []
     for candidate in candidates:
         if not isinstance(candidate, dict):
@@ -61,13 +67,15 @@ def _candidate_snapshot(candidates: list[dict[str, Any]]) -> list[dict[str, Any]
         if not rel_path:
             continue
         candidate_id = candidate.get("candidate_id")
-        snapshot.append(
-            {
-                "candidate_id": candidate_id if isinstance(candidate_id, int) else None,
-                "rel_path": rel_path,
-                "title": str(candidate.get("title") or ""),
-            }
-        )
+        row: dict[str, Any] = {
+            "candidate_id": candidate_id if isinstance(candidate_id, int) else None,
+            "rel_path": rel_path,
+            "title": str(candidate.get("title") or ""),
+        }
+        entry_kind = str(candidate.get("entry_kind") or "").strip()
+        if entry_kind:
+            row["entry_kind"] = entry_kind
+        snapshot.append(row)
     return snapshot
 
 
@@ -193,11 +201,14 @@ def _normalize_candidate_context(
         if not rel_path:
             continue
         candidate_id = candidate.get("candidate_id")
-        normalized_candidate = {
+        normalized_candidate: dict[str, Any] = {
             "candidate_id": candidate_id,
             "rel_path": rel_path,
             "title": str(candidate.get("title") or ""),
         }
+        entry_kind = str(candidate.get("entry_kind") or "").strip()
+        if entry_kind:
+            normalized_candidate["entry_kind"] = entry_kind
         if isinstance(candidate_id, int):
             by_id[candidate_id] = normalized_candidate
         by_rel_path[rel_path] = normalized_candidate
@@ -278,17 +289,26 @@ def _build_approval_summary(
     approved_candidates: list[dict[str, Any]],
     rejected_candidates: list[dict[str, Any]],
 ) -> dict[str, list[dict[str, Any]]]:
-    """Build approval summary with candidate_id, rel_path, title."""
+    """Build approval summary with candidate_id, rel_path, title (and entry_kind).
+
+    ``entry_kind`` is carried when the resolved candidate has it (every Slice
+    2 candidate does); a legacy candidate context without the key keeps the
+    summary's exact historical shape.
+    """
 
     def _summary_rows(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        return [
-            {
+        rows: list[dict[str, Any]] = []
+        for candidate in candidates:
+            row: dict[str, Any] = {
                 "candidate_id": candidate.get("candidate_id"),
                 "rel_path": candidate["rel_path"],
                 "title": candidate.get("title") or "",
             }
-            for candidate in candidates
-        ]
+            entry_kind = str(candidate.get("entry_kind") or "").strip()
+            if entry_kind:
+                row["entry_kind"] = entry_kind
+            rows.append(row)
+        return rows
 
     return {
         "approved": _summary_rows(approved_candidates),
