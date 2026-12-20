@@ -348,9 +348,10 @@ class TestDryRunUrlDownloadIsolation:
         entry = result["attachments_processed"][0]
         assert entry["filename"] == "photo.jpg"
         assert "attachments/2026/03" in entry["rel_path"]
+        assert entry["dry_run_preview"] is True
         assert result["attachments_failed_count"] == 0
-        # The preview fetched into a transient directory, never the archive.
-        assert downloaded["target_dir"] != str(write_env["attachments_dir"])
+        # Dry-run preview performs zero network downloads and writes zero files.
+        assert downloaded == {}
         _assert_no_journal_or_attachment_files(write_env)
 
 

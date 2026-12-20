@@ -24,7 +24,7 @@
 
 ## 会话开始
 
-1. 每次会话的**第一次回复之前**，先运行 `life-index steward show --view session`
+1. 每次会话的**第一次回复之前**，优先一步调用 `life-index brief --view session --json`（或 MCP `brief(view="session")`）合并轻读两份常设文档；也可等价分别运行 `life-index steward show --view session`
    （O(1) 单文件读取：不扫碎片与修订目录，不建目录、不取锁，文件不存在时如实返回
    `exists: false`，什么都不创建），并配对运行
    `life-index user-profile show --view session` 读取用户画像——两份常设文档的主语

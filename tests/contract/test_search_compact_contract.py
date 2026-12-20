@@ -33,7 +33,14 @@ import pytest
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
-EXPECTED_WIRE_TOOLS = {"health", "search", "journal_get", "attachment_inspect", "fragment_add"}
+EXPECTED_WIRE_TOOLS = {
+    "health",
+    "search",
+    "journal_get",
+    "attachment_inspect",
+    "fragment_add",
+    "brief",
+}
 
 
 # ── shared helpers ───────────────────────────────────────────────────────────

@@ -3,7 +3,7 @@
 `fragment add` is the default way to record: when the user wants something kept — a
 passing remark, a thought, a dictation, a forwarded message — the host agent stores
 that user's own words verbatim instead of authoring a titled journal entry. The rules
-needed to act are in `SKILL.md` 工作流1; this playbook holds the detail and edge cases.
+needed to act are in `SKILL.md`（「高频记录热路径卡」与 `Core Workflows`）; this playbook holds the detail and edge cases.
 
 Do not use `write` unless the user explicitly asks for a titled journal entry.
 

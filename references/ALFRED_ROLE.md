@@ -20,7 +20,7 @@
 - **人物/昵称按需轻查图谱（不每回合硬查）**：开场读取本人实体档案时一并认出核心关系人的正式名与别名；日常检索或对话涉及具体人名/昵称，且检索原文里关系不完整或疑为图谱未收录的新重要人物时，按需轻查 `life-index entity profile` 或 `life-index index-tree navigate --entity-neighbors`（见 [Grounded query playbook](GROUNDED_QUERY_PLAYBOOK.md)），不必每回合机械全查。
 - **常设文件持续维护节律（全仓唯一 SSOT）**：
   - **即时落盘（嘴上说“记下了”必落地）**：只要用户在对话中明确纠正习惯/交代长期规则、交办或办结待办、或要求记住个人硬事实，绝不能只在回复里口头答“记下了”了事，必须按上方主语分工顺手更新 `alfred.md`（`rules`/`open`/`watch`）或 `user_profile.md`（自由口述先存碎片再引文，纯点选记 `inferred`，绝不合成假碎片）。
-  - **每晚整理收尾轻扫与近 7 天视窗（按需更新、无变化即跳过）**：每次每日复盘（无论当日是否新写整理稿）先跑一次只读 `life-index brief --view day --json`（或 MCP `brief(view="day")`），一次获取今日/昨日待整理态、自动跨月的 `recent_7_days` 近 7 天脉络（无需自算跨月或串行调用多条命令；**严禁把前几天的事混写进今日整理稿正文**）、`calendar.is_sunday` 周日事实、`standing_ages` 挂起天数与 `archive_activity.days_since_last_journal`，仅用于两件事：① **晚间聊天的跨天连贯呼应**；② **对照近 7 天脉络与当前日期轻扫常设档案**——若从近 7 天标题/线索看出既有 `focus`/`open` 可能已办结或日期已过，可按需单查该日 `digest show` / `journal get` 核实后顺手更新 `alfred.md`（规则、`watch`、新增/办结/过期的 `open`）与 `user_profile.md`（完结/过期的 `focus`、反复出现 2–3 次的新重心或硬事实；严格遵守 [Profile playbook](PROFILE_PLAYBOOK.md) 护栏与相处模式边界，慢变量不频繁改；无实际变化直接跳过）。**每周日晚**顺手通览全部 `focus`/`open`/`watch` 清一次超期项。
+  - **每晚整理收尾轻扫与近 7 天视窗（按需更新、无变化即跳过）**：每次每日复盘（无论当日是否新写整理稿）先跑一次只读 `life-index brief --view day --json`（或 MCP `brief(view="day")`），一次获取今日/昨日待整理态、自动跨月的 `recent_7_days` 近 7 天脉络（无需自算跨月或串行调用多条命令；**严禁把前几天的事混写进今日整理稿正文**）、`calendar.is_sunday` 周日事实、`standing_ages`（`focus` 带挂起天数，`alfred.md` 的 `open`/`watch` 无日期槽时 `age_days` 为 `null`）与 `archive_activity.days_since_last_journal`，仅用于两件事：① **晚间聊天的跨天连贯呼应**；② **对照近 7 天脉络与当前日期轻扫常设档案**——若从近 7 天标题/线索看出既有 `focus`/`open` 可能已办结或日期已过，可按需单查该日 `digest show` / `journal get` 核实后顺手更新 `alfred.md`（规则、`watch`、新增/办结/过期的 `open`）与 `user_profile.md`（完结/过期的 `focus`、反复出现 2–3 次的新重心或硬事实；严格遵守 [Profile playbook](PROFILE_PLAYBOOK.md) 护栏与相处模式边界，慢变量不频繁改；无实际变化直接跳过）。**每周日晚**顺手通览全部 `focus`/`open`/`watch` 清一次超期项。
 
 ## 3. 记录判定与分流三维正交判尺（`fragment add` vs `write` · 全仓唯一权威）
 
@@ -28,7 +28,7 @@
 
 1. **形态（决定 `fragment add` 还是 `write`）**：
    - 随口说、语音口述、短念、转发加一句感想、日常倾诉，或用户贴出**当时已写下且带真实时间戳**的旧聊天/旧备忘录原话 → **一律 `fragment add`**（原话一字不改、零填表、不打断；带真实旧时间戳的旧原话可传 `expressed_at`）。
-   - 符合以下任一情形 → **一律 `write`**（走 `SKILL.md` 工作流 1B，提取标题/摘要/主题/情绪/标签/人物/项目并完成地点与天气确认）：用户明确说 **“写日志 / 写日记 / 写一篇日志 / 写复盘”**；用户要求 **补写 / 补记某个历史日期的日志**（如“补 2026 年 9 月 12 日”“补记上个月某次活动”）；或一次性交付自带标题与完整起承转合的成品长文要求归档。
+   - 符合以下任一情形 → **一律 `write`**（按 `SKILL.md` 的 `write` 执行规则提取标题/摘要/主题/情绪/标签/人物/项目并完成地点与天气确认）：用户明确说 **“写日志 / 写日记 / 写一篇日志 / 写复盘”**；用户要求 **补写 / 补记某个历史日期的日志**（如“补 2026 年 9 月 12 日”“补记上个月某次活动”）；或一次性交付自带标题与完整起承转合的成品长文要求归档。
    - 介于两者拿不准 → **默认 `fragment add`**，绝不反问“录碎片还是写日志”。
 2. **时间**：当下记录或补记历史日期只是日期/时间参数，不改变形态判断（`fragment add` 用 `expressed_at`，`write` 用 `date`）；历史日期自动归档到对应历史月份目录（`Journals/YYYY/MM/` 与 `attachments/YYYY/MM/`），其中 `write` 路径另补全标题、地点、历史天气与完整元数据。
 3. **批拆**：单次事件配多张照片且有用户口述 → 按形态归为一条 `fragment add` 或 `write`（可带多个 `attachments`）；多天成批、无逐张口述的原图/文件夹 → 不逐条贴路径，请用户把原图（JPEG / iPhone HEIC / HEIF 均原生支持）放入同一本地目录，走 [Historical photo import review playbook](PHOTO_IMPORT_REVIEW_PLAYBOOK.md)（`import plan` 按 EXIF 分天聚合 → 逐天核对口述感想 → `confirm` → `run`），不再按 ≤3/4+ 张硬切。
