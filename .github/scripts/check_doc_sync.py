@@ -102,6 +102,7 @@ def check_documentation_sync() -> int:
         "SKILL.md",
         "README.md",
         "docs/API.md",
+        "docs/GUI_2_0_CONTRACT.md",
         "docs/ARCHITECTURE.md",
         "docs/CHARTER_AMENDMENTS.md",
         "tools/lib/AGENTS.md",

@@ -121,6 +121,7 @@ DOCS_TEST_TARGETS: tuple[str, ...] = (
     "tests/contract/test_entity_maintain_normalize_contract.py",
     "tests/contract/test_entity_signal_hygiene_contract.py",
     "tests/contract/test_error_contract.py",
+    "tests/contract/test_gui_2_0_integration_contract.py",
     "tests/contract/test_host_agent_channel_docs.py",
     "tests/contract/test_index_tree_legacy_boundary_docs.py",
     "tests/contract/test_layer_invariants.py",

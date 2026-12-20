@@ -21,6 +21,9 @@
 | [indexing-and-maintenance](./api/indexing-and-maintenance.md) | `build_index`、`generate_index`、`health`、`verify`、`maintenance`、`backup`、`migrate`、`query_weather` |
 | [ops-and-platform](./api/ops-and-platform.md) | `eval`、`upgrade`、`bootstrap`、`sync-skill`、Topic 分类定义、配置文件、CLI version / bootstrap authority、Web runtime freshness fields |
 
+> 独立 GUI（L4 消费者）的启动握手、移动端采集、阅读反链与媒体派生契约：
+> [GUI_2_0_CONTRACT](./GUI_2_0_CONTRACT.md)。
+
 ---
 
 

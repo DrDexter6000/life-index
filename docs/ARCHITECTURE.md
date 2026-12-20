@@ -62,6 +62,9 @@ only to `CHARTER.md §1.10`; this document references the Charter's closed Core
 admission domains without duplicating their domain descriptions.
 <!-- PLATFORM-SSOT:PLATFORM-ROLE-BOUNDARY:END -->
 
+GUI 2.0 consumer contract (startup handshake, mobile capture, reading/backlinks, media streaming):
+[docs/GUI_2_0_CONTRACT.md](./GUI_2_0_CONTRACT.md).
+
 Structured write-input projection: `CHARTER.md §2.3` is the sole authority.
 Host Agents translate natural language and GUI collection/edit surfaces emit the
 same structured arguments; Core deterministically honors non-empty trimmed
