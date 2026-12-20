@@ -277,7 +277,7 @@ def test_readme_uses_public_synthetic_and_advisory_eval_truth() -> None:
     for text in (readme, readme_en):
         assert "2,400+ unit tests" not in text
         assert "keyword-only Recall@5 = **0.7857**" not in text
-        assert "4,200+ pytest-collected tests" in text
+        assert "4,200+ pytest-collected tests" not in text
         assert "108-query" not in text
         assert "Recall@5 = **0.9231**" not in text
         assert "synthetic token-match blocker" in text

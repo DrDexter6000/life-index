@@ -39,10 +39,10 @@ life-index health --json
 
 ```json
 {
-  "package_version": "1.7.0",
+  "package_version": "2.0.0",
   "commit": "<git commit 或空>",
   "bootstrap_manifest": {
-    "repo_version": "1.7.0",
+    "repo_version": "2.0.0",
     "onboarding_schema_version": "2.0",
     "manifest_schema": 1
   }

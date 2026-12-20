@@ -41,6 +41,10 @@ Life Index 是一个 **agent-native、本地优先**的人生档案系统 ——
 - **写入**：人生碎片 → Markdown + YAML，任何文本编辑器可读，50 年不过期
 - **检索**：关键词 + **Index Tree**（人生目录导航）+ Entity Graph，**离线 · 零 token · 可审计 · 可重建**
 - **原子**：20+ 种精心打磨的 CLI 原子工具，完全基于 Agent-Native 理念打造
+- **2.0 日常流（fragment-first + Day Digest + 逻辑反链）**：高频记录默认 `fragment add` 存原话；`digest write` 把一天碎片整理成 Day Digest；`digest link` / `digest candidates` 建立条目间逻辑链接；只读 `backlinked_by` 反查"谁引用了它"
+- **一句话简报**：`life-index brief --view session|day` 一次调用给宿主 Agent 只读的开场简报 / 当日回顾（零写入、零锁、零子进程）
+- **双投影活索引**：SQLite（`.index/`）+ Index B（`.life-index/index-b/`）随写入自动保鲜，`life-index index` 一条命令修复两套；人可读 Markdown 索引（`INDEX.md`、`index_YYYY-MM.md`、`by-topic/`）按需 `life-index generate-index` 生成，永不自动删除
+- **可选瘦 MCP 投影**：`pip install "life-index[mcp]"` 提供 6 工具投影（`health`、`journal_get`、`search`、`attachment_inspect`、`fragment_add`、`brief`），搭配渐进式披露的 `SKILL.md`
 - **智能编排（剧本在 LI，思考在 Agent）**：Life Index 自带一套确定性的 agent 操作剧本（SKILL.md + smart-search scaffold）—— 主动提示宿主 Agent 怎么排序：先给查询归类，再按类型建议走哪条 workflow、调哪些工具与 facet。真正的语义理解与 LLM 推理，交给你的宿主 Agent（**Hermes** / OpenClaw / Claude / Codex 等）；LI 给"怎么做"的剧本，不替它"想"
 - **取舍**：**本地优先，不做云端存储**；默认**不带 LLM / embedding 模型、不做工具内 vector RAG** —— [为什么？](#设计决策--design-decisions)
 - **定位**：不是知识库，不是 Agent 记忆，是你留给未来的数字遗产
@@ -64,7 +68,7 @@ life-index search --query "团团"
 
 CLI Core 是地基，GUI 是建在这个地基上的人类体验层。GUI 的当前公开说明、真实界面截图、移动访问与快速开始见独立公开仓 [`life-index-gui`](https://github.com/DrDexter6000/life-index-gui)。
 
-GUI 不替代 CLI，也不新增自己的智能层；AI+ 只做 handoff 与证据呈现，智能仍归宿主 Agent。
+GUI 不替代 CLI，也不新增自己的智能层；AI+ 只做 handoff 与证据呈现，智能仍归宿主 Agent。GUI 2.0 消费 CLI 的可执行集成契约（版本握手、reader-first 守门、能力投影）见 [`docs/GUI_2_0_CONTRACT.md`](./docs/GUI_2_0_CONTRACT.md)。
 
 <p align="center">
   <a href="https://github.com/DrDexter6000/life-index-gui">
@@ -183,7 +187,7 @@ Life Index CLI Core 只做两件事：**写入人生（`write`）+ 检索人生�
 
 > 行业惯例是先公布**端到端 + LLM 合成**的"漂亮分数"，让人误以为是检索系统本身的能力。Life Index 反向操作 —— **CLI Core 自证原子搜索能力地板，LLM 增强是显式 opt-in**：search 结果由确定性代码产出（可审计、可复现、零 token、完全离线）；切换 Claude / GPT / DeepSeek / 本地 Llama，CLI Core 这一侧无需任何配置变更。**LLM 是上层 frosting，不是地基；地基本身已经能扛住。**
 > · **约束**：[CHARTER](./CHARTER.md) §1.5 + §1.9 + §1.10 + §1.11（§1.11 入 §5.3 不可弱化清单）
-> · **当前可验证面**：20+ CLI 命令 · 4,200+ pytest-collected tests · 公开 synthetic token-match blocker · 私有质量 eval 仅作 advisory evidence
+> · **当前可验证面**：20+ CLI 命令 · 全自动单元/契约/集成测试套件 · 公开 synthetic token-match blocker · 私有质量 eval 仅作 advisory evidence
 > · **否证**：(a) L2 默认 retrieval 路径加入 precision threshold 截断 token-match 候选；(b) 任一默认路径模块隐含 bundled LLM / provider client 初始化 / 读取 API key；(c) 默认路径引入 embedding 模型或向量索引构建 —— 任一即视为违约。
 
 **P3 · 纯 Markdown 永远**
@@ -266,6 +270,10 @@ python3 -m venv .venv
 | 激活虚拟环境                                 | `source .venv/bin/activate` (Windows: `.venv\Scripts\activate`)         |
 | 完整命令列表                                 | `life-index --help`                                                     |
 | 版本 + commit                             | `life-index --version`                                                  |
+| 高频记录（原话碎片）                       | `life-index fragment add`                                               |
+| 开场 / 当日只读简报                        | `life-index brief --view session` / `life-index brief --view day`       |
+| 修复双投影检索索引                         | `life-index index`                                                      |
+| 按需生成人读 Markdown 索引                  | `life-index generate-index`                                             |
 | 单个命令的 flags / payload 字段 / 示例 / 错误码 | `life-index <command> --help`                                           |
 | 完整 CLI 与 envelope 契约                  | `docs/API.md`                                                           |
 | 运行单元测试                                  | `python -m pytest tests/unit/ -v`                                       |
@@ -381,7 +389,7 @@ Life Index 的整体形态可以装进一张 2×2 矩阵 —— 纵轴是它做�
 
 ### 开发路线
 
-**CLI Core 当前稳定线** 已稳定运行 —— 不是原型，不是 demo，是经过 4,200+ pytest-collected tests、CI 全绿、真实日常使用的系统；当前包版本以 `life-index --version` 和 [CHANGELOG.md](./CHANGELOG.md) 为准。**地基已成；GUI 体验层已在独立公开仓维护，CLI 仓保留确定性工具层与 CLI/GUI 关系入口。**
+**CLI Core 当前稳定线** 已稳定运行 —— 不是原型，不是 demo，是经过全自动单元/契约/集成测试套件、CI 全绿、真实日常使用的系统；当前包版本以 `life-index --version` 和 [CHANGELOG.md](./CHANGELOG.md) 为准。**2.0 起，写入即自动保鲜双投影检索索引（SQLite `.index/` + Index B `.life-index/index-b/`），一条 `life-index index` 即可修复；人可读 Markdown 索引按需生成、永不自动删除。地基已成；GUI 体验层已在独立公开仓维护，CLI 仓保留确定性工具层与 CLI/GUI 关系入口（GUI 2.0 集成契约见 [`docs/GUI_2_0_CONTRACT.md`](./docs/GUI_2_0_CONTRACT.md)）。**
 
 <details>
 <summary>🧱 已经建好的地基（CLI Core，点击展开）</summary>
@@ -391,6 +399,10 @@ Life Index 的整体形态可以装进一张 2×2 矩阵 —— 纵轴是它做�
 | 核心能力                   | 状态  | 说明                                                                              |
 |:---------------------- |:---:|:------------------------------------------------------------------------------- |
 | 日志写入 / 编辑              | ✅   | 结构化 Markdown + YAML，自动天气/情感/实体标注                                                |
+| 双投影活索引                 | ✅   | SQLite (`.index/`) + Index B (`.life-index/index-b/`) 随写入保鲜；`life-index index` 一键修复 |
+| 碎片 + 整理稿 + 逻辑反链     | ✅   | `fragment add` 高频存原话；`digest write` / `link` / `candidates` 整理与关联；只读 `backlinked_by` 反链 |
+| 一键只读简报 (brief)         | ✅   | `brief --view session\|day` 零写入返回开场 / 当日简报；MCP 第 6 能力                          |
+| 可选瘦 MCP 投影（6 工具）    | ✅   | `life-index[mcp]`：`health`、`journal_get`、`search`、`attachment_inspect`、`fragment_add`、`brief` |
 | 分层人生检索                 | ✅   | 关键词精确匹配 + Entity Graph 实体扩展；Agent 可选负责搜索前编排和搜索后表达                               |
 | Index Tree 宿主导航        | ✅   | `ensure → discover → navigate` 三步导航；按时间 / 主题 / 标签 facet 浏览人生目录                  |
 | 智能搜索编排器 (smart-search) | ✅   | 输出 agent-ready 确定性检索 scaffold；query 改写与精筛由宿主 agent 完成，工具内不启用 LLM                |
@@ -512,7 +524,8 @@ Life Index 采用「本地优先」和「程序与数据彻底分离」策略，
 │   └── 2026/03/...
 ├── attachments/                 # 附件（照片、视频、语音）
 ├── by-topic/                    # 主题维度索引（与时间索引树正交互补）
-└── .index/                      # 机器检索层（FTS5 + 元数据缓存，人不可读，可删除重建）
+├── .index/                      # 机器检索层（FTS5 + 元数据缓存，人不可读，可删除重建）
+└── .life-index/index-b/         # Index B 导航投影（可重建；与 .index/ 同为写入即保鲜）
 ```
 
 `Journals/` 是数据真相源；任何时候删除 `.index/`、运行 `life-index index --rebuild`，所有检索能力即可重建。**数据不依赖 Life Index 的任何运行时** —— 程序与数据彻底解耦，这正是"不做云端存储"的底气。
@@ -530,6 +543,7 @@ Life Index 采用「本地优先」和「程序与数据彻底分离」策略，
 | **[CHARTER.md](./CHARTER.md)**                | **项目宪章 —— 不变量与不可弱化承诺（四个承诺的法律层）** |
 | **[SKILL.md](./SKILL.md)**                    | Agent 技能定义、工具接口、工作流              |
 | **[API.md](./docs/API.md)**                   | 工具参数和返回值契约                       |
+| **[GUI_2_0_CONTRACT.md](./docs/GUI_2_0_CONTRACT.md)** | GUI 2.0 消费 CLI 的可执行集成契约        |
 | **[ARCHITECTURE.md](./docs/ARCHITECTURE.md)** | 架构设计与关键决策 (ADR)                  |
 | **[ENTITY_GRAPH.md](./docs/ENTITY_GRAPH.md)** | Entity Graph 操作规范                |
 | **[VERSIONING.md](./docs/VERSIONING.md)**     | 版本治理与 release 规则                 |

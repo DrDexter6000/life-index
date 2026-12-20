@@ -41,6 +41,10 @@ Life Index is an **agent-native, local-first** life archive — it stores every 
 - **Write**: life fragments → Markdown + YAML, readable in any text editor, good for 50 years
 - **Search**: Keyword + **Index Tree** (your life-directory navigation) + Entity Graph — **offline · zero-token · auditable · rebuildable**
 - **Atoms**: 20+ carefully crafted CLI atomic tools, built ground-up on agent-native principles
+- **The 2.0 daily flow (fragment-first + Day Digest + logical backlinks)**: high-frequency capture defaults to `fragment add` (your own words, stored verbatim); `digest write` turns a day's fragments into a Day Digest; `digest link` / `digest candidates` build logical links between entries; read-only `backlinked_by` shows what references an entry
+- **One-call briefing**: `life-index brief --view session|day` hands the host agent a read-only session-start or end-of-day briefing in a single call (zero writes, zero locks, zero subprocesses)
+- **Two-projection live indexing**: SQLite (`.index/`) + Index B (`.life-index/index-b/`) stay fresh across writes; one `life-index index` repairs both. The human-readable Markdown indexes (`INDEX.md`, `index_YYYY-MM.md`, `by-topic/`) are generated on demand via `life-index generate-index` and are never auto-deleted
+- **Optional thin MCP projection**: `pip install "life-index[mcp]"` exposes 6 tools (`health`, `journal_get`, `search`, `attachment_inspect`, `fragment_add`, `brief`) alongside the progressive-disclosure `SKILL.md`
 - **Orchestration (the script lives in LI, the thinking lives in the Agent)**: Life Index ships a deterministic agent playbook (`SKILL.md` + smart-search scaffold) that tells your host Agent how to sequence — classify the query first, then suggest which workflow and which tools/facets to use. The actual semantic understanding and LLM reasoning belong to your host Agent (**Hermes** / OpenClaw / Claude / Codex). LI hands over the *how-to*; it does not do the thinking.
 - **Trade-offs**: **local-first, no cloud storage**; **no bundled LLM, no embedding model, no in-tool vector RAG** by default — [why?](#design-decisions)
 - **Position**: not a knowledge base, not Agent memory — the digital legacy you leave to the future
@@ -64,7 +68,7 @@ life-index search --query "Tuan Tuan"
 
 CLI Core is the foundation; the GUI is the human experience layer built on that foundation. The current public GUI overview, real interface screenshots, mobile access, and quick start live in the separate public repository [`life-index-gui`](https://github.com/DrDexter6000/life-index-gui).
 
-The GUI does not replace the CLI and does not add its own intelligence layer; AI+ only performs handoff and evidence presentation, while intelligence still belongs to your host agent.
+The GUI does not replace the CLI and does not add its own intelligence layer; AI+ only performs handoff and evidence presentation, while intelligence still belongs to your host agent. The executable GUI 2.0 consumer contract (version handshake, reader-first gating, capability projection) lives at [`docs/GUI_2_0_CONTRACT.md`](./docs/GUI_2_0_CONTRACT.md).
 
 <p align="center">
   <a href="https://github.com/DrDexter6000/life-index-gui">
@@ -182,7 +186,7 @@ Life Index CLI Core does two things: **write a life (`write`) and search a life 
 
 > The industry habit is to publish a polished **end-to-end + LLM-synthesized** score, making it look like the retrieval system's own ability. Life Index does the opposite — **CLI Core proves its own floor; LLM enhancement is explicit opt-in**: search results come from deterministic code (auditable, reproducible, zero-token, fully offline); switching between Claude / GPT / DeepSeek / a local Llama changes nothing on the CLI Core side. **The LLM is frosting, not foundation; the foundation already stands.**
 > · **Constraint**: [CHARTER](./CHARTER.md) §1.5 + §1.9 + §1.10 + §1.11 (§1.11 is in the §5.3 non-weakenable list)
-> · **Current verification surface**: 20+ CLI commands · 4,200+ pytest-collected tests · public synthetic token-match blocker · private quality eval is advisory evidence only
+> · **Current verification surface**: 20+ CLI commands · automated unit, contract, and integration test suite · public synthetic token-match blocker · private quality eval is advisory evidence only
 > · **Falsification**: (a) a default L2 retrieval path adds precision-threshold truncation that drops token-match candidates; (b) any default-path module implicitly bundles an LLM / initializes a provider client / reads an API key; (c) the default path introduces an embedding model or vector-index build — any one is a breach.
 
 **P3 · Plain Markdown Forever**
@@ -265,6 +269,10 @@ python3 -m venv .venv
 | Activate virtual environment | `source .venv/bin/activate` (Windows: `.venv\Scripts\activate`) |
 | Full command list | `life-index --help` |
 | Version + commit | `life-index --version` |
+| High-frequency capture (verbatim fragments) | `life-index fragment add` |
+| Session-start / end-of-day read-only briefing | `life-index brief --view session` / `life-index brief --view day` |
+| Repair both retrieval projections | `life-index index` |
+| Generate human-readable Markdown indexes on demand | `life-index generate-index` |
 | Per-command flags / payload fields / examples / error codes | `life-index <command> --help` |
 | Full CLI and envelope contract | `docs/API.md` |
 | Run unit tests | `python -m pytest tests/unit/ -v` |
@@ -380,7 +388,7 @@ Life Index fits into a 2×2 matrix — the vertical axis is the **two things** i
 
 ### Roadmap
 
-**CLI Core's current stable line** is in daily use — not a prototype, not a demo, but a system with 4,200+ pytest-collected tests, green CI, and real personal use; the current package version is owned by `life-index --version` and [CHANGELOG.md](./CHANGELOG.md). **The foundation is laid; the GUI experience layer now lives in its own public repository, while this CLI repo keeps the deterministic tool layer and the CLI/GUI relationship entry point.**
+**CLI Core's current stable line** is in daily use — not a prototype, not a demo, but a system validated by an automated unit, contract, and integration test suite, green CI, and real personal use; the current package version is owned by `life-index --version` and [CHANGELOG.md](./CHANGELOG.md). **From 2.0 on, every write keeps both retrieval projections fresh (SQLite `.index/` + Index B `.life-index/index-b/`), one `life-index index` repairs both, and the human-readable Markdown indexes are generated on demand and never auto-deleted. The foundation is laid; the GUI experience layer now lives in its own public repository, while this CLI repo keeps the deterministic tool layer and the CLI/GUI relationship entry point (GUI 2.0 integration contract: [`docs/GUI_2_0_CONTRACT.md`](./docs/GUI_2_0_CONTRACT.md)).**
 
 <details>
 <summary>🧱 The foundation already built (CLI Core, click to expand)</summary>
@@ -390,6 +398,10 @@ Life Index fits into a 2×2 matrix — the vertical axis is the **two things** i
 | Capability | Status | Notes |
 |:---|:---:|:---|
 | Journal write / edit | ✅ | Structured Markdown + YAML, with auto weather/sentiment/entity tagging |
+| Two-projection live indexing | ✅ | SQLite (`.index/`) + Index B (`.life-index/index-b/`) stay fresh across writes; one `life-index index` repairs both |
+| Fragments + day digests + logical backlinks | ✅ | `fragment add` for verbatim capture; `digest write` / `link` / `candidates` for day-level synthesis and links; read-only `backlinked_by` |
+| One-call read-only briefing (brief) | ✅ | `brief --view session\|day` returns session-start / end-of-day briefings with zero writes; the 6th MCP capability |
+| Optional thin MCP projection (6 tools) | ✅ | `life-index[mcp]`: `health`, `journal_get`, `search`, `attachment_inspect`, `fragment_add`, `brief` |
 | Layered life retrieval | ✅ | Keyword exact match + Entity Graph expansion; Agent optionally handles pre-search orchestration and post-search expression |
 | Index Tree host navigation | ✅ | `ensure → discover → navigate` three-step navigation; browse your life directory by time / topic / tag facet |
 | Smart-search orchestrator | ✅ | Emits an agent-ready deterministic scaffold; query rewrite and refinement done by the host agent, no LLM in the tool |
@@ -511,7 +523,8 @@ Life Index is local-first and keeps program and data fully separated. User journ
 │   └── 2026/03/...
 ├── attachments/                 # Photos, videos, voice notes
 ├── by-topic/                    # Topic index, orthogonal to the time tree
-└── .index/                      # Machine retrieval layer (FTS5 + metadata cache, not human-readable, rebuildable)
+├── .index/                      # Machine retrieval layer (FTS5 + metadata cache, not human-readable, rebuildable)
+└── .life-index/index-b/         # Index B navigation projection (rebuildable; kept fresh across writes alongside .index/)
 ```
 
 `Journals/` is the source of truth; delete `.index/`, run `life-index index --rebuild`, and all retrieval rebuilds. **The data does not depend on any Life Index runtime** — program and data are fully decoupled, which is exactly what makes "no cloud storage" possible.
@@ -529,6 +542,7 @@ Life Index is local-first and keeps program and data fully separated. User journ
 | **[CHARTER.md](./CHARTER.md)** | **Project constitution — invariants and non-weakenable promises (the legal layer of the four promises)** |
 | **[SKILL.md](./SKILL.md)** | Agent skill definition, tool interfaces, workflows |
 | **[API.md](./docs/API.md)** | Tool parameters and response contracts |
+| **[GUI_2_0_CONTRACT.md](./docs/GUI_2_0_CONTRACT.md)** | Executable GUI 2.0 → CLI integration contract |
 | **[ARCHITECTURE.md](./docs/ARCHITECTURE.md)** | Architecture and key decisions (ADR) |
 | **[ENTITY_GRAPH.md](./docs/ENTITY_GRAPH.md)** | Entity Graph operating contract |
 | **[VERSIONING.md](./docs/VERSIONING.md)** | Versioning and release policy |

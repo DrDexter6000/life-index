@@ -105,6 +105,8 @@ Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
 ```
 Surface `delivered=false`. Bare `sync-skill` does not create host directories.
 Use the exact commands above to inspect or reverse host delivery. A real delivery (`delivered=true`) also writes `LAUNCHER.json` into the skill directory; its `launcher` field is the absolute console-command path the host should use to call `life-index` (`null` means fall back to PATH). Uninstall only removes agent skill artifacts and never deletes journals, data, checkouts, packages, or host-home parents.
+After any CLI upgrade, always run `life-index sync-skill` from the upgraded install so the host agent receives the matching `SKILL.md`, `references/`, and `LAUNCHER.json`.
+The CLI product version (`package_version`, mirrored by `bootstrap-manifest.json`'s `repo_version`, e.g. `2.0.0`) is distinct from `onboarding_schema_version` (`"2.0"`), which versions the onboarding manifest schema rather than the CLI release.
 The user data directory (resolved by `bootstrap` from `LIFE_INDEX_DATA_DIR`, defaulting to `~/Documents/Life-Index`) may lie outside the host working directory. If the host runtime denies access to paths outside its working directory (for example, `opencode`), the user must allow access to that data directory in their host configuration; Life Index does not modify host config.
 
 ### 3C. Owner-authorized data maintenance
