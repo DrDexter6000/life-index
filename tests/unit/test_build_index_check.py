@@ -18,6 +18,9 @@ def fresh_data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     index_dir = data_dir / ".index"
     index_dir.mkdir()
     monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(data_dir))
+    from tools.lib.chinese_tokenizer import reset_tokenizer_state
+
+    reset_tokenizer_state()
     return data_dir
 
 
@@ -60,7 +63,7 @@ def _create_fts_db(index_dir: Path, paths: list[str]) -> Path:
     for key, value in (
         ("tokenizer_version", str(TOKENIZER_VERSION)),
         ("schema_version", str(FTS_SCHEMA_VERSION)),
-        ("dict_hash", get_dict_hash()),
+        ("dict_hash", get_dict_hash(index_dir.parent / "entity_graph.yaml")),
     ):
         conn.execute("INSERT OR REPLACE INTO index_meta (key, value) VALUES (?, ?)", (key, value))
     # Create FTS virtual table so get_fts_count() can query it
