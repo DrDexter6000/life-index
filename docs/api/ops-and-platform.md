@@ -906,7 +906,6 @@ life-index version
       "docs/ARCHITECTURE.md",
       "docs/ENTITY_GRAPH.md",
       "docs/VERSIONING.md",
-      "tools/lib/AGENTS.md",
       "README.md"
     ],
     "skill_artifacts": [

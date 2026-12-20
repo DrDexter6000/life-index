@@ -278,7 +278,7 @@ CHARTER §1.10 将「模块-基础层契约边界」提升为不变量。本节�
 - CLI JSON-in/JSON-out（`python -m tools.{tool_name}`）
 - Python import of `tools.*` 公开 API（以模块方式调用，不假设内部实现细节）
 
-> **受控用户授权代操例外（Delegated Human Edit / Break-Glass SOP）**：日常与高频读写、以及任何 CLI 报错场景，L3/L4 仍必须经 Core/L2 访问 L1，不得创建便利旁路或并行写入路径。仅现有 CLI 明确未覆盖的低频长尾 L1 数据修复/批改，且用户于当次对话明确点名或确认授权时，宿主 Agent 方可充当用户双手按 `references/DIRECT_EDIT_SOP.md` 机械执行：先全量快照备份至 `.trash/direct-edit/<timestamp>/`、严禁任何物理删除、严禁直改 `alfred.md` / `user_profile.md` / `.index/` / `.life-index/index-b/`、改后强制运行 `life-index index` 与 `life-index verify --json`，出现任何新增异常立即从快照字节级回滚。规则权威见 `CHARTER.md` §1.3 / §1.5 / §2.2 / §4.1 与 `docs/CHARTER_AMENDMENTS.md` 修订 20；该例外不构成 CLI 扩权或新写入路径先例。
+> **受控用户授权代操例外（Delegated Human Edit / Break-Glass SOP）**：日常与高频读写、以及任何 CLI 报错场景，L3/L4 仍必须经 Core/L2 访问 L1，不得创建便利旁路或并行写入路径。仅现有 CLI 明确未覆盖的低频长尾 L1 数据修复/批改，且用户于当次对话明确点名或确认授权时，宿主 Agent 方可充当用户双手按 `references/DIRECT_EDIT_SOP.md` 机械执行：先全量快照备份至 `.trash/direct-edit/<timestamp>/`、严禁任何物理删除、严禁直改 `alfred.md` / `user_profile.md` / `.index/` / `.life-index/index-b/`、改后强制运行 `life-index index` 与 `life-index verify --json`，出现任何新增异常立即从快照字节级回滚。规则权威见 `CHARTER.md` §1.3 / §1.5 / §2.2 / §4.1（修订 20）；该例外不构成 CLI 扩权或新写入路径先例。
 
 **稳定契约维度**（模块可信赖的四维契约）：
 - **JSON shape**：返回结构的顶层字段名称与类型。错误返回统一包含 `success`/`error`；成功返回采用工具自定义顶层字段 + `error: null`，不假设 universal `data` wrapper
@@ -1770,9 +1770,7 @@ additive 一个可恢复照片审阅队列。其权威架构有三条不变量�
 ### 6.2 模块结构
 
 `tools/` 的精确 public route 分类（Core / Non-Core / Legacy External Adapter）由 §0 的
-`PLATFORM-SSOT:PUBLIC-COMMAND-CLASSIFICATION` 命名块独占拥有。包结构以
-`tools/__main__.py`（CLI 组合根）与 [`tools/lib/AGENTS.md`](../tools/lib/AGENTS.md)
-（共享基础设施导航）为准，本文档不复制目录树。
+`PLATFORM-SSOT:PUBLIC-COMMAND-CLASSIFICATION` 命名块独占拥有。包结构以 `tools/__main__.py`（CLI 组合根）与 `tools/lib/`（共享基础设施目录）为准，本文档不复制目录树。
 
 ### 6.3 日志文件格式
 

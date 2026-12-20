@@ -162,3 +162,17 @@ tmp_*
 .pytest_tmp*/
 
 .kimi/
+
+# ----- 本地开发 Agent 规范与未公开工具环境 -----
+/AGENTS.md
+/tools/lib/AGENTS.md
+.venv_wsl/
+.codegraph/
+.playwright-cli/
+.kimi-code/
+.codex-remote-attachments/
+.impeccable/
+unused/
+context_check/
+tests/tmp_test_count.txt
+tests/reports/

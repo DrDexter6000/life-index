@@ -5,8 +5,8 @@
 > **批准人**：Life Index Developer
 > **下次评审**：随项目开发节奏触发（见 §5.1）
 > **修订次数**：21
-> **最近修订**：2026-12-20 — Owner approved C1/C3 scope notes for day-digest structural `related_entries` (independent of descriptive fields and `written_by`, with `digest link` relation-only revision and three-state preservation on `digest write`) and deterministic relation-graph projection (`entry_relations` / `backlinked_by` and shared cross-kind `related_candidates`), while maintaining strict isolation from FTS5, per-fragment metadata cache rows, `content_term`, entity candidates/neighbors, C8 verbatim evidence, and `journal get/batch-get` target admission; see docs/CHARTER_AMENDMENTS.md
-> **历史修订**：完整修订 1–21 流水与历次 §5.2 审批档案见 [docs/CHARTER_AMENDMENTS.md](./docs/CHARTER_AMENDMENTS.md)
+> **最近修订**：2026-12-20 — Owner approved C1/C3 scope notes for day-digest structural `related_entries` (independent of descriptive fields and `written_by`, with `digest link` relation-only revision and three-state preservation on `digest write`) and deterministic relation-graph projection (`entry_relations` / `backlinked_by` and shared cross-kind `related_candidates`), while maintaining strict isolation from FTS5, per-fragment metadata cache rows, `content_term`, entity candidates/neighbors, C8 verbatim evidence, and `journal get/batch-get` target admission
+> **历史修订**：完整历史修订流水与历次 §5.2 审批档案归档于私有治理档案与 Git 历史
 
 ---
 
@@ -214,7 +214,7 @@ Life Index 是 **agent ecosystem 的 CLI 基元层**，不是独立的 LLM 应�
 
 Host Agent + Skill own provider selection and all planning, multi-hop reasoning, orchestration, interpretation, and synthesis.
 
-Deprecated CLI compatibility contracts (including `--synthesize`) are owned solely by [`docs/API.md`](./docs/API.md). Historical transition records for superseded §1.9 fallback language live in [`docs/CHARTER_AMENDMENTS.md`](./docs/CHARTER_AMENDMENTS.md).
+Deprecated CLI compatibility contracts (including `--synthesize`) are owned solely by [`docs/API.md`](./docs/API.md). Historical transition records for superseded §1.9 fallback language are archived in private governance history and git history.
 
 **明确禁止**：
 - ❌ Core 或产品 CLI 路径隐含 bundled LLM、provider client、API key 读取或外部 LLM 请求
@@ -386,8 +386,7 @@ those rules; it does not own or duplicate them.
 
 Historical substantive-gate ratification records for this section (closed Core
 admission domains, journal kinds and standing documents, and single-source
-pointers) are preserved verbatim in
-[`docs/CHARTER_AMENDMENTS.md`](./docs/CHARTER_AMENDMENTS.md).
+pointers) are archived in private governance history and git history.
 <!-- PLATFORM-SSOT:CORE-ADMISSION-DOMAINS:END -->
 
 ### §1.11 召回优先检索真实模型（Recall-First Retrieval Truthfulness Model）
@@ -435,7 +434,7 @@ Life Index L2 检索层对用户的承诺是 **"不遗漏您每一个人生碎�
 
 **§5.3 保护**：本条 §1.11 加入 §5.3 不可弱化清单 —— 只允许变得更严，不允许变得更松。未来"为让 paraphrase 数字好看而恢复 in-tool vector / hybrid retrieval"的提案，必须先通过 §5.2 修订本条。
 
-**历史起源**：详见 [docs/CHARTER_AMENDMENTS.md](./docs/CHARTER_AMENDMENTS.md)（修订 6）。
+**历史起源**：归档于私有治理档案与 Git 历史（修订 6）。
 
 ### §1.12 运行时/平台可移植性（Runtime & Platform Portability）
 
@@ -525,8 +524,7 @@ Core never semantically parses journal body marker lines such as `地点` / `位
 remain verbatim ordinary journal body text.
 
 Historical substantive-gate ratification record for Structured Input Authority
-is preserved verbatim in
-[`docs/CHARTER_AMENDMENTS.md`](./docs/CHARTER_AMENDMENTS.md) (Amendment 12).
+is archived in private governance history and git history (Amendment 12).
 
 ### §2.4 L1 · Data Layer（纯文本 + 机器索引）
 
@@ -695,7 +693,7 @@ Presentation（呈现层）：按调用方需求截断、格式化
 4. **版本递增**：CHARTER.md 头部版本号递增，`修订次数` +1
 5. **联动更新**：
    - 更新 `docs/ARCHITECTURE.md` 对应实现章节（如有涉及）
-   - 将本次修订摘要与完整的 §5.2 `Substantive-gate ratification record`（含主理人书面 ack）追加入公开只增不改的 [`docs/CHARTER_AMENDMENTS.md`](./docs/CHARTER_AMENDMENTS.md)；过程性工作草稿归档到本地私有治理层
+   - 将本次修订摘要与完整的 §5.2 `Substantive-gate ratification record`（含主理人书面 ack）连同过程性工作草稿归档到本地私有治理层与 Git 提交历史
 
 ### §5.3 不可修订的章节
 
@@ -729,4 +727,4 @@ Presentation（呈现层）：按调用方需求截断、格式化
 
 ---
 
-*本宪章首次批准于 2026-04-23；完整修订 1–20 流水与历次 §5.2 审批档案见 [docs/CHARTER_AMENDMENTS.md](./docs/CHARTER_AMENDMENTS.md)。*
+*本宪章首次批准于 2026-04-23；完整历史修订流水与历次 §5.2 审批档案归档于私有治理档案与 Git 历史。*

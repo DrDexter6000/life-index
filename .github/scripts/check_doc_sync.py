@@ -104,16 +104,14 @@ def check_documentation_sync() -> int:
         "docs/API.md",
         "docs/GUI_2_0_CONTRACT.md",
         "docs/ARCHITECTURE.md",
-        "docs/CHARTER_AMENDMENTS.md",
-        "tools/lib/AGENTS.md",
     ]
 
     # API 域子页自动纳入检查：docs/api/*.md 中任何失效链接都必须让本 gate 失败
     api_subpages = sorted((project_root / "docs" / "api").glob("*.md"))
     core_docs.extend(path.relative_to(project_root).as_posix() for path in api_subpages)
 
-    errors = []
-    warnings = []
+    errors: list[str] = []
+    warnings: list[str] = []
 
     print("=" * 60)
     print("文档同步检查")
@@ -146,16 +144,6 @@ def check_documentation_sync() -> int:
                     f"[ERROR] {doc_rel_path}:{line_num} - 无效链接: [{text}]({link_path})"
                 )
                 print(f"   [FAIL] [{text}]({link_path}) - 未找到")
-
-    # 检查 tools/lib/AGENTS.md 最后更新日期
-    lib_agents_md = project_root / "tools/lib/AGENTS.md"
-    if lib_agents_md.exists():
-        content = lib_agents_md.read_text(encoding="utf-8")
-        # 兼容两种格式: "最后更新:" 和 "**最后更新**:"
-        if "最后更新" in content:
-            print("[OK] tools/lib/AGENTS.md 包含最后更新日期标记")
-        else:
-            warnings.append("[WARN] tools/lib/AGENTS.md 缺少最后更新日期标记")
 
     # 检查版本号一致性
     print("\n[检查] 版本号一致性")

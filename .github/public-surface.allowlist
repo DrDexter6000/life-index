@@ -9,7 +9,6 @@
 SKILL.md
 AGENT_ONBOARDING.md
 CHARTER.md
-AGENTS.md
 README.md
 README.en.md
 LICENSE
@@ -24,7 +23,6 @@ conftest.py
 .gitignore
 .flake8
 .pre-commit-config.yaml
-.clawhubignore
 
 # Public directories
 tools/**
@@ -42,13 +40,13 @@ assets/**
 !tests/eval/baselines/**
 !tests/fixtures/eval/**
 !tests/golden_rejection_queries.yaml
+!tools/lib/AGENTS.md
 
 # Public docs
 docs/API.md
 docs/api/*.md
 docs/GUI_2_0_CONTRACT.md
 docs/ARCHITECTURE.md
-docs/CHARTER_AMENDMENTS.md
 docs/CI_HARD_CHECKS.md
 docs/ENTITY_GRAPH.md
 docs/VERSIONING.md
