@@ -484,6 +484,100 @@ class TestDigestStatus:
 
         assert result["digest_status"]["stale_dates"] == ["2026-03-05"]
 
+    def test_recently_touched_and_ingested_today_count_cover_pending_stale_and_notes(self, sandbox):
+        from tools.brief.core import run_brief
+        from tools.digest.pending import pending_digests
+
+        def _seed_fragment(
+            wall_day: str,
+            fragment_id: str,
+            *,
+            ingested_at: str | None = None,
+            noted_at: str | None = None,
+        ) -> Path:
+            year, month = wall_day[:4], wall_day[5:7]
+            path = sandbox / "Journals" / year / month / f"life-index_{wall_day}_001.md"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            lines = [
+                "---",
+                "schema_version: 3",
+                'kind: "fragment"',
+                f'id: "{fragment_id}"',
+                f'date: "{wall_day}T09:15:00"',
+                f'expressed_at: "{wall_day}T09:15:00+08:00"',
+            ]
+            if ingested_at is not None:
+                lines.append(f'ingested_at: "{ingested_at}"')
+            body = "一段历史原话。\n"
+            if noted_at is not None:
+                from tools.lib.fragment_notes import render_note_block
+
+                boundary = "a" * 32
+                lines.append(f'notes_boundary: "{boundary}"')
+                note_header = {
+                    "id": "b" * 32,
+                    "noted_at": noted_at,
+                    "by": "alfred",
+                    "based_on": [
+                        {
+                            "path": f"Journals/{year}/{month}/life-index_{wall_day}_001.md",
+                            "id": fragment_id,
+                            "quote": "一段历史原话。",
+                            "sha256": "c" * 64,
+                        }
+                    ],
+                }
+                body += "\n" + render_note_block(boundary, note_header, "补记更正").decode("utf-8")
+            lines.append("---")
+            path.write_text("\n".join(lines) + "\n\n" + body, encoding="utf-8")
+            return path
+
+        # 1. Historical pending day backfilled on anchor day (2026-03-08)
+        _seed_fragment("2017-03-26", "1" * 32, ingested_at="2026-03-08T22:10:00+01:00")
+        # 2. Historical pending day backfilled yesterday (2026-03-07)
+        _seed_fragment("2025-05-01", "2" * 32, ingested_at="2026-03-07T20:00:00+08:00")
+        # 3. Aged backlog pending day (ingested years ago) -> NOT in recently_touched
+        _seed_fragment("2024-01-01", "3" * 32, ingested_at="2024-01-01T10:00:00+08:00")
+        # 4. Pending day ingested AFTER anchor day -> excluded for brief --date 2026-03-08
+        _seed_fragment("2023-06-15", "4" * 32, ingested_at="2026-03-09T08:00:00+08:00")
+        # 5. Stale historical day where new fragment was ingested on anchor day
+        _seed_fragment("2025-08-10", "5" * 32, ingested_at="2026-03-08T21:00:00+01:00")
+        _write_digest(sandbox, "2025-08-10", revision=1)
+        # 6. Stale historical day where old fragment received a fragment note on anchor day
+        _seed_fragment(
+            "2025-09-10",
+            "6" * 32,
+            ingested_at="2025-09-10T10:00:00+08:00",
+            noted_at="2026-03-08T21:30:00+01:00",
+        )
+        _write_digest(sandbox, "2025-09-10", revision=1)
+
+        pending_payload = pending_digests()
+        pending_by_day = {item["date"]: item for item in pending_payload["pending"]}
+        assert pending_by_day["2017-03-26"]["latest_ingested_date"] == "2026-03-08"
+        assert pending_by_day["2024-01-01"]["latest_ingested_date"] == "2024-01-01"
+
+        result = run_brief(view="day", date_str="2026-03-08")
+        status = result["digest_status"]
+
+        # Existing backlog_pending_count/dates contract stays completely untouched
+        assert status["backlog_pending_count"] == 4
+        assert status["backlog_pending_dates"] == [
+            "2025-05-01",
+            "2024-01-01",
+            "2023-06-15",
+            "2017-03-26",
+        ]
+        # recently_touched covers pending ∪ stale in [target-1, target], excluding >target & aged
+        assert status["recently_touched"] == [
+            {"date": "2025-09-10", "status": "stale", "latest_activity_date": "2026-03-08"},
+            {"date": "2025-08-10", "status": "stale", "latest_activity_date": "2026-03-08"},
+            {"date": "2025-05-01", "status": "pending", "latest_activity_date": "2026-03-07"},
+            {"date": "2017-03-26", "status": "pending", "latest_activity_date": "2026-03-08"},
+        ]
+        # 2017-03-26 (ingested), 2025-08-10 (ingested), 2025-09-10 (noted) all touched on 2026-03-08
+        assert status["ingested_today_count"] == 3
+
 
 # ---------------------------------------------------------------------------
 # Day view: archive_activity and on_this_day

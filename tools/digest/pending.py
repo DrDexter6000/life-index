@@ -48,7 +48,7 @@ not the tool's.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -59,6 +59,7 @@ from ..lib.config import (
 )
 from ..lib.entry_id import classify_stored_entry_id
 from ..lib.errors import ErrorCode
+from ..lib.fragment_notes import split_fragment_notes
 from ..lib.journal_files import (
     JournalFileKind,
     classify_entry_kind,
@@ -247,25 +248,71 @@ def _day_problems(
     return problems
 
 
+def _wall_clock_date(value: Any) -> str | None:
+    """Extract the wall-clock ``YYYY-MM-DD`` from an ISO timestamp with offset.
+
+    Missing, offset-less, or malformed values return ``None`` and are never
+    treated as fresh activity.
+    """
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if len(text) < 10:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed.date().isoformat()
+
+
+def _record_activity_dates(record: FragmentInput) -> list[str]:
+    """Wall-clock calendar dates on which ``record`` was ingested or noted."""
+    dates: set[str] = set()
+    ingested_day = _wall_clock_date(record.metadata.get("ingested_at"))
+    if ingested_day is not None:
+        dates.add(ingested_day)
+    if record.metadata.get("notes_boundary") is not None:
+        notes_block = split_fragment_notes(record.metadata, record.body)
+        for note in notes_block.notes:
+            noted_day = _wall_clock_date(note.noted_at)
+            if noted_day is not None:
+                dates.add(noted_day)
+    return sorted(dates)
+
+
 def _pending_entry(
     day: str,
     records: Sequence[FragmentInput],
     archive: ArchiveScan,
+    uncovered_raw: Sequence[FragmentInput] | None = None,
 ) -> dict[str, Any]:
     """One ``pending`` item: a day with an uncovered raw fragment and no digest.
 
     ``fragment_count`` stays the day's whole snapshot-input count (what a
     ``digest prepare`` for this day would read); ``raw_fragment_count`` is the
-    raw-fragment subset that triggered the entry.
+    raw-fragment subset that triggered the entry; ``latest_ingested_date`` is
+    the newest wall-clock ``YYYY-MM-DD`` across those uncovered raw fragments'
+    ``ingested_at`` timestamps (or ``None`` when absent/malformed).
     """
     problems = _day_problems(day, records, archive)
-    raw_fragment_count = sum(
-        1 for record in records if is_new_form_fragment(record.path, record.metadata)
+    raw_records = (
+        list(uncovered_raw)
+        if uncovered_raw is not None
+        else [record for record in records if is_new_form_fragment(record.path, record.metadata)]
     )
+    ingested_dates = [
+        ingested_day
+        for record in raw_records
+        if (ingested_day := _wall_clock_date(record.metadata.get("ingested_at"))) is not None
+    ]
     return {
         "date": day,
         "fragment_count": len(records),
-        "raw_fragment_count": raw_fragment_count,
+        "raw_fragment_count": len(raw_records),
+        "latest_ingested_date": max(ingested_dates) if ingested_dates else None,
         "writable": not problems,
         "problems": problems,
     }
@@ -540,23 +587,32 @@ def _current_day(day_boundary: str) -> str:
     return (now - parse_day_boundary(day_boundary)).date().isoformat()
 
 
-def pending_digests(range_text: Any = None) -> dict[str, Any]:
-    """``digest pending``: the read-only, archive-wide digest work list.
-
-    The archive is scanned under the natural-day boundary ``00:00``: that is
-    what decides the ``pending`` days and the ``misfiled`` report. A day with
-    an existing valid digest is instead judged **under that digest's own
-    stored ``day_boundary``** for its staleness check.
-    """
+def _scan_pending_state(
+    range_text: Any = None,
+    *,
+    anchor_day: str | None = None,
+) -> tuple[dict[str, Any], list[dict[str, Any]], int]:
+    """Single archive-wide read powering ``pending_digests`` and ``brief``."""
     try:
         window = parse_range(range_text)
     except InvalidDigestInput as exc:
-        return error_envelope(
-            ErrorCode.INVALID_INPUT,
-            str(exc),
-            exc.details,
-            "pass --range as A..B with inclusive calendar days (YYYY-MM-DD..YYYY-MM-DD)",
+        return (
+            error_envelope(
+                ErrorCode.INVALID_INPUT,
+                str(exc),
+                exc.details,
+                "pass --range as A..B with inclusive calendar days (YYYY-MM-DD..YYYY-MM-DD)",
+            ),
+            [],
+            0,
         )
+
+    window_start: str | None = None
+    window_end: str | None = None
+    if anchor_day is not None:
+        anchor_date = date.fromisoformat(anchor_day)
+        window_start = (anchor_date - timedelta(days=1)).isoformat()
+        window_end = anchor_date.isoformat()
 
     day_boundary = DEFAULT_DAY_BOUNDARY
     archive = scan_archive(day_boundary)
@@ -575,6 +631,7 @@ def pending_digests(range_text: Any = None) -> dict[str, Any]:
 
     pending: list[dict[str, Any]] = []
     stale: list[dict[str, Any]] = []
+    recently_touched: list[dict[str, Any]] = []
     digest_problems: list[dict[str, Any]] = list(filename_problems)
     up_to_date = 0
     days = sorted(set(fragments_by_day) | set(digests_by_day) | set(placement_problems))
@@ -606,7 +663,22 @@ def pending_digests(range_text: Any = None) -> dict[str, Any]:
             ]
             if not uncovered_raw:
                 continue
-            pending.append(_pending_entry(day, records, archive))
+            pending.append(_pending_entry(day, records, archive, uncovered_raw=uncovered_raw))
+            if window_start is not None and window_end is not None:
+                in_window = [
+                    act_day
+                    for record in uncovered_raw
+                    for act_day in _record_activity_dates(record)
+                    if window_start <= act_day <= window_end
+                ]
+                if in_window:
+                    recently_touched.append(
+                        {
+                            "date": day,
+                            "status": "pending",
+                            "latest_activity_date": max(in_window),
+                        }
+                    )
             continue
         if entry.digest is None or entry.problems:
             digest_problems.append(
@@ -630,18 +702,44 @@ def pending_digests(range_text: Any = None) -> dict[str, Any]:
             current_day_boundary=stored_boundary,
         )
         if reasons or problems:
+            activity_dates = [
+                act_day for record in day_records for act_day in _record_activity_dates(record)
+            ]
             stale.append(
                 {
                     "date": day,
                     "id": entry.digest.id,
                     "revision": entry.digest.revision,
                     "rel_path": entry.rel_path,
+                    "latest_activity_date": max(activity_dates) if activity_dates else None,
                     "reasons": reasons,
                     "problems": problems,
                 }
             )
+            if window_start is not None and window_end is not None:
+                in_window = [
+                    act_day for act_day in activity_dates if window_start <= act_day <= window_end
+                ]
+                if in_window:
+                    recently_touched.append(
+                        {
+                            "date": day,
+                            "status": "stale",
+                            "latest_activity_date": max(in_window),
+                        }
+                    )
         else:
             up_to_date += 1
+
+    ingested_today_count = 0
+    if anchor_day is not None:
+        for record in archive.records:
+            if not is_new_form_fragment(record.path, record.metadata):
+                continue
+            if anchor_day in _record_activity_dates(record):
+                ingested_today_count += 1
+
+    recently_touched.sort(key=lambda item: item["date"], reverse=True)
 
     misfiled = _misfiled_entries(archive, window, covered_by_legacy)
     scan_problems = _raw_fragment_scan_problems(
@@ -651,7 +749,7 @@ def pending_digests(range_text: Any = None) -> dict[str, Any]:
     # non-empty list means the day lists above are not the whole truth.
     scan_problems.extend(dict(problem) for problem in archive.unattributable)
     unreadable_paths = list(dict.fromkeys([*archive.unreadable_paths, *digest_unreadable]))
-    return success_envelope(
+    payload = success_envelope(
         {
             "day_boundary": day_boundary,
             "current_day": _current_day(day_boundary),
@@ -674,9 +772,37 @@ def pending_digests(range_text: Any = None) -> dict[str, Any]:
             "up_to_date_count": up_to_date,
         }
     )
+    return payload, recently_touched, ingested_today_count
+
+
+def pending_digests(range_text: Any = None) -> dict[str, Any]:
+    """``digest pending``: the read-only, archive-wide digest work list.
+
+    The archive is scanned under the natural-day boundary ``00:00``: that is
+    what decides the ``pending`` days and the ``misfiled`` report. A day with
+    an existing valid digest is instead judged **under that digest's own
+    stored ``day_boundary``** for its staleness check.
+    """
+    payload, _recently_touched, _ingested_today_count = _scan_pending_state(range_text=range_text)
+    return payload
+
+
+def brief_digest_snapshot(anchor_day: str) -> tuple[dict[str, Any], list[dict[str, Any]], int]:
+    """Read-only archive scan for ``brief --view day`` anchored to ``anchor_day``.
+
+    Returns ``(pending_payload, recently_touched, ingested_today_count)`` in
+    one pass: ``recently_touched`` lists ``pending ∪ stale`` days whose raw
+    fragments have wall-clock ``ingested_at`` or ``noted_at`` inside
+    ``[anchor_day - 1, anchor_day]`` (entries strictly after ``anchor_day`` are
+    ignored so historical ``brief --date`` queries stay deterministic);
+    ``ingested_today_count`` counts raw fragments across the archive ingested
+    or noted on ``anchor_day`` itself.
+    """
+    return _scan_pending_state(range_text=None, anchor_day=anchor_day)
 
 
 __all__ = [
+    "brief_digest_snapshot",
     "covered_fragment_paths_for_digest",
     "digest_covered_fragment_paths",
     "fragment_records_by_key",

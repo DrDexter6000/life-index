@@ -1084,6 +1084,46 @@ def list_backups(backup_dir: Path) -> List[Dict[str, Any]]:
     return cast(List[Dict[str, Any]], manifest.get("backups", []))
 
 
+def _collect_legacy_restore_files(
+    backup: Path, dest: Path
+) -> tuple[List[tuple[Path, Path]], Optional[str]]:
+    """Collect validated ``(src, dest)`` pairs for an unmanifested backup directory."""
+    restore_files: List[tuple[Path, Path]] = []
+    for subdir in ["Journals", "by-topic", "attachments", ".trash/maintenance", ".revisions"]:
+        src = backup / subdir
+        if not src.exists():
+            continue
+        if not src.is_dir() or _is_reparse_point(src):
+            return [], f"Legacy restore path is not a real directory: {src}"
+        for file_path in src.rglob("*"):
+            if not file_path.is_file():
+                continue
+            try:
+                _assert_contained_without_reparse(backup, file_path)
+                destination_file = dest / subdir / file_path.relative_to(src)
+                _assert_destination_contained_without_reparse(dest, destination_file)
+                restore_files.append((file_path, destination_file))
+            except (OSError, ValueError) as e:
+                return [], f"Legacy restore path validation failed {file_path}: {e}"
+    for root_filename in [
+        "entity_graph.yaml",
+        *(spec.filename for spec in C8_DOCUMENTS.values()),
+    ]:
+        src_file = backup / root_filename
+        if not src_file.exists():
+            continue
+        if not src_file.is_file() or _is_reparse_point(src_file):
+            return [], f"Legacy restore path is not a real file: {src_file}"
+        try:
+            _assert_contained_without_reparse(backup, src_file)
+            destination_file = dest / root_filename
+            _assert_destination_contained_without_reparse(dest, destination_file)
+            restore_files.append((src_file, destination_file))
+        except (OSError, ValueError) as e:
+            return [], f"Legacy restore path validation failed {src_file}: {e}"
+    return restore_files, None
+
+
 def restore_backup(
     backup_path: str,
     dest_path: Optional[str] = None,
@@ -1162,28 +1202,10 @@ def restore_backup(
         else:
             result["restore_mode"] = "legacy_unverified"
             cast(List[str], result["warnings"]).append(LEGACY_RESTORE_WARNING)
-            for subdir in ["Journals", "by-topic", "attachments", ".trash/maintenance"]:
-                src = backup / subdir
-                if src.exists():
-                    if not src.is_dir() or _is_reparse_point(src):
-                        cast(List[str], result["errors"]).append(
-                            f"Legacy restore path is not a real directory: {src}"
-                        )
-                        return result
-                    for file_path in src.rglob("*"):
-                        if file_path.is_file():
-                            try:
-                                _assert_contained_without_reparse(backup, file_path)
-                                destination_file = dest / subdir / file_path.relative_to(src)
-                                _assert_destination_contained_without_reparse(
-                                    dest, destination_file
-                                )
-                                restore_files.append((file_path, destination_file))
-                            except (OSError, ValueError) as e:
-                                cast(List[str], result["errors"]).append(
-                                    f"Legacy restore path validation failed {file_path}: {e}"
-                                )
-                                return result
+            restore_files, legacy_error = _collect_legacy_restore_files(backup, dest)
+            if legacy_error is not None:
+                cast(List[str], result["errors"]).append(legacy_error)
+                return result
 
         if dry_run:
             result["files_restored"] = len(restore_files)

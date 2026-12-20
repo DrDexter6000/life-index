@@ -49,6 +49,7 @@ from tools.lib.journal_rewrite import (
     split_journal_bytes,
     verify_outgoing_journal,
 )
+from tools.lib.revisions import save_revision_bytes
 from tools.lib.schema import SCHEMA_VERSION, MigrationResult, run_migration_chain
 
 logger = logging.getLogger(__name__)
@@ -127,6 +128,7 @@ class _FilePlan:
     needs_schema: bool = False
     needs_id: bool = False
     assigns_id: str | None = None
+    original_bytes: bytes | None = None
     new_bytes: bytes | None = None
     chain_result: MigrationResult | None = None
 
@@ -284,6 +286,7 @@ def _plan_one_file(
         ensure_replaceable_journal(md_file)
     except PermissionError as exc:
         return _refuse(plan, "not_replaceable", str(exc))
+    plan.original_bytes = raw_bytes
     plan.new_bytes = new_bytes
     return plan
 
@@ -327,11 +330,22 @@ def _run_pass(
         plan = _plan_one_file(md_file, journals_dir, target, census, assigned)
         replace_error: str | None = None
         if apply and plan.action == "migrate":
+            assert plan.original_bytes is not None
             assert plan.new_bytes is not None
+            revision_path: Path | None = None
+            revision_dir_existed = (plan.path.parent / ".revisions").exists()
             try:
+                revision_path = save_revision_bytes(plan.path, plan.original_bytes)
                 replace_journal_bytes(plan.path, plan.new_bytes)
             except Exception as exc:  # noqa: BLE001 - one failed replace fails alone
                 replace_error = str(exc)
+                if revision_path is not None:
+                    try:
+                        revision_path.unlink(missing_ok=True)
+                        if not revision_dir_existed:
+                            revision_path.parent.rmdir()
+                    except OSError:
+                        pass
         if plan.assigns_id is not None and plan.action == "migrate" and (replace_error is None):
             assigned[plan.assigns_id] = plan.rel_path
         changes: list[str] = (

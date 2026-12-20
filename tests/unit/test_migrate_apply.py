@@ -133,6 +133,24 @@ class TestMigrateApply:
         assert journal.read_text(encoding="utf-8") == original_content
         assert [p.name for p in journal.parent.iterdir() if p.name.startswith(".")] == []
 
+    def test_apply_saves_original_bytes_to_revisions_before_replacing(self, tmp_path: Path):
+        """Successful migration preserves exact pre-migration bytes under .revisions/."""
+        from tools.lib.revisions import list_revisions
+        from tools.migrate import apply_migrations
+
+        journal = tmp_path / "Journals" / "2025" / "06" / "life-index_2025-06-15_001.md"
+        self._create_v1_journal(journal)
+        original_bytes = journal.read_bytes()
+
+        result = apply_migrations(tmp_path / "Journals")
+
+        assert result["migrated_count"] == 1
+        assert result["failed_count"] == 0
+        revisions = list_revisions(journal)
+        assert len(revisions) == 1
+        assert revisions[0].read_bytes() == original_bytes
+        assert journal.read_bytes() != original_bytes
+
 
 class TestUnreadableFrontmatterIsLeftUntouched:
     """D3: migrate never rewrites a file whose frontmatter it could not read."""

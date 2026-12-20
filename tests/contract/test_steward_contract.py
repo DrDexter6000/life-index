@@ -198,6 +198,39 @@ def test_incremental_backup_picks_up_a_changed_alfred_md(isolated_data_dir: Path
     assert restored_live == steward_path().read_bytes()
 
 
+def test_incremental_backup_restore_preserves_standing_docs_entity_graph_and_revisions(
+    isolated_data_dir: Path, tmp_path: Path
+):
+    _first_write(steward_text(about=(marker_line(item_id=ITEM_A, text="一。"),)))
+    entity_graph = isolated_data_dir / "entity_graph.yaml"
+    entity_graph.write_text("entities: []\n", encoding="utf-8")
+    backup_dest = tmp_path / "backups"
+    first_backup = create_backup(str(backup_dest), full=True)
+    assert first_backup["success"] is True
+
+    from tests.unit.steward_test_support import write_payload
+
+    shown = show_steward()
+    write_steward(
+        write_payload(
+            steward_text(about=(marker_line(item_id=ITEM_A, text="二。"),)),
+            shown["file_sha256"],
+        )
+    )
+    entity_graph.write_text("entities:\n  - id: person-a\n", encoding="utf-8")
+    incremental = create_backup(str(backup_dest))
+    assert incremental["success"] is True
+
+    restore_dir = tmp_path / "restored-incremental"
+    restore_dir.mkdir()
+    restore = restore_backup(str(incremental["backup_path"]), str(restore_dir))
+    assert restore["success"] is True
+    assert restore["restore_mode"] == "legacy_unverified"
+    assert (restore_dir / "alfred.md").read_bytes() == steward_path().read_bytes()
+    assert (restore_dir / "entity_graph.yaml").read_bytes() == entity_graph.read_bytes()
+    assert (restore_dir / ".revisions" / "alfred.rev1.md").exists()
+
+
 # ---------------------------------------------------------------------------
 # Public-contract docs parity
 # ---------------------------------------------------------------------------

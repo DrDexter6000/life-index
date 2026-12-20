@@ -1050,11 +1050,17 @@ envelope（`success: false`，error 携带底层失败），绝不静默吞掉�
   `today` / `yesterday` 各给 `{date, pending, stale, has_digest,
   digest_revision, fragment_count}`（`has_digest`/`digest_revision` 来自该日
   canonical `digest_YYYY-MM-DD.md` 的只读读取，`fragment_count` 为当日原始
-  碎片数）；`backlog_pending_count` 为准确的全库待写天数，
-  `backlog_pending_dates` 只回列其中**严格早于昨天**的日期（降序、最多 20 条
-  预览）；`stale_dates` 为全部过期整理稿日期（降序）；`scan_complete: false`
-  时如实给出 `scan_problems` / `unreadable_paths`，绝不把读不到的日期当作
-  空日期。
+  碎片数）；`backlog_pending_count` 为严格早于昨天的全部待写天数，
+  `backlog_pending_dates` 为其中降序前 20 条预览；`stale_dates` 为全部过期
+  整理稿日期（降序）；`recently_touched` 为 `pending ∪ stale` 中、在
+  `[锚定日−1, 锚定日]` 墙钟日历窗内有原始碎片录入（`ingested_at`）或更正
+  批注（`noted_at`）的日期列表（严格排除晚于锚定日的活动，每项含
+  `{date, status: "pending"|"stale", latest_activity_date}`，按 `date` 降序）；
+  `ingested_today_count` 为全库原始碎片中在锚定日当天录入或批注的条目数
+  （无论归属日期或是否已整理）；`scan_complete: false` 时如实给出
+  `scan_problems` / `unreadable_paths`，绝不把读不到的日期当作空日期。
+  `digest pending` 自身的 `pending[]` 与 `stale[]` 也相应附带只读
+  `latest_ingested_date` / `latest_activity_date` 字段。
 - **`recent_7_days`**：精确的 `[锚定日−6 .. 锚定日]` 日历窗口，自动跨月/跨年
   （如 `2026-01-03` 同时扫 `Journals/2025/12/` 与 `Journals/2026/01/`）；
   只读扫描涉及的 1–2 个月目录，**不依赖 Index B 新鲜度、不写任何东西**；

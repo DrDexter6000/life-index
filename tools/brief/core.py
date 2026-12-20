@@ -34,7 +34,7 @@ from ..digest.files import (
     read_digest_file,
     rel_path_of,
 )
-from ..digest.pending import pending_digests
+from ..digest.pending import brief_digest_snapshot
 from ..lib.errors import ErrorCode
 from ..lib.frontmatter import (
     empty_indexable_metadata,
@@ -293,7 +293,9 @@ def _digest_status(
     target: date, unreadable: list[str], cache: dict[str, list[dict[str, Any]]]
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     """``(digest_status, error)`` of one read-only ``digest pending`` reuse."""
-    pending_result = pending_digests()
+    pending_result, recently_touched, ingested_today_count = brief_digest_snapshot(
+        target.isoformat()
+    )
     if not pending_result.get("success", False):
         return None, _error_envelope(
             ErrorCode.WRITE_FAILED,
@@ -346,6 +348,8 @@ def _digest_status(
             "backlog_pending_count": len(backlog),
             "backlog_pending_dates": backlog[:BACKLOG_PREVIEW_CAP],
             "stale_dates": sorted(stale_days, reverse=True),
+            "recently_touched": recently_touched,
+            "ingested_today_count": ingested_today_count,
             "scan_complete": bool(scan.get("complete", False)),
             "scan_problems": list(scan.get("problems", [])),
             "unreadable_paths": list(scan.get("unreadable_paths", [])),
