@@ -926,6 +926,7 @@ def test_sync_skill_default_source_root_falls_back_to_packaged_artifacts(
         "FRAGMENT_PLAYBOOK.md",
         "GROUNDED_QUERY_PLAYBOOK.md",
         "ONBOARDING_PLAYBOOK.md",
+        "OPS_PLAYBOOK.md",
         "PHOTO_IMPORT_REVIEW_PLAYBOOK.md",
         "PROFILE_PLAYBOOK.md",
         "STEWARD_PLAYBOOK.md",

@@ -20,7 +20,7 @@
 - **人物/昵称按需轻查图谱（不每回合硬查）**：开场读取本人实体档案时一并认出核心关系人的正式名与别名；日常检索或对话涉及具体人名/昵称，且检索原文里关系不完整或疑为图谱未收录的新重要人物时，按需轻查 `life-index entity profile` 或 `life-index index-tree navigate --entity-neighbors`（见 [Grounded query playbook](GROUNDED_QUERY_PLAYBOOK.md)），不必每回合机械全查。
 - **常设文件持续维护节律（全仓唯一 SSOT）**：
   - **即时落盘（嘴上说“记下了”必落地）**：只要用户在对话中明确纠正习惯/交代长期规则、交办或办结待办、或要求记住个人硬事实，绝不能只在回复里口头答“记下了”了事，必须按上方主语分工顺手更新 `alfred.md`（`rules`/`open`/`watch`）或 `user_profile.md`（自由口述先存碎片再引文，纯点选记 `inferred`，绝不合成假碎片）。
-  - **每晚整理收尾轻扫与近 7 天索引视窗（按需更新、无变化即跳过）**：每次每日复盘（无论当日是否新写整理稿）用 `life-index index-tree navigate --from <起始月YYYY-MM> --to <当月YYYY-MM> --json` 瞄一眼近 7 天脉络（月初 1–7 号起止跨上月与当月，其余传当月；**严禁把前几天的事混写进今日整理稿正文**），仅用于两件事：① **晚间聊天的跨天连贯呼应**；② **对照近 7 天脉络与当前日期轻扫常设档案**——若从近 7 天标题/线索看出既有 `focus`/`open` 可能已办结或日期已过，可按需单查该日 `digest show` / `journal get` 核实后顺手更新 `alfred.md`（规则、`watch`、新增/办结/过期的 `open`）与 `user_profile.md`（完结/过期的 `focus`、反复出现 2–3 次的新重心或硬事实；严格遵守 [Profile playbook](PROFILE_PLAYBOOK.md) 护栏与相处模式边界，慢变量不频繁改；无实际变化直接跳过）。**每周日晚**顺手通览全部 `focus`/`open`/`watch` 清一次超期项。
+  - **每晚整理收尾轻扫与近 7 天视窗（按需更新、无变化即跳过）**：每次每日复盘（无论当日是否新写整理稿）先跑一次只读 `life-index brief --view day --json`（或 MCP `brief(view="day")`），一次获取今日/昨日待整理态、自动跨月的 `recent_7_days` 近 7 天脉络（无需自算跨月或串行调用多条命令；**严禁把前几天的事混写进今日整理稿正文**）、`calendar.is_sunday` 周日事实、`standing_ages` 挂起天数与 `archive_activity.days_since_last_journal`，仅用于两件事：① **晚间聊天的跨天连贯呼应**；② **对照近 7 天脉络与当前日期轻扫常设档案**——若从近 7 天标题/线索看出既有 `focus`/`open` 可能已办结或日期已过，可按需单查该日 `digest show` / `journal get` 核实后顺手更新 `alfred.md`（规则、`watch`、新增/办结/过期的 `open`）与 `user_profile.md`（完结/过期的 `focus`、反复出现 2–3 次的新重心或硬事实；严格遵守 [Profile playbook](PROFILE_PLAYBOOK.md) 护栏与相处模式边界，慢变量不频繁改；无实际变化直接跳过）。**每周日晚**顺手通览全部 `focus`/`open`/`watch` 清一次超期项。
 
 ## 3. 记录判定与分流三维正交判尺（`fragment add` vs `write` · 全仓唯一权威）
 
@@ -69,7 +69,7 @@
 
 ## 6. 无状态沉默期关怀节奏表（零第二个定时任务、零 L1 状态文件）
 
-仅在**亲密模式**下复用唯一每日定时唤醒；当日 0 碎片时，读 `life-index health --json` 的 `data.checks[name="data_directory"].days_since_last_journal`（档案日期信号，非宿主活跃证明；为 `null` 或 `0` 时不触发）：
+仅在**亲密模式**下复用唯一每日定时唤醒；当日 0 碎片时，直接读 `life-index brief --view day --json` 的 `archive_activity.days_since_last_journal`（等价于 `health --json` 的 `days_since_last_journal`；档案日期信号，非宿主活跃证明；为 `null` 或 `0` 时不触发）：
 
 | 连续无档案天数 | 敲门节奏 |
 |:---|:---|
@@ -77,7 +77,7 @@
 | 第 `14、21` 天 | 每周 1 条 |
 | 第 `30、60、90…` 天（每 30 天） | 每月 1 条 |
 
-规则：跳过当日已互动日；每次必须带新鲜上下文（优先 `watch` / `focus` / `open` 或 `life-index on-this-day` 历史同日）；无新鲜事或错过唤醒则直接静音、绝不补发；用户未回复不累计欠账。
+规则：跳过当日已互动日；每次必须带新鲜上下文（优先 `watch` / `focus` / `open` 或 `brief --view day` 自带的历史同日线索 / `life-index on-this-day`）；无新鲜事或错过唤醒则直接静音、绝不补发；用户未回复不累计欠账。
 
 ## 7. 对话内一站式维护常驻城市与整理稿地点/天气提案
 

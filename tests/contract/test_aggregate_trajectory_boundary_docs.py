@@ -35,7 +35,7 @@ def test_skill_routes_counts_and_observation_series_to_separate_tools() -> None:
 
     assert "计数 vs 观测序列选择" in skill
     assert "`aggregate` owns counts, buckets, and claim envelopes" in skill
-    assert "`trajectory` owns typed\nobservation series" in skill
+    assert "`trajectory` owns typed observation series" in " ".join(skill.split())
     assert "Do not use `trajectory` as a hidden counter" in skill
 
 

@@ -1163,9 +1163,7 @@ def test_q_docs_state_min_relevance_zero_recall_first_intent() -> None:
     repo_root = Path(__file__).resolve().parents[2]
     for rel in (
         "docs/API.md",
-        "SKILL.md",
         "references/GROUNDED_QUERY_PLAYBOOK.md",
-        "tools/_skill_artifacts/SKILL.md",
         "tools/_skill_artifacts/references/GROUNDED_QUERY_PLAYBOOK.md",
     ):
         text = (repo_root / rel).read_text(encoding="utf-8")
@@ -1173,6 +1171,13 @@ def test_q_docs_state_min_relevance_zero_recall_first_intent() -> None:
             f"{rel} must state that min_relevance=0 is the intentional Phase 1 "
             "recall-first default, not an omission"
         )
+    # SKILL.md (root + packaged) stays lean: keeps the recall-first default +
+    # prohibition on --min-relevance and routes full details to the playbook.
+    for rel in ("SKILL.md", "tools/_skill_artifacts/SKILL.md"):
+        text = (repo_root / rel).read_text(encoding="utf-8")
+        assert "`min_relevance=0` 是 `search` 内部固定的 recall-first 默认值" in text
+        assert "Host 不得尝试 `--min-relevance`" in text
+        assert "references/GROUNDED_QUERY_PLAYBOOK.md" in text
 
 
 def test_q_child_failed_is_a_closed_vocabulary_reason_with_real_path() -> None:
@@ -1354,18 +1359,38 @@ _COVERAGE_CONSUMPTION_RULES: dict[str, dict[str, tuple[str, ...]]] = {
 }
 
 
+# Rules kept verbatim in L0 SKILL.md (the core completeness & flag brakes);
+# detailed pagination, E0301 resource-bound recovery, and narrow-partition
+# proofs live authoritatively in GROUNDED_QUERY_PLAYBOOK.md (root + packaged),
+# linked directly from SKILL.md's Grounded Query block.
+_L0_SKILL_COVERAGE_RULES = frozenset(
+    {
+        "r1_bounded_scaffold_not_completeness_authority",
+        "r3_only_complete_proves_and_partial_disclosed",
+        "r5_legacy_totals_are_not_the_authority",
+        "r6_min_relevance_is_internal_fixed_not_a_host_flag",
+    }
+)
+
+
 @pytest.mark.parametrize("rule", list(_COVERAGE_CONSUMPTION_RULES))
 def test_r_coverage_consumption_rule_is_published_root_and_packaged(rule: str) -> None:
     """(r) Each consumption rule must appear verbatim in root AND packaged docs.
 
-    The retrieval_coverage.v1 consumption semantics are host-agent law: the
-    Skill SSOT block and the grounded query playbook must teach them, and the
-    packaged mirror under tools/_skill_artifacts must carry the same text so an
-    installed Skill cannot drift from the development SSOT.
+    Core L0 brakes (r1, r3, r5, r6) appear in both SKILL.md and
+    GROUNDED_QUERY_PLAYBOOK.md (plus their packaged mirrors); full pagination
+    and narrowing mechanics (r2, r4, r7) live authoritatively in
+    GROUNDED_QUERY_PLAYBOOK.md (root + packaged) with an explicit pointer from
+    SKILL.md so the L0 skill stays lean without dropping any guard.
     """
     markers_by_doc = _COVERAGE_CONSUMPTION_RULES[rule]
     for label, rel_path in _ROOT_AND_PACKAGED_DOCS:
         block = _doc_block(label, rel_path)
+        if rel_path.endswith("SKILL.md") and rule not in _L0_SKILL_COVERAGE_RULES:
+            assert (
+                "references/GROUNDED_QUERY_PLAYBOOK.md" in block
+            ), f"{label} must link to GROUNDED_QUERY_PLAYBOOK.md for {rule}"
+            continue
         expected = markers_by_doc["SKILL.md" if rel_path.endswith("SKILL.md") else "PLAYBOOK"]
         for marker in expected:
             assert marker in block, (

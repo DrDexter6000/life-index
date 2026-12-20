@@ -29,7 +29,7 @@
 
 ## 循环
 
-1. **找活**：`life-index digest pending`（可加 `--range 2026-03-01..2026-03-31`）。
+1. **找活**：每日定时复盘首选一次只读 `life-index brief --view day --json`（或 MCP `brief(view="day")`），一步拿到 `digest_status`（今日/昨日待整理态与积压天数）、自动跨月 `recent_7_days`、`standing_ages`、`archive_activity` 与历史同日线索；单独排查历史范围仍可用 `life-index digest pending`（可加 `--range 2026-03-01..2026-03-31`）。
    - `pending`：还没有 digest、且至少有一条**未覆盖的原始碎片**的天——只含结构化
      `write` journal 的天**不进** `pending`（对它显式 `digest prepare` /
      `digest write` 仍然可用）；已被一条遗留日界 digest 合法覆盖的碎片也不重复触发；
@@ -135,9 +135,11 @@
 - **`mood` 是你在晚间回顾里提出的归因提案**：随 digest 写入并附 `written_by` 署名，
   默认在晚间回顾时呈现给用户、无异议即视为接受；用户提出更正时，用修正后的值
   **重写一个新修订**（不要手改文件），旧值保留在 `.revisions/` 里。**字段语言约定**：
-  `location`、`weather`、`mood` 均可使用英文（如 `Lagos, Nigeria`、`Partly cloudy 31°C`、
-  `["warm", "focused"]`）；其余面向人读的字段（`title`、`abstract`、`tags`、`people`、
-  `project`）与整理稿正文以用户原话/日记的主语言为准。
+  面向人读与统计的字段（`mood`、`tags`、`title`、`abstract`、`people`、`project`）
+  与整理稿正文**一律跟随用户原话/档案的主语言**（例如中文档案统一用中文情绪词如
+  `["温暖", "专注"]`，避免与 `write` 日志中英文混用导致趋势统计断层；已落盘的历史英文
+  digest 保持原样不代改）；仅 `location`、`weather` 可按标准格式使用英文（如
+  `Lagos, Nigeria`、`Partly cloudy 31°C`）或中英一致格式。
 - **重写是全量替换**：重写时省略某个描述字段，即从新修订中移除它；给出新值即替换。
   只想改正文时，先看 `digest prepare` 的 `existing.descriptive`（已有 digest 存储的
   描述字段），把要保留的原样带上，不要让一次正文改写静默丢掉整天的元数据。

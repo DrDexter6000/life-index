@@ -375,15 +375,24 @@ def test_skill_and_references_use_bare_life_index_commands() -> None:
 
 
 def test_skill_keeps_backup_restore_verification_and_fail_closed_reasons() -> None:
-    """Regression: SKILL.md keeps the safety/recovery guardrails.
+    """Regression: SKILL.md + OPS_PLAYBOOK.md keep the safety/recovery guardrails.
 
-    Covers the backup canonical-source list and restore verification modes,
-    all four E0202 fail-closed reasons, durable-commit success_degraded
-    semantics, relationship query routing, and the attachment media pointer.
+    Covers the backup canonical-source list and restore verification modes
+    (housed in lazy-loaded OPS_PLAYBOOK.md with an L0 brake pointer in
+    SKILL.md), all four E0202 fail-closed reasons, durable-commit
+    success_degraded semantics, relationship query routing, and the attachment
+    media pointer.
     """
     skill = _read("SKILL.md")
+    ops = _read("references/OPS_PLAYBOOK.md")
 
-    # Workflow 8: backup canonical sources and restore verification modes.
+    # L0 keeps the backup safety brake and points to OPS_PLAYBOOK.md.
+    assert "references/OPS_PLAYBOOK.md" in skill
+    assert "只恢复到空目标目录" in skill
+    assert "校验 manifest" in skill
+
+    # OPS_PLAYBOOK.md owns the full backup canonical sources and restore
+    # verification modes.
     for token in (
         "manifest_verified",
         "recovery_manifest_verified=true",
@@ -394,9 +403,9 @@ def test_skill_keeps_backup_restore_verification_and_fail_closed_reasons() -> No
         "attachments/",
         "entity_graph.yaml",
     ):
-        assert token in skill, f"SKILL.md lost backup guardrail token: {token}"
-    assert "把目标完全清空后才允许重试" in skill
-    assert "绝不把旧 `.index/` 当真相来源" in skill
+        assert token in ops, f"OPS_PLAYBOOK.md lost backup guardrail token: {token}"
+    assert "把目标完全清空后才允许重试" in ops
+    assert "绝不把旧 `.index/` 当真相来源" in ops
 
     # Workflow 3: all four E0202 fail-closed reasons plus the dated
     # location-correction weather lookup.
@@ -557,20 +566,24 @@ def test_skill_session_surface_mentions_upgrade_freshness_signal() -> None:
 
 def test_skill_teaches_upgrade_atom_before_apply() -> None:
     skill = _read("SKILL.md")
+    ops = _read("references/OPS_PLAYBOOK.md")
 
-    assert "life-index upgrade --plan --json" in skill
-    assert "UPGRADE_REINSTALL_REQUIRED" in skill
-    assert "AGENT_ONBOARDING.md" in skill
-    assert "现有环境、checkout 与用户数据不动" in skill
+    assert "references/OPS_PLAYBOOK.md" in skill
+    assert "life-index upgrade --plan --json" in ops
+    assert "UPGRADE_REINSTALL_REQUIRED" in ops
+    assert "AGENT_ONBOARDING.md" in ops
+    assert "现有环境、checkout 与用户数据不动" in ops
 
 
 def test_skill_teaches_host_agent_ops_discipline() -> None:
     skill = _read("SKILL.md")
+    ops = _read("references/OPS_PLAYBOOK.md")
     playbook = _read("references/ENTITY_MAINTENANCE_PLAYBOOK.md")
 
-    assert "运维纪律" in skill
-    assert "dedicated install" in skill
-    assert "只读诊断" in skill
+    assert "references/OPS_PLAYBOOK.md" in skill
+    assert "运维纪律" in ops
+    assert "dedicated install" in ops
+    assert "只读诊断" in ops
     assert "运维纪律" in playbook
 
 
@@ -1246,9 +1259,10 @@ def test_skill_and_playbooks_route_user_profile_session_view() -> None:
     assert "user-profile show --view session" in skill
     assert "references/PROFILE_PLAYBOOK.md" in skill
 
-    # Workflow 8 canonical sources include the profile between alfred.md and
-    # the revision directory.
-    canonical_line = next(line for line in skill.splitlines() if "canonical sources" in line)
+    # OPS_PLAYBOOK.md backup canonical sources include the profile between
+    # alfred.md and the revision directory.
+    ops = _read("references/OPS_PLAYBOOK.md")
+    canonical_line = next(line for line in ops.splitlines() if "canonical sources" in line)
     for source in (
         "Journals/",
         "attachments/",
@@ -1638,3 +1652,33 @@ def test_docs_gate_inventory_covers_every_repo_markdown_reader() -> None:
         + ". Register each file in DOCS_TEST_TARGETS in scripts/gate.py so the "
         "strict docs gate tier runs it."
     )
+
+
+def test_skill_cold_hot_split_stays_lean_wires_brief_and_unifies_mood() -> None:
+    """Phase 1B regression guard: lean SKILL.md, bundled OPS_PLAYBOOK, brief wiring,
+    and unified archive-primary-language mood convention in DIGEST_PLAYBOOK.
+    """
+    skill = _read("SKILL.md")
+    ops = _read("references/OPS_PLAYBOOK.md")
+    alfred = _read("references/ALFRED_ROLE.md")
+    digest = _read("references/DIGEST_PLAYBOOK.md")
+    onboarding = _read("references/ONBOARDING_PLAYBOOK.md")
+
+    # SKILL.md stays lean after cold/hot split (<= 22 KB UTF-8, <= 180 lines).
+    assert len(skill.encode("utf-8")) <= 22000
+    assert len(skill.splitlines()) <= 180
+
+    # OPS_PLAYBOOK.md is bundled byte-identical and repo-docs-free.
+    ops_mirror = REPO_ROOT / "tools" / "_skill_artifacts" / "references" / "OPS_PLAYBOOK.md"
+    assert ops_mirror.read_bytes() == ops.encode("utf-8")
+    assert "docs/" not in ops
+
+    # Session start and evening review wire `life-index brief`.
+    assert "life-index brief --view session --json" in skill
+    assert "life-index brief --view day --json" in alfred
+    assert "life-index brief --view day --json" in digest
+    assert "life-index brief --view day --json" in onboarding
+
+    # Digest mood language follows the archive's primary language (no English mood recommendation).
+    assert "一律跟随用户原话/档案的主语言" in digest
+    assert '["warm", "focused"]' not in digest
