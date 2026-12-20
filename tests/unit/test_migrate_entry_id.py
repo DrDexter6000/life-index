@@ -516,8 +516,14 @@ class TestCrashSafety:
         assert first["failed_count"] == 1
         assert victim.read_bytes() == victim_bytes  # untouched
         assert is_valid_entry_id(_stored_id(other))
-        leftovers = [p.name for p in month.iterdir() if p.name.startswith(".")]
+        from tools.lib.revisions import list_revisions
+
+        leftovers = [
+            p.name for p in month.iterdir() if p.name.startswith(".") and p.name != ".revisions"
+        ]
         assert leftovers == [], "the failed replace must leave no temp file behind"
+        assert list_revisions(victim) == []
+        assert len(list_revisions(other)) == 1
 
         monkeypatch.undo()
         second = apply_migrations(tmp_path / "Journals")
