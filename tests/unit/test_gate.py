@@ -2142,3 +2142,197 @@ def test_real_git_code_commit_and_revert_in_same_range_is_ineligible(gate, tmp_p
     eligible, reason = gate.module.classify_docs_only([code_sha, revert_sha])
     assert not eligible
     assert "ineligible path tools/example.py" in reason
+
+
+# ── Parallel xdist workers & fail-closed hook verdict reuse ──────────────────
+
+
+def test_gate_pytest_workers_bounds_full_and_skips_docs_tier(gate, monkeypatch):
+    monkeypatch.delenv("GATE_PYTEST_WORKERS", raising=False)
+    monkeypatch.setattr(gate.module.os, "cpu_count", lambda: 16)
+    assert gate.module.gate_pytest_workers(targets=None) == 4
+    assert gate.module.gate_pytest_workers(targets=gate.module.DOCS_TEST_TARGETS) is None
+
+    monkeypatch.setenv("GATE_PYTEST_WORKERS", "6")
+    assert gate.module.gate_pytest_workers(targets=None) == 6
+    monkeypatch.setenv("GATE_PYTEST_WORKERS", "1")
+    assert gate.module.gate_pytest_workers(targets=None) is None
+    monkeypatch.setenv("GATE_PYTEST_WORKERS", "0")
+    assert gate.module.gate_pytest_workers(targets=None) is None
+
+
+def test_pytest_argv_and_linux_script_include_xdist_when_workers_set(gate):
+    junit = gate.tmp / "junit.xml"
+    basetemp = gate.tmp / "basetemp"
+    argv = gate.module.pytest_argv(junit, basetemp, coverage=True, workers=6)
+    assert "-n" in argv and argv[argv.index("-n") + 1] == "6"
+    assert "--dist" in argv and argv[argv.index("--dist") + 1] == "loadscope"
+
+    script = gate.module.linux_leg_script(HEAD_SHA, "/mnt/c/repo/.git", workers=6)
+    assert " -m pytest tests --ignore=tests/benchmark -n 6 --dist loadscope " in script
+
+    docs_argv = gate.module.pytest_argv(
+        junit, basetemp, coverage=False, targets=gate.module.DOCS_TEST_TARGETS, workers=None
+    )
+    assert "-n" not in docs_argv
+
+
+def _write_verdict_file(
+    report_dir: Path,
+    sha: str,
+    outgoing: list[str],
+    *,
+    mode: str = "full",
+    outcome: str = "pass",
+    exit_code: int = 0,
+    complete: bool = True,
+    interrupted: bool = False,
+    recorded_epoch: float = 1000.0,
+    linux_leg: str = "run",
+    tripwire: str = "unchanged (files=10:abc)",
+    legs_count: int | None = None,
+) -> Path:
+    report_dir.mkdir(parents=True, exist_ok=True)
+    expected_legs = (2 if os.name == "nt" else 1) if legs_count is None else legs_count
+    legs = [
+        {
+            "platform": "windows" if os.name == "nt" else "native",
+            "passed": True,
+            "tripwire": tripwire,
+        },
+    ]
+    if expected_legs >= 2:
+        legs.append({"platform": "linux", "passed": True, "tripwire": tripwire})
+    payload = {
+        "gate": "life-index-gate",
+        "mode": mode,
+        "outcome": outcome,
+        "exit_code": exit_code,
+        "complete": complete,
+        "interrupted": interrupted,
+        "recorded_at": "2026-12-20T15:00:00+00:00",
+        "recorded_epoch": recorded_epoch,
+        "candidate_sha": sha,
+        "outgoing_commits": outgoing,
+        "linux_leg": linux_leg,
+        "legs": legs,
+    }
+    path = report_dir / f"{sha}.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
+
+
+def test_find_reusable_verdict_accepts_exact_fresh_pass_and_fails_closed(gate, tmp_path):
+    outgoing = [HEAD_SHA]
+    _write_verdict_file(tmp_path, HEAD_SHA, outgoing, recorded_epoch=1000.0)
+
+    # Exact fresh match passes for full, docs, and fast.
+    reused, desc = gate.module.find_reusable_verdict(
+        HEAD_SHA,
+        outgoing,
+        "full",
+        no_linux=False,
+        now_epoch=1120.0,
+        ttl_seconds=1800,
+        report_dir=tmp_path,
+    )
+    assert reused == tmp_path / f"{HEAD_SHA}.json"
+    assert "mode=full" in desc
+
+    # Expired fails closed.
+    reused, reason = gate.module.find_reusable_verdict(
+        HEAD_SHA,
+        outgoing,
+        "full",
+        no_linux=False,
+        now_epoch=3000.0,
+        ttl_seconds=1800,
+        report_dir=tmp_path,
+    )
+    assert reused is None and "expired" in reason
+
+    # Outgoing commit mismatch fails closed.
+    reused, reason = gate.module.find_reusable_verdict(
+        HEAD_SHA,
+        [C_OLD, HEAD_SHA],
+        "full",
+        no_linux=False,
+        now_epoch=1100.0,
+        ttl_seconds=1800,
+        report_dir=tmp_path,
+    )
+    assert reused is None and "outgoing" in reason
+
+    # Weaker mode (docs cannot satisfy full) fails closed.
+    _write_verdict_file(tmp_path, HEAD_SHA, outgoing, mode="docs", recorded_epoch=1000.0)
+    reused, reason = gate.module.find_reusable_verdict(
+        HEAD_SHA,
+        outgoing,
+        "full",
+        no_linux=False,
+        now_epoch=1100.0,
+        ttl_seconds=1800,
+        report_dir=tmp_path,
+    )
+    assert reused is None and "weaker" in reason
+
+    # Changed tripwire fails closed.
+    _write_verdict_file(
+        tmp_path, HEAD_SHA, outgoing, tripwire="CHANGED (a -> b)", recorded_epoch=1000.0
+    )
+    reused, reason = gate.module.find_reusable_verdict(
+        HEAD_SHA,
+        outgoing,
+        "full",
+        no_linux=False,
+        now_epoch=1100.0,
+        ttl_seconds=1800,
+        report_dir=tmp_path,
+    )
+    assert reused is None and "tripwire" in reason
+
+    # Incomplete or failed fails closed.
+    _write_verdict_file(tmp_path, HEAD_SHA, outgoing, complete=False, recorded_epoch=1000.0)
+    reused, _ = gate.module.find_reusable_verdict(
+        HEAD_SHA,
+        outgoing,
+        "full",
+        no_linux=False,
+        now_epoch=1100.0,
+        ttl_seconds=1800,
+        report_dir=tmp_path,
+    )
+    assert reused is None
+
+
+def test_hook_reuses_fresh_full_verdict_unless_no_cache_or_full_forced(gate, monkeypatch, capsys):
+    # First run full gate manually to populate REPORT_DIR/<sha>.json.
+    assert run_gate(gate) == 0
+    prior_pytest_calls = len(
+        [call for call in gate.rec.calls if "-m" in call.argv and "pytest" in call.argv]
+    )
+    assert prior_pytest_calls == 1
+
+    # Now push the exact same commit through --from-hook: verdict is reused (zero new pytest calls).
+    monkeypatch.setattr(
+        sys, "stdin", io.StringIO(f"refs/heads/main {HEAD_SHA} refs/heads/main {REMOTE_SHA}\n")
+    )
+    assert gate.module.main(["--from-hook", "origin", "https://example/repo.git"]) == 0
+    out = capsys.readouterr().out
+    assert "reusing fresh PASS verdict" in out
+    after_reuse_calls = len(
+        [call for call in gate.rec.calls if "-m" in call.argv and "pytest" in call.argv]
+    )
+    assert after_reuse_calls == prior_pytest_calls
+
+    # --no-cache forces a fresh gate execution.
+    monkeypatch.setattr(
+        sys, "stdin", io.StringIO(f"refs/heads/main {HEAD_SHA} refs/heads/main {REMOTE_SHA}\n")
+    )
+    assert (
+        gate.module.main(["--from-hook", "--no-cache", "origin", "https://example/repo.git"]) == 0
+    )
+    after_nocache_calls = len(
+        [call for call in gate.rec.calls if "-m" in call.argv and "pytest" in call.argv]
+    )
+    assert after_nocache_calls == prior_pytest_calls + 1

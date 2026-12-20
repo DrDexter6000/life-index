@@ -73,12 +73,19 @@ ancestor of the candidate.
 What it runs: static checks (format, lint, types, security scan, doc
 sync, no-LLM scan, the two per-commit public diff scans, the
 packaged-skill mirror check), the public Core assertion sentinel, and the
-full test suite on the local interpreter — with coverage collected in the
-same run, the threshold staying owned by `pyproject.toml` — plus, on
-Windows, the same test suite on Python 3.11 inside WSL on its own clone,
-running pytest from inside that clone on the WSL filesystem (never against
-the caller's working tree through /mnt) and writing no bytecode outside
-its own temporary directory. The suite excludes `tests/benchmark/`
+full test suite on the local interpreter — parallelized via `pytest-xdist`
+(`-n <workers> --dist loadscope`, bounded to half the machine's logical CPUs
+up to 4 per leg, overridable via `GATE_PYTEST_WORKERS`) with coverage
+collected in the same run, the threshold staying owned by `pyproject.toml` —
+plus, on Windows, the same parallelized test suite on Python 3.11 inside WSL
+on its own clone, running pytest from inside that clone on the WSL filesystem
+(never against the caller's working tree through /mnt) and writing no bytecode
+outside its own temporary directory. In `--from-hook` mode, when an exact
+fresh passing verdict (`candidate_sha`, `outgoing_commits`, mode rank,
+`complete=true`, all expected legs passing, every tripwire `unchanged`, within
+`GATE_VERDICT_TTL_SECONDS`, default 1800s) already exists for a non-empty
+outgoing range, the hook reuses it unless `--full` or `--no-cache` is passed
+(fail-closed on any mismatch or expiration). The suite excludes `tests/benchmark/`
 (`--ignore=tests/benchmark`): the slow performance baselines are not a
 push blocker and keep running on demand through `pytest tests/benchmark`
 and `.github/workflows/benchmark.yml`.
@@ -267,6 +274,10 @@ The gate does not call either script: their test targets are part of
 
 ## Version History
 
+- v2.3-public (2026-12-20): added bounded `pytest-xdist` parallel execution
+  (`-n <workers> --dist loadscope`, `GATE_PYTEST_WORKERS`) for full-suite
+  legs (docs tier stays single-process), and fail-closed fresh PASS verdict
+  reuse in `--from-hook` mode (`GATE_VERDICT_TTL_SECONDS`, `--no-cache`).
 - v2.2-public (2026-12-16): added the strict fail-closed `docs` gate tier
   and `--docs`/`--full` flags: existing `100644` content-only Markdown edits
   from the exact allowlist, per-commit `--raw -z -m --no-renames`

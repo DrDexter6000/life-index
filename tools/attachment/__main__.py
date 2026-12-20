@@ -15,10 +15,9 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import quote
 
+from tools.lib import paths as _paths
 from tools.lib import photo_exif
 from tools.lib.paths import (
-    ValidationModeDataDirError,
-    enforce_validation_mode_data_dir,
     get_attachments_dir,
     get_cache_dir,
 )
@@ -984,7 +983,7 @@ def run_attachment_inspect(
         )
 
     try:
-        enforce_validation_mode_data_dir()
+        _paths.enforce_validation_mode_data_dir()
         if len(raw_paths) == 1:
             # Single file: the exact m18.attachment-inspect.v1 envelope, unchanged.
             path, scope, rel_path, is_directory = _resolve_inspect_target(raw_paths[0])
@@ -1140,7 +1139,7 @@ def run_attachment_inspect(
         )
     except AttachmentContractError as exc:
         return _inspect_json_error(exc.code, exc.message)
-    except ValidationModeDataDirError as exc:
+    except _paths.ValidationModeDataDirError as exc:
         return _inspect_json_error("ATTACHMENT_DATA_DIR_INVALID", str(exc))
     except OSError as exc:
         return _inspect_json_error("ATTACHMENT_READ_FAILED", str(exc))
@@ -1197,7 +1196,7 @@ def main(argv: list[str] | None = None) -> None:
     except AttachmentContractError as exc:
         _emit_error(args, exc.code, exc.message)
         sys.exit(1)
-    except ValidationModeDataDirError as exc:
+    except _paths.ValidationModeDataDirError as exc:
         _emit_error(args, "ATTACHMENT_DATA_DIR_INVALID", str(exc))
         sys.exit(2)
     except OSError as exc:

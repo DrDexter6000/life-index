@@ -10,13 +10,14 @@ from pathlib import Path
 
 
 @pytest.fixture
-def fresh_data_dir(tmp_path: Path) -> Path:
+def fresh_data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Create a minimal data directory structure for testing."""
     data_dir = tmp_path / "Life-Index"
     journals_dir = data_dir / "Journals" / "2026" / "03"
     journals_dir.mkdir(parents=True)
     index_dir = data_dir / ".index"
     index_dir.mkdir()
+    monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(data_dir))
     return data_dir
 
 

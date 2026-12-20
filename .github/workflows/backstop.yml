@@ -45,7 +45,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install pytest pytest-cov pytest-timeout build bandit
+          pip install pytest pytest-cov pytest-timeout pytest-xdist build bandit
           pip install -e ".[dev]"
 
       - name: Gate fast checks (the push's outgoing commits)
@@ -74,7 +74,7 @@ jobs:
 
       - name: Full test suite
         if: ${{ !cancelled() }}
-        run: pytest tests --ignore=tests/benchmark -v --timeout=600
+        run: pytest tests --ignore=tests/benchmark -n auto --dist loadscope -v --timeout=600
 
       - name: Build wheel and sdist
         if: ${{ !cancelled() }}

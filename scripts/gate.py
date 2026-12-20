@@ -140,6 +140,8 @@ PER_TEST_TIMEOUT = 600  # seconds per test; mirrors the retired workflows
 LEG_TIMEOUT = int(os.environ.get("GATE_LEG_TIMEOUT", "5400"))
 CHECK_TIMEOUT = int(os.environ.get("GATE_CHECK_TIMEOUT", "1800"))
 PROBE_TIMEOUT = 120
+DEFAULT_MAX_WORKERS = 4
+VERDICT_REUSE_TTL_SECONDS = 1800  # 30 minutes; GATE_VERDICT_TTL_SECONDS=0 disables reuse
 
 REQUIRED_TOOLS = (
     "black",
@@ -149,6 +151,7 @@ REQUIRED_TOOLS = (
     "pytest",
     "pytest_cov",
     "pytest_timeout",
+    "xdist",
 )
 
 # The WSL side of the Linux leg. The gate never creates or updates this
@@ -167,7 +170,7 @@ SETUP_HINT = "python scripts/gate.py --setup-linux"
 # uninstalled: the shared environment keeps only dependencies, and a gate
 # run points ``PYTHONPATH`` at the clone it is testing instead of mutating
 # the shared install.
-WSL_EXTRA_PLUGINS = ("pytest", "pytest-cov", "pytest-timeout", "bandit")
+WSL_EXTRA_PLUGINS = ("pytest", "pytest-cov", "pytest-timeout", "pytest-xdist", "bandit")
 
 # Variables a sanitized child never inherits: anything that could redirect
 # data access (LIFE_INDEX_*), imports (PYTHON*), pytest/coverage behavior,
@@ -612,12 +615,36 @@ def sentinel_check() -> Check:
     )
 
 
+def gate_pytest_workers(*, targets: Sequence[str] | None = None) -> int | None:
+    """Bounded pytest-xdist worker count for full-suite legs (None disables xdist).
+
+    Docs-tier runs target only ~21 fast contract files where xdist startup costs
+    more than it saves, so they stay single-process. Full-suite legs default to
+    half the logical CPUs capped at ``DEFAULT_MAX_WORKERS`` so both Windows and
+    WSL legs run concurrently without thrashing. ``GATE_PYTEST_WORKERS`` overrides
+    the default (``0`` or ``1`` disables xdist).
+    """
+    if targets is not None:
+        return None
+    raw = os.environ.get("GATE_PYTEST_WORKERS")
+    if raw is not None:
+        try:
+            configured = int(raw.strip())
+        except ValueError:
+            configured = 0
+        return configured if configured > 1 else None
+    cpus = os.cpu_count() or 4
+    workers = min(DEFAULT_MAX_WORKERS, max(2, cpus // 2))
+    return workers if workers > 1 else None
+
+
 def pytest_argv(
     junit: Path,
     basetemp: Path,
     *,
     coverage: bool,
     targets: Sequence[str] | None = None,
+    workers: int | None = None,
 ) -> list[str]:
     # tests/benchmark stays out of the gate: the slow performance baselines run
     # through `pytest tests/benchmark` (locally or via benchmark.yml) instead.
@@ -632,6 +659,8 @@ def pytest_argv(
         *selected,
         f"--timeout={PER_TEST_TIMEOUT}",
     ]
+    if workers is not None and workers > 1:
+        argv += ["-n", str(workers), "--dist", "loadscope"]
     if coverage:
         argv += ["--cov=tools", "--cov-report=term-missing"]
     elif targets is not None:
@@ -859,8 +888,9 @@ def run_native_leg(
         directory.mkdir(parents=True, exist_ok=True)
     leg.log_path = log_path
     env = sanitized_env(home_dir, data_dir, export, leg_temp / ".coverage" if coverage else None)
+    workers = gate_pytest_workers(targets=targets)
     proc = run_process(
-        pytest_argv(junit, basetemp, coverage=coverage, targets=targets),
+        pytest_argv(junit, basetemp, coverage=coverage, targets=targets, workers=workers),
         cwd=export,
         env=env,
         timeout=LEG_TIMEOUT,
@@ -890,7 +920,13 @@ def linux_env_probe_script() -> str:
     )
 
 
-def linux_leg_script(sha: str, git_source_wsl: str, *, targets: Sequence[str] | None = None) -> str:
+def linux_leg_script(
+    sha: str,
+    git_source_wsl: str,
+    *,
+    targets: Sequence[str] | None = None,
+    workers: int | None = None,
+) -> str:
     """The bash script the Linux leg runs inside WSL.
 
     It clones the repository's common Git directory onto the WSL filesystem
@@ -912,6 +948,7 @@ def linux_leg_script(sha: str, git_source_wsl: str, *, targets: Sequence[str] | 
     else:
         pytest_selection = shlex.join(targets)
         no_cov_flag = " --no-cov"
+    xdist_flags = f" -n {workers} --dist loadscope" if workers is not None and workers > 1 else ""
     return (
         "set -euo pipefail\n"
         f'VENV="{WSL_VENV}"\n'
@@ -941,7 +978,7 @@ def linux_leg_script(sha: str, git_source_wsl: str, *, targets: Sequence[str] | 
         "PYTHONIOENCODING=utf-8 "
         'LIFE_INDEX_INDEX_FTS_ONLY=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$TMP/repo" '
         f"timeout --kill-after=30 {LEG_TIMEOUT}s "
-        f'"$VENV/bin/python" -m pytest {pytest_selection}{no_cov_flag} '
+        f'"$VENV/bin/python" -m pytest {pytest_selection}{no_cov_flag}{xdist_flags} '
         f"--timeout={PER_TEST_TIMEOUT} "
         '--basetemp="$TMP/basetemp" --junitxml="$TMP/junit.xml"\n'
         "RC=$?\n"
@@ -1025,7 +1062,8 @@ def run_linux_leg(
         leg.detail = f"wslpath failed to translate {git_common}: {translated.stderr.strip()}"
         return leg
 
-    script = linux_leg_script(sha, translated.stdout.strip(), targets=targets)
+    workers = gate_pytest_workers(targets=targets)
+    script = linux_leg_script(sha, translated.stdout.strip(), targets=targets, workers=workers)
     proc = run_wsl(["bash", "-c", script], timeout=LEG_TIMEOUT + 300)
     log_path.write_text(proc.stdout + "\n" + proc.stderr, encoding="utf-8", errors="replace")
     leg.ran = not proc.detail
@@ -1650,6 +1688,7 @@ class GateRun:
         else:
             test_scope = "full"
             pytest_targets = ["tests"]
+        now = datetime.now(timezone.utc)
         return {
             "gate": "life-index-gate",
             "mode": mode,
@@ -1660,6 +1699,8 @@ class GateRun:
             "exit_code": exit_code,
             "complete": self.complete(),
             "interrupted": self.interrupted,
+            "recorded_at": now.isoformat(),
+            "recorded_epoch": round(now.timestamp(), 3),
             "candidate_sha": self.sha,
             "outgoing_commits": self.outgoing,
             "linux_leg": self.linux_leg_status,
@@ -1837,11 +1878,13 @@ def print_inventory(*, mode: str = "full", no_linux: bool = False) -> int:
         number += 1
         native = "windows" if os.name == "nt" else "native"
         targets = DOCS_TEST_TARGETS if mode == "docs" else None
+        workers = gate_pytest_workers(targets=targets)
         argv = pytest_argv(
             Path("<junit>"),
             Path("<basetemp>"),
             coverage=mode == "full",
             targets=targets,
+            workers=workers,
         )
         print(f"  {number}. tests:{native:<17} {' '.join(argv[1:])}")
         if mode == "docs":
@@ -1855,7 +1898,7 @@ def print_inventory(*, mode: str = "full", no_linux: bool = False) -> int:
             else:
                 if targets is None:
                     selection = "tests --ignore=tests/benchmark"
-                    extra = ""
+                    extra = f" -n {workers} --dist loadscope" if workers and workers > 1 else ""
                 else:
                     selection = shlex.join(targets)
                     extra = " --no-cov"
@@ -1903,12 +1946,95 @@ def check_hook() -> int:
     return 1
 
 
+_MODE_RANK = {"fast": 0, "docs": 1, "full": 2}
+
+
+def verdict_reuse_ttl() -> int:
+    raw = os.environ.get("GATE_VERDICT_TTL_SECONDS")
+    if raw is None:
+        return VERDICT_REUSE_TTL_SECONDS
+    try:
+        return max(0, int(raw.strip()))
+    except ValueError:
+        return 0
+
+
+def find_reusable_verdict(
+    sha: str,
+    outgoing: Sequence[str],
+    required_mode: str,
+    *,
+    no_linux: bool,
+    now_epoch: float | None = None,
+    ttl_seconds: int | None = None,
+    report_dir: Path | None = None,
+) -> tuple[Path | None, str]:
+    """Fail-closed check for a fresh, exact-match passing verdict for ``sha``.
+
+    Returns ``(verdict_path, description)`` only when the recorded verdict
+    proves an uninterrupted, complete pass for the exact same candidate SHA,
+    exact same outgoing commit list, at least the required gate mode, with
+    every expected leg passing and every tripwire unchanged, within TTL.
+    Any missing, malformed, stale, or weaker record returns ``(None, reason)``.
+    """
+    ttl = verdict_reuse_ttl() if ttl_seconds is None else ttl_seconds
+    if ttl <= 0:
+        return None, "reuse disabled"
+    verdict_path = (REPORT_DIR if report_dir is None else report_dir) / f"{sha}.json"
+    if not verdict_path.is_file():
+        return None, "no prior verdict"
+    try:
+        data = json.loads(verdict_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None, "unreadable verdict"
+    if not isinstance(data, dict):
+        return None, "malformed verdict"
+    if data.get("gate") != "life-index-gate":
+        return None, "foreign verdict"
+    if data.get("outcome") != "pass" or data.get("exit_code") != 0:
+        return None, "prior verdict did not pass"
+    if data.get("complete") is not True or data.get("interrupted") is not False:
+        return None, "prior verdict was incomplete or interrupted"
+    if data.get("candidate_sha") != sha:
+        return None, "candidate SHA mismatch"
+    if data.get("outgoing_commits") != list(outgoing):
+        return None, "outgoing commit list mismatch"
+    stored_mode = str(data.get("mode", ""))
+    if stored_mode not in _MODE_RANK or required_mode not in _MODE_RANK:
+        return None, "unknown mode"
+    if _MODE_RANK[stored_mode] < _MODE_RANK[required_mode]:
+        return None, f"prior mode {stored_mode!r} weaker than required {required_mode!r}"
+    recorded_epoch = data.get("recorded_epoch")
+    if isinstance(recorded_epoch, bool) or not isinstance(recorded_epoch, (int, float)):
+        return None, "missing recorded_epoch"
+    now = time.time() if now_epoch is None else now_epoch
+    age = now - float(recorded_epoch)
+    if age < 0 or age > ttl:
+        return None, f"verdict expired ({age:.0f}s > {ttl}s)"
+    if required_mode != "fast":
+        legs = data.get("legs")
+        if not isinstance(legs, list) or not legs:
+            return None, "missing test leg records"
+        expected_legs = 2 if (os.name == "nt" and not no_linux) else 1
+        if len(legs) < expected_legs:
+            return None, "insufficient test legs"
+        if os.name == "nt" and not no_linux and data.get("linux_leg") != "run":
+            return None, "linux leg did not run"
+        for leg in legs:
+            if not isinstance(leg, dict) or leg.get("passed") is not True:
+                return None, "leg did not pass"
+            if not str(leg.get("tripwire", "")).startswith("unchanged"):
+                return None, "tripwire was not unchanged"
+    return verdict_path, f"mode={stored_mode}, age={int(age)}s"
+
+
 def run_from_hook(
     remote_name: str | None,
     remote_url: str | None,
     *,
     no_linux: bool,
     force_full: bool = False,
+    no_cache: bool = False,
 ) -> int:
     """Gate every ref Git is pushing, at the strongest mode it needs."""
     del remote_url  # part of the hook's argv shape; not used by the gate
@@ -1958,6 +2084,15 @@ def run_from_hook(
                     note = f"docs mode selected: {docs_reason}"
                 else:
                     mode = "full"
+        if not force_full and not no_cache and outgoing:
+            reused_path, reused_desc = find_reusable_verdict(sha, outgoing, mode, no_linux=no_linux)
+            if reused_path is not None:
+                print()
+                print(
+                    f"=== reusing fresh PASS verdict for {sha[:12]} ({refs}; {reused_desc}): "
+                    f"{reused_path} ==="
+                )
+                continue
         print()
         print(f"=== gating candidate {sha[:12]} for {refs} (mode: {mode}) ===")
         run = GateRun(
@@ -2031,6 +2166,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="With --install-hook: overwrite a hook the gate did not write",
     )
+    parser.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="In --from-hook mode: ignore any fresh prior PASS verdict and re-run",
+    )
     parser.add_argument("remote_name", nargs="?", help=argparse.SUPPRESS)
     parser.add_argument("remote_url", nargs="?", help=argparse.SUPPRESS)
     return parser
@@ -2072,6 +2212,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.remote_url,
             no_linux=no_linux,
             force_full=args.full,
+            no_cache=args.no_cache,
         )
 
     run = GateRun(

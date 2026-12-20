@@ -89,6 +89,7 @@ class TestHierarchicalSearch:
         from tools.search_journals.ranking import merge_and_rank_results
 
         original_env = os.environ.get("LIFE_INDEX_DATA_DIR")
+        original_user_data_dir = paths_module.USER_DATA_DIR
         os.environ["LIFE_INDEX_DATA_DIR"] = str(tmp_path)
         importlib.reload(paths_module)
         importlib.reload(config_module)
@@ -184,6 +185,7 @@ class TestHierarchicalSearch:
             else:
                 del os.environ["LIFE_INDEX_DATA_DIR"]
             importlib.reload(paths_module)
+            paths_module.USER_DATA_DIR = original_user_data_dir
             importlib.reload(config_module)
             importlib.reload(mc)
 

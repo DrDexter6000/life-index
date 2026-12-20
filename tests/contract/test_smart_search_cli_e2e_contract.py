@@ -82,7 +82,10 @@ def default_proc(sandbox: Path) -> subprocess.CompletedProcess[str]:
 
 
 @pytest.fixture(scope="session")
-def evidence_proc(sandbox: Path) -> subprocess.CompletedProcess[str]:
+def evidence_proc(
+    sandbox: Path, default_proc: subprocess.CompletedProcess[str]
+) -> subprocess.CompletedProcess[str]:
+    del default_proc
     return _run_smart_search(
         "--query",
         "test",
@@ -92,12 +95,18 @@ def evidence_proc(sandbox: Path) -> subprocess.CompletedProcess[str]:
 
 
 @pytest.fixture(scope="session")
-def synthesize_proc(sandbox: Path) -> subprocess.CompletedProcess[str]:
+def synthesize_proc(
+    sandbox: Path, default_proc: subprocess.CompletedProcess[str]
+) -> subprocess.CompletedProcess[str]:
+    del default_proc
     return _run_smart_search("--query", "test", "--synthesize", data_dir=sandbox)
 
 
 @pytest.fixture(scope="session")
-def combined_proc(sandbox: Path) -> subprocess.CompletedProcess[str]:
+def combined_proc(
+    sandbox: Path, default_proc: subprocess.CompletedProcess[str]
+) -> subprocess.CompletedProcess[str]:
+    del default_proc
     return _run_smart_search(
         "--query",
         "test",
