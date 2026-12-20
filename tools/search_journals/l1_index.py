@@ -197,6 +197,18 @@ def scan_all_indices() -> List[Dict[str, Any]]:
     return _fragment_pointers(annotate_kind_and_display_label(results))
 
 
+def _has_live_frontmatter_file(path: Path) -> bool:
+    """Whether ``path`` is an existing file carrying a YAML frontmatter block."""
+    if not path.is_file():
+        return False
+    try:
+        with path.open("rb") as handle:
+            head = handle.read(4)
+    except OSError:
+        return False
+    return head.startswith(b"---")
+
+
 def search_l1_index(query_type: str, query_value: str) -> List[Dict[str, Any]]:
     """
     L1: 索引层搜索 - 快速定位可能包含目标的日志
@@ -219,11 +231,14 @@ def search_l1_index(query_type: str, query_value: str) -> List[Dict[str, Any]]:
             if index_file.exists()
             else []
         )
-        # If a legacy by-topic pointer points to an existing live file on disk,
-        # its live frontmatter already decided whether it matches query_value;
-        # drop stale frozen pointers so edited/removed topics cannot ghost back.
+        # If a legacy by-topic pointer points to an existing live file with YAML
+        # frontmatter, its live frontmatter already decided whether it matches
+        # query_value; drop stale frozen pointers so edited/removed topics cannot
+        # ghost back while keeping frontmatter-less legacy/synthetic fixtures working.
         filtered_by_topic = [
-            entry for entry in by_topic_results if not Path(str(entry.get("path") or "")).is_file()
+            entry
+            for entry in by_topic_results
+            if not _has_live_frontmatter_file(Path(str(entry.get("path") or "")))
         ]
         results = _merge_unique(live_results, filtered_by_topic)
     else:
