@@ -6,7 +6,12 @@ Versioning follows [`docs/VERSIONING.md`](docs/VERSIONING.md). Earlier explorato
 
 ## [Unreleased]
 
-_Nothing yet — post-2.0.0 work starts here._
+### Added
+
+- **Structured `SKILL.md` slices & pre-injected session-brief compatibility (P0-1):** Added stable HTML comment slice markers (`SKILL_SLICE:STEWARD`, `SKILL_SLICE:CAPTURE`, `SKILL_SLICE:RETRIEVAL`, `SKILL_SLICE:CONSTRAINTS_AND_WORKFLOWS`, `SKILL_SLICE:REFERENCE_INDEX`) alongside existing routing markers so harnesses can compose minimal prompt slices without duplicating rules, plus an L0 note that a host-pre-injected `brief --view session` snapshot satisfies the opening briefing without a redundant tool call. Also added a host-agnostic Daily Digest prompt template and minimal-permission reference to `references/ONBOARDING_PLAYBOOK.md`.
+- **Canonical MCP tool `_meta` & `index-tree discover` `canonical_topics` (P0-2):** Every projected MCP tool now carries standard `_meta` (`method_id`, `operation_class`, `derived_state_effect`, `derived_state_paths`, `derived_state_rebuildable`) derived from `CAPABILITY_REGISTRY` while keeping `annotations.readOnlyHint` physically honest (`search` remains `readOnlyHint=false` because it may refresh rebuildable `.index` state, with `_meta.operation_class == "read"`). `life-index index-tree discover --json` now also exposes sorted read-only `canonical_topics` (`VALID_TOPICS`) even on an empty archive.
+- **O(1) `file_sha256` on standing-document session views (P1-4):** `life-index steward show --view session`, `life-index user-profile show --view session`, and `life-index brief --view session|day` now include `file_sha256` (`null` when the file does not exist) so callers can verify standing-document freshness without being disturbed by per-second `as_of` / `current_time` changes.
+- **Read-only `--dry-run` diff preview for standing-document writes (P2-5):** Added `--dry-run` to `life-index steward write` and `life-index user-profile write`: runs the full `expected_sha256` optimistic-concurrency precondition, grammar, quote-source, and `withdrawn` validation without creating directories, locks, files, or `.revisions/`, returning `dry_run: true`, `write_outcome: "preview"`, predicted `file_sha256`, `previous_sha256`, and a structured `diff` (`added`, `changed`, `withdrawn`).
 
 ## [2.0.0] - 2026-12-20
 

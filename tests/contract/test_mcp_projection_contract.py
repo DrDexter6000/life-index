@@ -136,7 +136,11 @@ def _non_index_snapshot(snapshot: dict[str, str]) -> dict[str, str]:
 
 @pytest.mark.usefixtures("optional_mcp_sdk")
 def test_projection_exposes_only_registry_tools_with_registry_owned_metadata() -> None:
-    from tools.host_agent_channel.registry import CAPABILITY_REGISTRY, projection_annotations
+    from tools.host_agent_channel.registry import (
+        CAPABILITY_REGISTRY,
+        projection_annotations,
+        projection_meta,
+    )
     from tools.mcp_projection.server import create_mcp_server, wire_name_for
 
     server = create_mcp_server()
@@ -190,6 +194,10 @@ def test_projection_exposes_only_registry_tools_with_registry_owned_metadata() -
         assert tool.annotations is not None
         assert tool.annotations.model_dump(exclude_none=True) == expected_annotations[wire_name]
         assert projection_annotations(capability) == expected_annotations[wire_name]
+        assert tool.meta == projection_meta(capability)
+        assert tool.meta["method_id"] == method_id
+        assert tool.meta["operation_class"] == capability.operation_class.value
+        assert tool.meta["derived_state_effect"] == capability.derived_state_effect.value
         properties = tool.inputSchema.get("properties", {})
         expected_fields = {field.name: field for field in fields(capability.params_type)}
         assert set(properties) == set(expected_fields)

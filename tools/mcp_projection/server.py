@@ -19,6 +19,7 @@ from tools.host_agent_channel.registry import (
     CAPABILITY_REGISTRY,
     CapabilityDefinition,
     projection_annotations,
+    projection_meta,
 )
 
 # MCP wire tool names are the canonical dotted method ids with the dots
@@ -195,6 +196,7 @@ def create_mcp_server() -> Any:
             name=wire_name_for(capability.method_id),
             description=capability.description,
             annotations=ToolAnnotations(**projection_annotations(capability)),
+            meta=projection_meta(capability),
             structured_output=False,
         )
     return server

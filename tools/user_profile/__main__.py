@@ -42,6 +42,14 @@ def main() -> None:
     inputs = write.add_mutually_exclusive_group(required=True)
     inputs.add_argument("--data", help="JSON payload, - for stdin, or @file")
     inputs.add_argument("--data-file", help="Path to a UTF-8 JSON payload")
+    write.add_argument(
+        "--dry-run",
+        action="store_true",
+        help=(
+            "Validate precondition, grammar, quotes, and withdrawn ids and "
+            "return a structured diff without writing to disk"
+        ),
+    )
     add_json_compat_flag(write)
     args = parser.parse_args()
     if args.command == "show":
@@ -52,7 +60,7 @@ def main() -> None:
         except (ValueError, OSError) as exc:
             result = c8_payload_error(args, exc, USER_PROFILE.schema_version)
         else:
-            result = write_user_profile(payload)
+            result = write_user_profile(payload, dry_run=bool(getattr(args, "dry_run", False)))
     emit_json(result)
     sys.exit(0 if result["success"] else 1)
 

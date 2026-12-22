@@ -307,6 +307,23 @@ def projection_annotations(capability: CapabilityDefinition) -> dict[str, bool]:
     }
 
 
+def projection_meta(capability: CapabilityDefinition) -> dict[str, Any]:
+    """Derive transport-neutral registry metadata for MCP tool ``_meta``.
+
+    Preserves the physical honesty of ``readOnlyHint`` (e.g. ``search`` stays
+    ``readOnlyHint=False`` because it may refresh rebuildable ``.index`` state)
+    while letting read-only clients filter canonically on
+    ``operation_class == "read"`` without hardcoding tool names.
+    """
+    return {
+        "method_id": capability.method_id,
+        "operation_class": capability.operation_class.value,
+        "derived_state_effect": capability.derived_state_effect.value,
+        "derived_state_paths": list(capability.derived_state_paths),
+        "derived_state_rebuildable": capability.derived_state_rebuildable,
+    }
+
+
 CAPABILITY_REGISTRY: Mapping[str, CapabilityDefinition] = MappingProxyType(
     {
         "health": CapabilityDefinition(

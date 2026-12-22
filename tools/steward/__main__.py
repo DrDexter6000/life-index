@@ -31,15 +31,17 @@ def _cmd_show(_args: argparse.Namespace) -> int:
 
 
 def _cmd_write(args: argparse.Namespace) -> int:
-    """Execute steward write."""
-    ensure_dirs()
+    """Execute steward write (or read-only --dry-run validation/diff preview)."""
+    dry_run = bool(getattr(args, "dry_run", False))
+    if not dry_run:
+        ensure_dirs()
     try:
         data = load_c8_payload(args)
     except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
         # FileNotFoundError is an OSError; the shared helper reports it as E0100.
         emit_json(c8_payload_error(args, exc, STEWARD.schema_version))
         return 1
-    result = write_steward(data)
+    result = write_steward(data, dry_run=dry_run)
     emit_json(result)
     return 0 if result.get("success") else 1
 
@@ -177,6 +179,14 @@ Examples:
         "--data", help="JSON payload; '-' reads the payload from stdin, '@file' from a file"
     )
     input_group.add_argument("--data-file", help="Read the JSON payload from a file")
+    write_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help=(
+            "Validate precondition, grammar, quotes, and withdrawn ids and "
+            "return a structured diff without writing to disk"
+        ),
+    )
     add_json_compat_flag(write_parser)
     write_parser.set_defaults(func=_cmd_write)
 

@@ -266,6 +266,7 @@ def show_steward(view: str = "full", spec: DocumentSpec = STEWARD) -> dict[str, 
                 "bare_lines",
             )
         }
+        session["file_sha256"] = file.file_sha256 if file is not None else None
         session["problems"] = [{"line": p["line"], "kind": p["kind"]} for p in payload["problems"]]
         session["view"] = view
         session["items"] = [

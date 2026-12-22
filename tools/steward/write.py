@@ -333,34 +333,48 @@ def _is_changed(stored_item: StewardItem, item: StewardItem) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def write_steward(data: Any, spec: DocumentSpec = STEWARD) -> dict[str, Any]:
-    """``steward write``: publish the standing document or replay the stored one."""
+def write_steward(
+    data: Any,
+    spec: DocumentSpec = STEWARD,
+    *,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """``steward write``: publish the standing document, replay, or preview diff."""
     timer = Timer().start()
     try:
         request = validate_request(data)
     except InvalidStewardInput as exc:
         return {**invalid_request_envelope(exc), "schema_version": spec.schema_version}
-    ensure_dirs()
-    try:
-        with FileLock(get_journals_lock_path(), timeout=FILE_LOCK_TIMEOUT_DEFAULT):
-            result = _write_locked(request, timer, spec)
-    except LockTimeoutError as exc:
-        result = error_envelope(
-            ErrorCode.LOCK_TIMEOUT,
-            f"无法获取写入锁，请稍后重试：{exc}",
-            {
-                "lock_path": str(get_journals_lock_path()),
-                "timeout": FILE_LOCK_TIMEOUT_DEFAULT,
-            },
-            "等待几秒后重试，或检查是否有其他进程正在写入",
-        )
+    if dry_run:
+        result = _write_locked(request, timer, spec, dry_run=True)
+    else:
+        ensure_dirs()
+        try:
+            with FileLock(get_journals_lock_path(), timeout=FILE_LOCK_TIMEOUT_DEFAULT):
+                result = _write_locked(request, timer, spec, dry_run=False)
+        except LockTimeoutError as exc:
+            result = error_envelope(
+                ErrorCode.LOCK_TIMEOUT,
+                f"无法获取写入锁，请稍后重试：{exc}",
+                {
+                    "lock_path": str(get_journals_lock_path()),
+                    "timeout": FILE_LOCK_TIMEOUT_DEFAULT,
+                },
+                "等待几秒后重试，或检查是否有其他进程正在写入",
+            )
     result["schema_version"] = spec.schema_version
     timer.stop()
     result["metrics"] = timer.to_dict()
     return result
 
 
-def _write_locked(request: WriteRequest, timer: Timer, spec: DocumentSpec) -> dict[str, Any]:
+def _write_locked(
+    request: WriteRequest,
+    timer: Timer,
+    spec: DocumentSpec,
+    *,
+    dry_run: bool = False,
+) -> dict[str, Any]:
     """The whole steward transaction, inside the journals lock."""
     target = steward_path(spec)
     rel_path = spec.filename
@@ -526,7 +540,12 @@ def _write_locked(request: WriteRequest, timer: Timer, spec: DocumentSpec) -> di
     #    both are real writes.
     if stored is not None and not withdrawn and stored.body_region is not None:
         if steward_body_region(body_text) == stored.body_region:
-            return _replay_envelope(stored)
+            replay = _replay_envelope(stored)
+            if dry_run:
+                replay["dry_run"] = True
+                replay["previous_sha256"] = stored.file_sha256
+                replay["diff"] = {"added": [], "changed": [], "withdrawn": []}
+            return replay
 
     # 9. Render + self-check. The revision is max(live, highest stored) + 1
     #    (L1: a lost or hand-edited revision number never blocks a write).
@@ -547,6 +566,64 @@ def _write_locked(request: WriteRequest, timer: Timer, spec: DocumentSpec) -> di
             f"the rendered document did not read back as intended: {reason}",
             {"path": rel_path, "reason": reason},
             "Report the failure to the user; nothing was written",
+        )
+
+    if dry_run:
+        request_texts = {item.text for item in request_items}
+        diff_payload = {
+            "added": [
+                {"id": item.id, "section": item.section, "text": item.text}
+                for item in request_items
+                if item.id in added_ids
+            ],
+            "changed": [
+                {
+                    "id": item.id,
+                    "section": item.section,
+                    "before_section": stored_items[item.id].section,
+                    "before_text": stored_items[item.id].text,
+                    "after_text": item.text,
+                }
+                for item in request_items
+                if item.id in changed_ids
+            ],
+            "withdrawn": [
+                {
+                    "id": item_id,
+                    "section": stored_items[item_id].section,
+                    "text": stored_items[item_id].text,
+                }
+                for item_id in request.withdrawn
+                if item_id in stored_items
+            ],
+        }
+        return success_envelope(
+            {
+                "dry_run": True,
+                "revision": revision,
+                "rel_path": rel_path,
+                "path": str(target),
+                "file_sha256": hashlib.sha256(new_bytes).hexdigest(),
+                "previous_sha256": stored.file_sha256 if stored is not None else None,
+                "revision_rel_path": None,
+                "written_at": written_at,
+                "added": sorted(added_ids),
+                "changed": sorted(changed_ids),
+                "withdrawn": list(request.withdrawn),
+                "diff": diff_payload,
+                "items_total": len(request_items),
+                "deduplicated": False,
+                "replaced_hand_edited": bool(
+                    stored is not None and stored.written_bytes_verified is False
+                ),
+                "bare_lines_dropped": [
+                    bare.text for bare in bare_lines if bare.text not in request_texts
+                ],
+                "side_effects": [],
+                "write_outcome": "preview",
+                "index_status": "not_started",
+                "side_effects_status": "skipped",
+            }
         )
 
     # 10. Publish: stage, store the previous bytes create-only, replace.

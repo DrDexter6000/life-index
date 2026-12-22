@@ -1418,6 +1418,8 @@ digest 恒为
 → 渲染并自检 → 发布。锁外做的检查不能证明锁内替换掉的是什么，因此重放也要取锁
 （代价很小）。
 
+`--dry-run`（物理只读预览）：跳过 `ensure_dirs()` 与文件锁，按上述顺序跑完 `expected_sha256` 前置条件、语法、条目完整性、`withdrawn` 对账、来源引用核验与渲染自检，零写盘、零建目录、不写 `.revisions/`；验证通过时返回 `dry_run: true`、`write_outcome: "preview"`、预测 `file_sha256`、`previous_sha256` 与结构化 `diff`（`added` / `changed` / `withdrawn` 明细，重放时 `deduplicated: true` 且 `diff` 三项为空数组）。
+
 #### 幂等（重放）
 
 只有当**当前文件**逐项满足下列全部条件时，这次请求才算“已存过的同一请求”：
@@ -3106,8 +3108,8 @@ a path must read `rel_path` instead.
 
 ```bash
 life-index steward show
-life-index steward write --data '<json>'
-life-index steward write --data-file <path>
+life-index steward write --data '<json>' [--dry-run]
+life-index steward write --data-file <path> [--dry-run]
 life-index steward write --data -            # JSON on stdin
 life-index steward write --data @file        # '@' 前缀，与 fragment 相同的加载器
 python -m tools steward show
@@ -3130,7 +3132,7 @@ envelope 都带 `schema_version: "m16.steward.v1"`。控制台编码无法表示
 首写前状态，`show` 如实报告 `exists: false`，什么都不创建。
 
 会话开头运行 `life-index steward show --view session`。此视图仅读取当前文档，
-返回 persona、精简条目、手写行及结构问题。写入前运行默认的完整 `steward show`，
+返回 persona、精简条目、当前 `file_sha256`（缺失时为 `null`，供 O(1) 变更校验而不受 `current_time` 影响）、手写行及结构问题（仍省略全文 `text` 与历史 `revisions`）。写入前运行默认的完整 `steward show`，
 取得原文与文件指纹。about 记录管家服务背景，watch 记录管家要留意的触发条件；
 用户本人的事实、偏好、状态与关注点写入 user_profile.md。
 
@@ -3240,6 +3242,8 @@ id，无 I/O，`E1002`）→ 差异 → 来源核验（**只核验新增 + 变�
 → **重读 `alfred.md` 一次**：字节已变（编辑器不取锁，手改发生在本次写入运行
 中）即拒绝 `E1000 sha_changed`，上一修订已安全存好，手改一字不丢 → 原子替换）。
 
+`--dry-run`（物理只读预览）：跳过 `ensure_dirs()` 与文件锁，按上述顺序跑完 `expected_sha256` 前置条件、语法、条目完整性、`withdrawn` 对账、来源引用核验与渲染自检，零写盘、零建目录、不写 `.revisions/`；验证通过时返回 `dry_run: true`、`write_outcome: "preview"`、预测 `file_sha256`、`previous_sha256` 与结构化 `diff`（`added` / `changed` / `withdrawn` 明细，重放时 `deduplicated: true` 且 `diff` 三项为空数组）。
+
 #### 幂等（重放）
 
 本次请求**将要存储的正文区字节**（第 7 步的 sha 盖章之后）与既有文件的正文区
@@ -3327,13 +3331,13 @@ already stored）。按字节判定意味着：把一条条目挪到另一段、
 ## user-profile
 
 `life-index user-profile show [--view full|session]` 读取用户数据目录根的 `user_profile.md`。
-响应版本为 `m16.user_profile.v1`。会话开头用 session：返回当前时间、路径、修订与写入时间、
+响应版本为 `m16.user_profile.v1`。会话开头用 session：返回当前时间、路径、修订与写入时间、`file_sha256`（缺失时为 `null`）、
 条目总数、long、long_reference、结构状态、problems、bare_lines 以及精简条目
 （id、section、text、date、source_kind，指针另有 target_id）。它跳过碎片与旧版扫描。
 两种视图都从 entity_graph.yaml 读取 self_entity_id 并给出 entity_graph_hint；
 缺失、旧格式或读不出的图返回 null。实体关系可通过 `life-index entity profile` 查询。
 
-`life-index user-profile write (--data DATA | --data-file DATA_FILE)` 使用与 steward 相同的整档替换契约。
+`life-index user-profile write (--data DATA | --data-file DATA_FILE) [--dry-run]` 使用与 steward 相同的整档替换与 `--dry-run` 预览契约。
 写入前用默认 full show 读取 text、file_sha256。提交 text、expected_sha256
 （首写 null，否则用 file_sha256）与 withdrawn（精确列出删除的 id）。四段依次为
 identity、preferences、wellbeing、focus。每条文本后插入日期槽，再接碎片引用、

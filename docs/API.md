@@ -169,12 +169,12 @@ entity graph, metadata cache, or search metrics through this channel.
 `brief` is physically read-only and performs no derived-state write: no locks,
 no writes, no directories, no subprocesses, and no scheduling or cadence
 policy fields (those belong to the Host Agent).
-The optional MCP projection derives its tool annotations from the same
+The optional MCP projection derives its tool annotations and tool `_meta` from the same
 registry. `health` and `journal.get` declare `readOnlyHint=true`.
 `attachment.inspect` also declares `readOnlyHint=true`. `brief` also declares
 `readOnlyHint=true`. `search` remains a logical `read`, but its MCP `readOnlyHint=false` honestly
 reflects that its only allowed effect is a refresh of rebuildable `.index` derived state. `fragment.add` remains a logical `write` with MCP `readOnlyHint=false`. Every method declares `destructiveHint=false` and `openWorldHint=false`;
-`idempotentHint` remains registry-specific.
+`idempotentHint` remains registry-specific. Each projected MCP tool also carries standard `_meta` (`method_id`, `operation_class`: `"read"|"write"`, `derived_state_effect`: `"none"|"index_refresh"`, `derived_state_paths`, `derived_state_rebuildable`) so read-only MCP clients can filter canonically on `operation_class == "read"` without hardcoding tool names or weakening `readOnlyHint`'s physical honesty.
 The validation-only tool-call trace remains available as external control
 evidence for direct dispatcher validation; it is not an MCP capability effect.
 The generic MCP projection explicitly disables trace emission even when

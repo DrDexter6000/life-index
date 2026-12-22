@@ -1,3 +1,5 @@
+import hashlib
+
 import pytest
 
 from tests.unit.steward_test_support import first_write_payload
@@ -50,8 +52,9 @@ def test_user_profile_session_is_strictly_single_file_and_sanitizes_problems(
     assert "self_entity_id" not in shown
     assert "entity profile" in shown["entity_graph_hint"]
     assert set(shown["items"][0]) == {"id", "section", "text", "date", "source_kind"}
-    assert not {"file_sha256", "text", "revisions", "persona"} & shown.keys()
     path = isolated_data_dir / "user_profile.md"
+    assert shown["file_sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert not {"text", "revisions", "persona"} & shown.keys()
     path.write_bytes(path.read_bytes() + b"- handwritten\n")
     assert show_user_profile("session")["long"]
 

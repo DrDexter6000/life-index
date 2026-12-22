@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 import pytest
@@ -310,12 +311,15 @@ def test_session_view_skips_fragment_and_revision_scans(isolated_data_dir, monke
     monkeypatch.setattr(show, "read_steward_revisions", forbidden)
     monkeypatch.setattr(show, "resolve_fragments", forbidden)
     assert show.show_steward("session")["persona"] == ""
+    assert show.show_steward("session")["file_sha256"] is None
     body = steward_text(persona="calm", about=(fragment_line(item_id=ITEM_A),))
     from tools.steward.files import render_steward, steward_body_region, steward_metadata
 
     metadata = steward_metadata(revision=1, written_at="now", body_region=steward_body_region(body))
-    (isolated_data_dir / "alfred.md").write_bytes(render_steward(metadata, body))
+    raw_bytes = render_steward(metadata, body)
+    (isolated_data_dir / "alfred.md").write_bytes(raw_bytes)
     shown = show.show_steward("session")
     assert shown["persona"] == "calm"
+    assert shown["file_sha256"] == hashlib.sha256(raw_bytes).hexdigest()
     assert set(shown["items"][0]) == {"id", "section", "text", "source_kind"}
-    assert not {"text", "file_sha256", "revisions"} & shown.keys()
+    assert not {"text", "revisions"} & shown.keys()

@@ -1412,6 +1412,7 @@ digest 日期并集的去重日历日数）、与之重复的顶层 `digest_coun
         ]
       }
     },
+    "canonical_topics": ["create", "health", "learn", "life", "relation", "think", "work"],
     "canonicalization": {
       "status": "active",
       "canonicalization_hash": "sha256-like-hex",

@@ -17,6 +17,7 @@ from tools.lib.chinese_tokenizer import segment_for_fts
 from tools.lib.fragment_notes import original_and_note_texts
 from tools.lib.frontmatter import parse_frontmatter
 from tools.lib.paths import get_user_data_dir
+from tools.lib.topics import VALID_TOPICS
 from tools.index_tree.materialize import (
     FACETS,
     INDEX_B_DIR,
@@ -555,6 +556,7 @@ def build_discover_payload(
             facet: _facet_menu(scoped_entries, scoped_digests, facet, canonicalizer)
             for facet in selected_facets
         },
+        "canonical_topics": sorted(VALID_TOPICS),
         "canonicalization": canonicalizer.to_payload(),
         "navigation_docs": (
             _navigation_docs_for_scope(scoped_entries, scoped_digests)
