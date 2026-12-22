@@ -1682,3 +1682,26 @@ def test_skill_cold_hot_split_stays_lean_wires_brief_and_unifies_mood() -> None:
     # Digest mood language follows the archive's primary language (no English mood recommendation).
     assert "一律跟随用户原话/档案的主语言" in digest
     assert '["warm", "focused"]' not in digest
+
+
+def test_p0_1_skill_md_slice_markers_and_preinject_note() -> None:
+    """P0-1 contract: SKILL.md slice anchors & pre-injected session-brief compatibility."""
+    skill = _read("SKILL.md")
+    mirror = REPO_ROOT / "tools" / "_skill_artifacts" / "SKILL.md"
+    assert mirror.read_bytes() == skill.encode("utf-8")
+    assert len(skill.encode("utf-8")) <= 22000
+    assert len(skill.splitlines()) <= 180
+
+    assert "预注入本次 `brief --view session` 快照" in skill
+    for slice_name in (
+        "STEWARD",
+        "CAPTURE",
+        "RETRIEVAL",
+        "CONSTRAINTS_AND_WORKFLOWS",
+        "REFERENCE_INDEX",
+    ):
+        start_tag = f"<!-- SKILL_SLICE:{slice_name}:START -->"
+        end_tag = f"<!-- SKILL_SLICE:{slice_name}:END -->"
+        assert start_tag in skill
+        assert end_tag in skill
+        assert skill.index(start_tag) < skill.index(end_tag)
