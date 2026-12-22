@@ -663,9 +663,21 @@ def test_fragment_add_rejects_non_string_top_level_parameter_names(
         dispatcher.dispatch("fragment.add", {1: "bad"})  # type: ignore[dict-item]
 
 
-def test_brief_dispatch_matches_direct_canonical_application(isolated_data_dir: Path) -> None:
+def test_brief_dispatch_matches_direct_canonical_application(
+    isolated_data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    from tools.brief import core as brief_core
     from tools.brief.core import run_brief
     from tools.host_agent_channel.dispatcher import dispatch
+    from tools.steward import show as steward_show
+
+    fixed_now = datetime(2026, 5, 28, 12, 0, 0, tzinfo=timezone(timedelta(hours=1)))
+    monkeypatch.setattr(brief_core, "_now", lambda: fixed_now)
+    monkeypatch.setattr(
+        steward_show, "_current_time", lambda: fixed_now.isoformat(timespec="seconds")
+    )
 
     _seed_journal(
         isolated_data_dir,
