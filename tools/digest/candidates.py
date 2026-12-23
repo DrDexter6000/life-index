@@ -53,6 +53,7 @@ from ..lib.journal_files import (
     iter_journal_files_of_kind,
 )
 from ..lib.paths import get_journals_dir, get_metadata_db_path
+from ..lib.path_contract import normalize_candidate_rel_path
 from ..lib.related_candidates import suggest_related_entries
 from .admission import AdmittedDigest, DigestAdmissionScan, scan_digest_admission
 from .files import (
@@ -202,6 +203,13 @@ def _build_pool(
     Folding rule: ``journal`` entries are always kept; a ``fragment`` entry is
     folded only when an admitted live digest strictly covers it; every
     admitted digest is added with ``entry_kind: "digest"``.
+
+    Exit contract: every pool entry carries a normalized data-relative POSIX
+    ``rel_path`` (``Journals/...``). Cache rows written under an older root or
+    a differently cased drive letter are re-anchored on their ``Journals/``
+    boundary — both so the JSON envelope never leaks a host absolute path and
+    so the ``covered`` folding compares like with like (an old-root absolute
+    row still folds away when the digest covering it is live).
     """
     covered = digest_covered_fragment_paths(admission.admitted, archive)
     if metadata_entries is not None:
@@ -213,9 +221,12 @@ def _build_pool(
     pool: list[dict[str, Any]] = []
     counts = {"journals": 0, "fragments": 0, "digests": 0, "folded_fragments": 0}
     for entry in journal_entries:
-        rel_path = str(entry.get("rel_path") or entry.get("path") or "").strip()
+        raw_rel = str(entry.get("rel_path") or entry.get("path") or "").strip()
+        rel_path = normalize_candidate_rel_path(raw_rel)
         if not rel_path:
             continue
+        if rel_path != raw_rel or "rel_path" not in entry:
+            entry = {**entry, "rel_path": rel_path}
         kind = str(entry.get("entry_kind") or "journal")
         if kind == "fragment":
             if rel_path in covered:
@@ -226,7 +237,9 @@ def _build_pool(
             counts["journals"] += 1
         pool.append(entry)
     for admitted in admission.admitted:
-        pool.append(_digest_pool_entry(admitted))
+        digest_entry = _digest_pool_entry(admitted)
+        digest_entry["rel_path"] = normalize_candidate_rel_path(digest_entry["rel_path"])
+        pool.append(digest_entry)
         counts["digests"] += 1
 
     diagnostics = {

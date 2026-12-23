@@ -10,6 +10,47 @@ def _normalize_slashes(path: Path | str) -> str:
     return str(path).replace("\\", "/")
 
 
+def _normcase_relative(path_obj: Path, base_obj: Path) -> str | None:
+    """Case-insensitive lexical relative computation, or ``None`` when unprovable.
+
+    Windows paths are case-insensitive on the filesystem but
+    ``Path.relative_to`` compares case-sensitively, so a cache row written
+    under ``d:\\...`` and a root spelled ``D:\\...`` (or any component-case
+    drift) lexical-fails and used to leak an absolute path. The case-normalized
+    strings prove containment; the relative tail is sliced from the original
+    spellings, which is only sound when the case mapping preserved both
+    strings' lengths (it almost always does; length-changing casefolds stay
+    ``None`` and fall through to the resolve attempt below).
+    """
+    path_str = str(path_obj)
+    base_str = str(base_obj)
+    norm_path = os.path.normcase(path_str)
+    norm_base = os.path.normcase(base_str)
+    if len(norm_path) != len(path_str) or len(norm_base) != len(base_str):
+        return None
+    if norm_path == norm_base:
+        return "."
+    base_prefix = norm_base if norm_base.endswith(("/", "\\")) else norm_base + os.sep
+    if not norm_path.startswith(base_prefix):
+        return None
+    rest = path_str[len(base_str) :].lstrip("/\\")
+    return rest if rest else None
+
+
+def _resolved_relative(path_obj: Path, base_obj: Path) -> str | None:
+    """The relative path after ``resolve()``, or ``None`` when not applicable.
+
+    Handles paths that only land inside ``base`` once the filesystem is
+    consulted: symlinked directories, Windows short/aliased spellings, and
+    similar. A path genuinely outside ``base`` still fails here, so the
+    absolute fallback stays the final answer.
+    """
+    try:
+        return _normalize_slashes(path_obj.resolve().relative_to(base_obj.resolve()))
+    except (OSError, ValueError):
+        return None
+
+
 def safe_relative_path(path: Path | str, base: Path | str) -> str:
     """Return a normalized relative path when possible, else normalized absolute path.
 
@@ -23,6 +64,13 @@ def safe_relative_path(path: Path | str, base: Path | str) -> str:
     The strings are compared as ``Path`` renders them, without rewriting
     separators: on POSIX a backslash is an ordinary filename character, not a
     separator, so ``Path("a\\b")`` is one component and is not under ``a``.
+
+    When ``Path.relative_to`` raises ``ValueError``, two safe fallbacks run
+    before the absolute answer: an ``os.path.normcase`` comparison (Windows
+    drive-letter and component-case drift such as ``d:\\data\\...`` under
+    ``D:\\data``), then a ``resolve()``-based computation (symlinked or
+    otherwise un-normalized real locations). Only a path genuinely outside
+    ``base`` ends up as the normalized absolute path.
     """
     if isinstance(path, Path) and isinstance(base, Path):
         prefix = str(base).rstrip(os.sep) + os.sep
@@ -34,7 +82,47 @@ def safe_relative_path(path: Path | str, base: Path | str) -> str:
     try:
         return _normalize_slashes(path_obj.relative_to(base_obj))
     except ValueError:
-        return _normalize_slashes(path_obj)
+        pass
+    for fallback in (_normcase_relative, _resolved_relative):
+        relative = fallback(path_obj, base_obj)
+        if relative is not None:
+            return relative
+    return _normalize_slashes(path_obj)
+
+
+def _looks_absolute(text: str) -> bool:
+    """Whether one slash-normalized string is a host absolute path."""
+    if text.startswith("/"):
+        return True
+    return len(text) >= 2 and text[1] == ":" and text[0].isalpha()
+
+
+def normalize_candidate_rel_path(value: Path | str) -> str:
+    """The contract-facing data-relative POSIX ``rel_path`` of one candidate value.
+
+    Cache rows and stored ``related_entries`` may still carry absolute paths
+    written under an older data root or a differently cased drive letter
+    (``D:/data/Journals/...``, ``/Users/me/Life-Index/Journals/...``). The
+    candidates JSON contract only ever exposes data-relative POSIX paths
+    (``Journals/YYYY/MM/...``), so an absolute tail is re-anchored on its
+    ``/Journals/`` boundary and a relative value passes through
+    slash-normalized. An absolute value without any ``Journals/`` boundary has
+    no contract-facing form and normalizes to ``""`` — callers drop such a
+    candidate rather than leak a host path into the JSON envelope.
+    """
+    text = _normalize_slashes(str(value)).strip()
+    while "//" in text:
+        text = text.replace("//", "/")
+    if not text:
+        return ""
+    boundary = text.find("/Journals/")
+    if boundary != -1:
+        return text[boundary + 1 :]
+    if text.startswith("Journals/"):
+        return text
+    if _looks_absolute(text):
+        return ""
+    return text
 
 
 def build_journal_path_fields(

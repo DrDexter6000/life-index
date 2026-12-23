@@ -28,7 +28,6 @@ from tools.lib.fragment_notes import boundary_of, find_notes_region
 from tools.lib.journal_files import (
     JournalFileKind,
     classify_journal_path,
-    has_journal_files,
     iter_journal_files,
     iter_journal_files_of_kind,
 )
@@ -106,51 +105,50 @@ def _issue(
 
 
 def _detect_layout(data_dir: Path) -> list[Issue]:
-    issues: list[Issue] = []
+    """Index B freshness is the layout contract (Phase 2B).
 
-    root_index = data_dir / "INDEX.md"
-    if not root_index.exists():
-        issues.append(
-            _issue(
-                domain="layout",
-                issue_type="missing_generated_index",
-                evidence_path="INDEX.md",
-                evidence_kind="missing",
-                message="Generated root index is missing.",
-            )
+    The legacy ``INDEX.md`` / ``index_YYYY.md`` / ``index_YYYY-MM.md`` Markdown
+    indexes are on-demand exports since Phase 2B and no longer part of the
+    layout contract: the live navigation index is Index B
+    (``.life-index/index-b/``), the same artifact ``health`` checks. This
+    detector therefore runs the strict read-only Index B freshness check
+    against this data dir (it never writes, never touches ``os.environ``) and
+    emits at most one deterministic issue, so a healthy archive reports zero
+    layout findings exactly like ``health`` does.
+
+    An empty archive (no entries, no digests) also reports zero issues: there
+    is nothing to navigate yet.
+    """
+    from tools.index_tree.materialize import (
+        INDEX_B_DIR,
+        INDEX_B_MANIFEST,
+        build_freshness_payload,
+    )
+
+    payload = build_freshness_payload(data_dir=data_dir)
+    entry_count = int(payload.get("entry_count") or 0)
+    digest_count = int(payload.get("digest_count") or 0)
+    if (entry_count == 0 and digest_count == 0) or payload.get("fresh") is True:
+        return []
+
+    stale_count = len(payload.get("stale_scopes") or []) + len(
+        payload.get("removed_scopes") or []
+    )
+    manifest_missing = not (data_dir / INDEX_B_DIR / INDEX_B_MANIFEST).exists()
+    message = (
+        "Index B navigation index is missing; materialize it from the journals."
+        if manifest_missing
+        else f"Index B navigation index is stale ({stale_count} stale/removed scope(s))."
+    )
+    return [
+        _issue(
+            domain="layout",
+            issue_type="stale_index_b",
+            evidence_path=INDEX_B_DIR,
+            evidence_kind="missing" if manifest_missing else "stale",
+            message=message,
         )
-
-    journals_root = data_dir / "Journals"
-    for year_dir in sorted(p for p in journals_root.glob("[0-9][0-9][0-9][0-9]") if p.is_dir()):
-        year_index = year_dir / f"index_{year_dir.name}.md"
-        if not year_index.exists():
-            rel = _rel_path(data_dir, year_index)
-            issues.append(
-                _issue(
-                    domain="layout",
-                    issue_type="missing_generated_index",
-                    evidence_path=rel,
-                    evidence_kind="missing",
-                    message="Generated year index is missing.",
-                )
-            )
-
-        for month_dir in sorted(p for p in year_dir.glob("[0-9][0-9]") if p.is_dir()):
-            has_journal = has_journal_files(month_dir)
-            month_index = month_dir / f"index_{year_dir.name}-{month_dir.name}.md"
-            if has_journal and not month_index.exists():
-                rel = _rel_path(data_dir, month_index)
-                issues.append(
-                    _issue(
-                        domain="layout",
-                        issue_type="missing_generated_index",
-                        evidence_path=rel,
-                        evidence_kind="missing",
-                        message="Generated month index is missing.",
-                    )
-                )
-
-    return issues
+    ]
 
 
 def _iter_live_markdown(data_dir: Path) -> list[Path]:

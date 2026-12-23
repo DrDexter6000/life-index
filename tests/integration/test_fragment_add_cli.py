@@ -150,14 +150,15 @@ class TestImmediateRetrieval:
         audit = json.loads(health.stdout)
         assert audit["success"] is True
         # Allowed pre-existing audit facts, identical for `write`:
-        # - generated indexes are missing (a fragment write deliberately does
-        #   not regenerate them — the auditor counts only Markdown image
-        #   links, not frontmatter `attachments`, for every command);
+        # - the layout domain only reports a missing/stale Index B (Phase 2B:
+        #   the legacy Markdown indexes are on-demand exports and their
+        #   absence is no finding; a fragment write refreshes Index B, so it
+        #   stays quiet here);
         # - a fresh data dir has no backup manifest.
         # Nothing may implicate the fragment itself.
         rel_path = json.loads(added.stdout)["rel_path"]
         allowed = (
-            "layout.missing_generated_index",
+            "layout.stale_index_b",
             "backup.",
             "attachments.orphan_attachment_candidate",
         )

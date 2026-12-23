@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from .chinese_tokenizer import is_cjk, segment_for_fts
+from .path_contract import normalize_candidate_rel_path
 from .search_constants import (
     RELATED_CLOSE_IN_TIME_MAX_DAYS,
     RELATED_CLOSE_IN_TIME_MAX_SCORE,
@@ -243,6 +244,22 @@ def _lexical_overlap_score(
     return min(score, RELATED_LEXICAL_TOTAL_CAP), hits
 
 
+def _normalized_rel_path_set(values: Iterable[Any]) -> set[str]:
+    """Comparison keys in the one normalized contract form (``Journals/...``).
+
+    Exclusion sets and stored ``related_entries`` may carry absolute paths
+    from an older root; normalizing them here keeps the comparisons aligned
+    with the normalized candidate ``rel_path`` values, so self-exclusion and
+    already-linked/excluded dropping never miss a match.
+    """
+    normalized: set[str] = set()
+    for value in values:
+        rel_path = normalize_candidate_rel_path(str(value or ""))
+        if rel_path:
+            normalized.add(rel_path)
+    return normalized
+
+
 def suggest_related_entries(
     current_entry: dict[str, Any],
     entries: list[dict[str, Any]],
@@ -257,10 +274,17 @@ def suggest_related_entries(
     ``entry_kind`` (``"digest"`` for day digests, ``"journal"`` otherwise)
     and ``evidence_score`` (the sum of all non-time signals), and ``score``
     always equals ``sum(item["score"] for item in score_breakdown)``.
+
+    Every emitted ``rel_path`` is the normalized data-relative POSIX form
+    (``Journals/...``): candidate rows whose stored path is an absolute path
+    from a differently cased drive or an older root are re-anchored on their
+    ``Journals/`` boundary, never leaked into the JSON envelope.
     """
-    excluded = {str(path).strip() for path in (excluded_rel_paths or []) if str(path).strip()}
-    current_rel_path = str(current_entry.get("rel_path") or current_entry.get("path") or "").strip()
-    existing_relations = set(_to_list(current_entry.get("related_entries")))
+    excluded = _normalized_rel_path_set(excluded_rel_paths or [])
+    current_rel_path = normalize_candidate_rel_path(
+        str(current_entry.get("rel_path") or current_entry.get("path") or "")
+    )
+    existing_relations = _normalized_rel_path_set(_to_list(current_entry.get("related_entries")))
     current_people = set(_to_list(current_entry.get("people")))
     current_topics = set(_to_list(current_entry.get("topic")))
     current_tags_raw = _to_list(current_entry.get("tags"))
@@ -283,7 +307,9 @@ def suggest_related_entries(
 
     scored: list[tuple[int, int, int, str, dict[str, Any]]] = []
     for entry in entries:
-        rel_path = str(entry.get("rel_path") or entry.get("path") or "").strip()
+        rel_path = normalize_candidate_rel_path(
+            str(entry.get("rel_path") or entry.get("path") or "")
+        )
         if not rel_path:
             continue
         if rel_path == current_rel_path:

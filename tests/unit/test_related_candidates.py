@@ -451,3 +451,140 @@ def test_root_tag_overlap_excludes_exactly_matched_tags() -> None:
     # excluded from the root signal and nothing else overlaps.
     assert [item["score"] for item in candidates[0]["score_breakdown"]] == [10]
     assert candidates[0]["score"] == 10
+
+
+# ---------------------------------------------------------------------------
+# P0-2: absolute host paths from old roots / case-drifted drives never leak
+# ---------------------------------------------------------------------------
+
+
+def test_absolute_candidate_rows_are_re_anchored_to_journals_relative() -> None:
+    """Old-root absolute candidate rows emit contract ``Journals/...`` rel paths."""
+    current = _journal("Journals/2026/04/current.md", "2026-04-20", tags=["shared"])
+    entries = [
+        _journal(
+            "/Users/me/Life-Index/Journals/2026/01/old-root.md",
+            "2026-01-05",
+            tags=["shared"],
+        ),
+        _journal("D:/data/Journals/2026/02/win-drive.md", "2026-02-10", tags=["shared"]),
+        _journal("D:\\data\\Journals\\2026\\03\\backslash.md", "2026-03-10", tags=["shared"]),
+    ]
+
+    candidates = suggest_related_entries(current, entries, max_candidates=5)
+
+    assert {candidate["rel_path"] for candidate in candidates} == {
+        "Journals/2026/01/old-root.md",
+        "Journals/2026/02/win-drive.md",
+        "Journals/2026/03/backslash.md",
+    }
+    for candidate in candidates:
+        assert candidate["rel_path"].startswith("Journals/")
+        assert "://" not in candidate["rel_path"]
+        assert "\\" not in candidate["rel_path"]
+
+
+def test_absolute_candidate_without_journals_boundary_is_dropped() -> None:
+    """A host absolute path with no ``Journals/`` boundary has no contract form."""
+    current = _journal("Journals/2026/04/current.md", "2026-04-20", tags=["shared"])
+    leaked = _journal("C:/notes/archive/2026/leaked.md", "2026-04-01", tags=["shared"])
+    kept = _journal("Journals/2026/04/kept.md", "2026-04-01", tags=["shared"])
+
+    candidates = suggest_related_entries(current, [leaked, kept], max_candidates=5)
+
+    assert [candidate["rel_path"] for candidate in candidates] == ["Journals/2026/04/kept.md"]
+
+
+def test_absolute_current_path_self_excludes_normalized_candidate() -> None:
+    """The current entry written under an old root still self-excludes: the
+    comparison happens in the one normalized ``Journals/...`` form."""
+    current = _journal("C:/Data/Journals/2026/04/current.md", "2026-04-20", tags=["shared"])
+    same_file = _journal("Journals/2026/04/current.md", "2026-04-20", tags=["shared"])
+
+    assert suggest_related_entries(current, [same_file], max_candidates=5) == []
+
+
+def test_absolute_existing_relation_and_exclusion_normalize_for_comparison() -> None:
+    current = _journal(
+        "Journals/2026/04/current.md",
+        "2026-04-20",
+        tags=["shared"],
+        related_entries=["D:/data/Journals/2026/01/already-linked.md"],
+    )
+    already_linked = _journal(
+        "Journals/2026/01/already-linked.md", "2026-01-05", tags=["shared"]
+    )
+    excluded = _journal("Journals/2026/02/excluded.md", "2026-02-10", tags=["shared"])
+    kept = _journal("Journals/2026/03/kept.md", "2026-03-10", tags=["shared"])
+
+    candidates = suggest_related_entries(
+        current,
+        [already_linked, excluded, kept],
+        max_candidates=5,
+        excluded_rel_paths=["D:/data/Journals/2026/02/excluded.md"],
+    )
+
+    assert [candidate["rel_path"] for candidate in candidates] == ["Journals/2026/03/kept.md"]
+
+
+def test_build_related_candidate_pool_reanchors_absolute_cache_rows(tmp_path, monkeypatch) -> None:
+    """The unified pool exit carries only normalized relative rel_paths.
+
+    Run against a ``tmp_path`` sandbox: the pool assembly walks the sandbox's
+    (empty) ``Journals/`` archive and passes caller-supplied metadata rows
+    through the normalization exit, so a cache row written under an old root
+    or a differently cased drive never leaks a host path.
+    """
+    from tools.digest import candidates as digest_candidates
+
+    monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(tmp_path))
+    (tmp_path / "Journals" / "2026" / "01").mkdir(parents=True)
+
+    metadata_entries = [
+        {
+            "rel_path": "/Users/me/Life-Index/Journals/2026/01/old-root.md",
+            "date": "2026-01-05",
+            "title": "Old root row",
+            "abstract": "",
+            "topic": [],
+            "people": [],
+            "project": "",
+            "tags": ["pool"],
+            "related_entries": [],
+            "entry_kind": "journal",
+        },
+        {
+            "rel_path": "D:\\data\\Journals\\2026\\02\\win-row.md",
+            "date": "2026-02-10",
+            "title": "Windows drive row",
+            "abstract": "",
+            "topic": [],
+            "people": [],
+            "project": "",
+            "tags": ["pool"],
+            "related_entries": [],
+            "entry_kind": "journal",
+        },
+        {
+            "rel_path": "C:/somewhere/elsewhere.md",
+            "date": "2026-03-10",
+            "title": "Unanchorable absolute row",
+            "abstract": "",
+            "topic": [],
+            "people": [],
+            "project": "",
+            "tags": ["pool"],
+            "related_entries": [],
+            "entry_kind": "journal",
+        },
+    ]
+
+    pool, diagnostics = digest_candidates.build_related_candidate_pool(
+        metadata_entries=metadata_entries
+    )
+
+    assert [entry["rel_path"] for entry in pool] == [
+        "Journals/2026/01/old-root.md",
+        "Journals/2026/02/win-row.md",
+    ]
+    assert diagnostics["pool_counts"]["journals"] == 2

@@ -62,17 +62,11 @@ def _changed_paths(before: dict[str, str], after: dict[str, str]) -> list[str]:
     return sorted(changed)
 
 
-def _allowed_generated_index_path(path: str) -> bool:
-    if path == "INDEX.md":
-        return True
+def _allowed_index_b_path(path: str) -> bool:
+    """The Index B repair may only touch the derived navigation tree (plus caches)."""
     if path.startswith(".life-index/index-b/"):
         return True
-    parts = path.split("/")
-    if len(parts) == 3 and parts[0] == "Journals" and parts[2] == f"index_{parts[1]}.md":
-        return True
-    return (
-        len(parts) == 4 and parts[0] == "Journals" and parts[3] == f"index_{parts[1]}-{parts[2]}.md"
-    )
+    return _allowed_index_cache_path(path)
 
 
 def _allowed_index_cache_path(path: str) -> bool:
@@ -573,9 +567,12 @@ def run_repair(
     root = _data_dir(data_dir)
     before = _file_hashes(root)
 
-    if issue_domain == "layout" and issue_type == "missing_generated_index":
-        code, output = _run_subprocess(["generate-index", "--rebuild", "--json"], root)
-        allowed = _allowed_generated_index_path
+    if issue_domain == "layout" and issue_type == "stale_index_b":
+        # Materializing Index B writes only .life-index/index-b/* (never the
+        # legacy INDEX.md / index_YYYY*.md exports, never by-topic/), so the
+        # derived-artifact allowlist passes cleanly.
+        code, output = _run_subprocess(["index-tree", "materialize", "--json"], root)
+        allowed = _allowed_index_b_path
     elif issue_domain == "search_index" and issue_type == "missing_rebuildable_index":
         code, output = _run_subprocess(["index", "--rebuild", "--fts-only", "--json"], root)
         allowed = _allowed_index_cache_path

@@ -36,11 +36,11 @@ def _plan_steps(issue: dict[str, Any]) -> list[dict[str, Any]]:
     issue_type = issue.get("type")
     if issue.get("repairable") is not True:
         return []
-    if domain == "layout" and issue_type == "missing_generated_index":
+    if domain == "layout" and issue_type == "stale_index_b":
         return [
             {
-                "action": "regenerate_index_markdown",
-                "command": ["life-index", "generate-index"],
+                "action": "materialize_index_b",
+                "command": ["life-index", "index-tree", "materialize"],
                 "write_class": "derived_artifact",
             }
         ]

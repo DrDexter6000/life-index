@@ -26,7 +26,7 @@ from tools.lib.frontmatter import (
     parse_frontmatter,
 )
 from tools.lib.journal_files import display_label, is_live_fragment_path
-from tools.lib.paths import get_journals_dir, get_user_data_dir
+from tools.lib.paths import get_user_data_dir
 
 # v1: current valid day digests are projected (digest/day counts, Digest
 # Pointers and Digest Facets sections). The manifest schema version bump plus
@@ -148,7 +148,9 @@ def _digest_in_range(digest: IndexBDigest, date_from: str | None, date_to: str |
 
 
 def _collect_digests_with_scan(
-    date_from: str | None, date_to: str | None
+    date_from: str | None,
+    date_to: str | None,
+    data_dir: Path | None = None,
 ) -> tuple[list[IndexBDigest], list[dict[str, str]]]:
     """Collect the scoped admitted day digests plus the archive's skip ledger.
 
@@ -158,19 +160,31 @@ def _collect_digests_with_scan(
     reported in the returned ``digest_skipped`` ledger, which is deliberately
     archive-wide (a misplaced digest has no well-defined scope month) and
     never mixed into the fragment scan's ``exhaustive_reasons``.
+
+    An explicit ``data_dir`` walks that archive's ``Journals/`` and re-anchors
+    each digest's ``rel_path`` against it (instead of the environment-resolved
+    one), so a caller can audit a specific data dir without touching
+    ``os.environ``.
     """
-    scan = scan_digest_admission()
+    journals_dir = None if data_dir is None else data_dir / "Journals"
+    scan = scan_digest_admission(journals_dir)
     digests = [
         digest
-        for digest in (_index_b_digest(admitted) for admitted in scan.admitted)
+        for digest in (
+            _index_b_digest(admitted, data_dir) for admitted in scan.admitted
+        )
         if _digest_in_range(digest, date_from, date_to)
     ]
     return digests, [dict(record) for record in scan.skipped]
 
 
-def _index_b_digest(admitted: AdmittedDigest) -> IndexBDigest:
+def _index_b_digest(admitted: AdmittedDigest, data_dir: Path | None = None) -> IndexBDigest:
     return IndexBDigest(
-        rel_path=admitted.rel_path,
+        rel_path=(
+            admitted.rel_path
+            if data_dir is None
+            else safe_relative_path(admitted.path, data_dir)
+        ),
         year=admitted.year,
         month=admitted.month,
         date=admitted.date,
@@ -253,7 +267,9 @@ def _facet_values(
 
 
 def _collect_entries_with_scan(
-    date_from: str | None, date_to: str | None
+    date_from: str | None,
+    date_to: str | None,
+    data_dir: Path | None = None,
 ) -> tuple[list[IndexBEntry], dict[str, Any]]:
     """Collect scoped entries plus this scan's own enumeration facts.
 
@@ -268,9 +284,12 @@ def _collect_entries_with_scan(
 
     Every accepted entry carries the sha256 of the exact bytes this single read
     parsed (``raw_sha256``), so ``_source_hash`` never re-reads the file.
+
+    An explicit ``data_dir`` scans that archive (read-only walk) instead of the
+    environment-resolved one; ``None`` keeps the previous behavior exactly.
     """
-    data_dir = get_user_data_dir()
-    journals_dir = get_journals_dir()
+    resolved_data_dir = data_dir if data_dir is not None else get_user_data_dir()
+    journals_dir = resolved_data_dir / "Journals"
     entries: list[IndexBEntry] = []
     skipped: list[dict[str, str]] = []
     for path in sorted(journals_dir.glob("*/*/life-index_*.md")):
@@ -318,8 +337,10 @@ def _skip_record(path: Path, journals_dir: Path, reason: str) -> dict[str, str]:
     return {"path": rel, "reason": reason}
 
 
-def _collect_entries(date_from: str | None, date_to: str | None) -> list[IndexBEntry]:
-    entries, _scan_facts = _collect_entries_with_scan(date_from, date_to)
+def _collect_entries(
+    date_from: str | None, date_to: str | None, data_dir: Path | None = None
+) -> list[IndexBEntry]:
+    entries, _scan_facts = _collect_entries_with_scan(date_from, date_to, data_dir)
     return entries
 
 
@@ -958,7 +979,11 @@ def _compare_freshness(
     }
 
 
-def _plan_materialization(date_from: str | None, date_to: str | None) -> tuple[
+def _plan_materialization(
+    date_from: str | None,
+    date_to: str | None,
+    data_dir: Path | None = None,
+) -> tuple[
     Path,
     Path,
     list[IndexBEntry],
@@ -969,18 +994,25 @@ def _plan_materialization(date_from: str | None, date_to: str | None) -> tuple[
     list[IndexBDocSpec],
     FacetCanonicalizer,
 ]:
-    data_dir = get_user_data_dir()
-    output_dir = data_dir / INDEX_B_DIR
-    canonicalizer = load_facet_canonicalizer(data_dir)
-    entries = _collect_entries(date_from, date_to)
-    digests, digest_skipped = _collect_digests_with_scan(date_from, date_to)
+    """Plan one Index B build without writing anything.
+
+    ``data_dir`` pins the archive being read (journal walk, digest admission,
+    manifest location, canonicalizer source) so a caller can plan against a
+    specific data dir without mutating ``os.environ``; ``None`` reads the
+    environment-resolved data dir exactly as before.
+    """
+    resolved_data_dir = data_dir if data_dir is not None else get_user_data_dir()
+    output_dir = resolved_data_dir / INDEX_B_DIR
+    canonicalizer = load_facet_canonicalizer(resolved_data_dir)
+    entries = _collect_entries(date_from, date_to, resolved_data_dir)
+    digests, digest_skipped = _collect_digests_with_scan(date_from, date_to, resolved_data_dir)
     years: dict[str, list[IndexBEntry]] = defaultdict(list)
     months_by_year: dict[str, dict[str, list[IndexBEntry]]] = defaultdict(lambda: defaultdict(list))
     for entry in entries:
         years[entry.year].append(entry)
         months_by_year[entry.year][entry.month].append(entry)
     specs = _build_doc_specs(
-        data_dir=data_dir,
+        data_dir=resolved_data_dir,
         output_dir=output_dir,
         entries=entries,
         digests=digests,
@@ -992,7 +1024,7 @@ def _plan_materialization(date_from: str | None, date_to: str | None) -> tuple[
         canonicalizer=canonicalizer,
     )
     return (
-        data_dir,
+        resolved_data_dir,
         output_dir,
         entries,
         digests,
@@ -1181,8 +1213,18 @@ def build_freshness_payload(
     *,
     date_from: str | None = None,
     date_to: str | None = None,
+    data_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Return deterministic Index B freshness status for the selected range."""
+    """Return deterministic Index B freshness status for the selected range.
+
+    Strictly physically read-only: the check only walks ``Journals/``, reads
+    the digest files and reads the existing manifest — it never writes to disk
+    and never mutates ``os.environ``. An explicit ``data_dir`` targets that
+    archive (journal walk, digest admission, manifest, canonicalizer) so a
+    caller such as ``maintenance audit`` can check a specific data dir safely
+    and thread-safely; ``None`` keeps the previous environment-resolved
+    behavior exactly.
+    """
     start = _parse_month(date_from)
     end = _parse_month(date_to, fallback=start)
     if start is not None and end is not None and end < start:
@@ -1198,7 +1240,7 @@ def build_freshness_payload(
         months_by_year,
         specs,
         canonicalizer,
-    ) = _plan_materialization(start, end)
+    ) = _plan_materialization(start, end, data_dir)
     freshness = _compare_freshness(
         data_dir=data_dir,
         date_from=start,

@@ -46,6 +46,20 @@ def _run_maintenance(args: list[str], data_dir: Path) -> subprocess.CompletedPro
     )
 
 
+def _run_cli(args: list[str], data_dir: Path) -> subprocess.CompletedProcess[str]:
+    """Run any ``life-index`` CLI command against a temporary data dir."""
+    env = os.environ.copy()
+    env["LIFE_INDEX_DATA_DIR"] = str(data_dir)
+    return subprocess.run(
+        [sys.executable, "-m", "tools", *args],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env=env,
+        encoding="utf-8",
+    )
+
+
 def _parse_json(proc: subprocess.CompletedProcess[str]) -> dict[str, Any]:
     assert proc.returncode == 0, (
         f"expected exit 0, got {proc.returncode}\n" f"stdout={proc.stdout}\nstderr={proc.stderr}"
@@ -365,6 +379,48 @@ class TestMaintenanceAuditContract:
         assert {detector["domain"] for detector in payload["detectors"]} == expected_domains
         assert {issue["domain"] for issue in payload["issues"]} <= expected_domains
 
+    def test_sqlite_plus_fresh_index_b_without_legacy_indexes_audits_zero_layout_issues(
+        self, tmp_path: Path
+    ) -> None:
+        """Phase 2B layout contract: a modern archive needs no legacy Markdown indexes.
+
+        An archive whose live artifacts are the SQLite metadata cache and a
+        fresh Index B — with no ``INDEX.md`` and no ``index_YYYY*.md`` export
+        anywhere — must report zero ``layout`` issues: the legacy generated
+        indexes are on-demand exports, and their absence is no longer a
+        finding.
+        """
+        added = _run_cli(
+            [
+                "fragment",
+                "add",
+                "--data",
+                json.dumps(
+                    {"text": "布局契约沙箱", "expressed_at": "2026-06-01T10:00:00+08:00"},
+                    ensure_ascii=False,
+                ),
+            ],
+            tmp_path,
+        )
+        assert added.returncode == 0, added.stdout + added.stderr
+
+        # The legacy Markdown generated indexes do not exist anywhere ...
+        assert not (tmp_path / "INDEX.md").exists()
+        journals = tmp_path / "Journals"
+        assert journals.is_dir()
+        assert list(journals.rglob("index_*.md")) == []
+        # ... while the live artifacts (SQLite metadata cache + Index B) do.
+        assert (tmp_path / ".cache" / "metadata_cache.db").exists()
+        assert (tmp_path / ".life-index" / "index-b" / "manifest.json").exists()
+
+        payload = _parse_json(
+            _run_maintenance(["audit", "--domain", "layout", "--json"], tmp_path)
+        )
+
+        assert payload["summary"]["detector_status"]["layout"] == "ok"
+        assert payload["summary"]["domain_counts"]["layout"] == 0
+        assert payload["issues"] == []
+
 
 class TestMaintenanceDetectorAdapters:
     def test_audit_detectors_emit_representative_issue_for_each_domain(
@@ -655,7 +711,7 @@ class TestMaintenanceAuditLiveFileScanning:
 
 
 class TestMaintenancePlanContract:
-    def test_plan_returns_repairable_low_risk_generated_index_plan(self, tmp_path: Path) -> None:
+    def test_plan_returns_repairable_low_risk_index_b_plan(self, tmp_path: Path) -> None:
         _write_detector_fixture(tmp_path)
         audit = _parse_json(_run_maintenance(["audit", "--json"], tmp_path))
         issue_id = next(
@@ -663,6 +719,9 @@ class TestMaintenancePlanContract:
             for issue in audit["issues"]
             if issue["domain"] == "layout" and issue["repairable"] is True
         )
+        # Phase 2B: the only repairable layout finding is a stale/missing
+        # Index B navigation tree.
+        assert issue_id == "layout.stale_index_b:.life-index/index-b"
 
         before = _file_hashes(tmp_path)
         plan = _parse_json(_run_maintenance(["plan", "--issue-id", issue_id, "--json"], tmp_path))
@@ -676,8 +735,15 @@ class TestMaintenancePlanContract:
         assert plan["repairable"] is True
         assert plan["risk"] == "low"
         assert plan["requires_user_ack"] is True
-        assert plan["touched_paths"]
+        assert plan["touched_paths"] == [".life-index/index-b"]
         assert all(not Path(path).is_absolute() for path in plan["touched_paths"])
+        assert plan["plan_steps"] == [
+            {
+                "action": "materialize_index_b",
+                "command": ["life-index", "index-tree", "materialize"],
+                "write_class": "derived_artifact",
+            }
+        ]
         assert plan["preconditions"]
         assert plan["post_check_command"]
         assert plan["rollback_story"]
@@ -706,7 +772,7 @@ class TestMaintenancePlanContract:
         _write_minimal_fixture(tmp_path)
 
         proc = _run_maintenance(
-            ["plan", "--issue-id", "layout.missing_generated_index:not-present.md", "--json"],
+            ["plan", "--issue-id", "layout.stale_index_b:not-present", "--json"],
             tmp_path,
         )
         assert proc.returncode != 0
@@ -717,9 +783,9 @@ class TestMaintenancePlanContract:
 
 
 class TestMaintenanceRepairContract:
-    def test_repair_dry_run_for_generated_index_changes_no_files(self, tmp_path: Path) -> None:
+    def test_repair_dry_run_for_stale_index_b_changes_no_files(self, tmp_path: Path) -> None:
         _write_repair_fixture(tmp_path)
-        issue_id = "layout.missing_generated_index:INDEX.md"
+        issue_id = "layout.stale_index_b:.life-index/index-b"
         before = _file_hashes(tmp_path)
 
         repair = _parse_json(
@@ -733,73 +799,58 @@ class TestMaintenanceRepairContract:
         assert repair["command"] == "maintenance repair"
         assert repair["dry_run"] is True
         assert repair["applied"] is False
-        assert repair["planned_paths"] == ["INDEX.md"]
+        assert repair["planned_paths"] == [".life-index/index-b"]
         assert repair["changed_paths"] == []
         assert repair["error"] is None
 
-    def test_repair_apply_generated_index_touches_only_generated_markdown(
+    def test_repair_apply_stale_index_b_touches_only_index_b_and_reaudits_clean(
         self, tmp_path: Path
     ) -> None:
-        """The generated-index repair fails closed outside its artifact allowlist.
+        """The Index B repair succeeds cleanly inside its artifact allowlist.
 
-        Phase 2B-1's live-rows backfill (``rebuild_index_tree`` →
-        ``_sync_live_by_topic_links``) regenerates the fixture journal's
-        ``by-topic/主题_testing.md`` page, but the repair-side allowlist
-        (``tools/maintenance/repair.py::_allowed_generated_index_path``) does
-        not admit ``by-topic/*.md`` yet. The repair therefore refuses to apply
-        and names exactly that one path — the by-topic page itself is still
-        generated Markdown, and the generated files were written by the
-        underlying rebuild before the refusal. This pins the honest
-        fail-closed envelope until the production allowlist learns the
-        generated by-topic pages (then this test flips back to
-        ``success is True`` with the by-topic path inside ``changed_paths``).
+        Materializing Index B writes only ``.life-index/index-b/*`` — never the
+        legacy ``INDEX.md`` / ``index_YYYY*.md`` on-demand exports (they are no
+        longer part of the layout contract) and never ``by-topic/`` — so the
+        repair applies with exit 0 and a follow-up layout audit reports zero
+        issues.
         """
         _write_repair_fixture(tmp_path)
-        issue_id = "layout.missing_generated_index:INDEX.md"
+        issue_id = "layout.stale_index_b:.life-index/index-b"
         protected_before = {
             path: digest
             for path, digest in _file_hashes(tmp_path).items()
-            if not path.endswith("index_2026.md")
-            and not path.endswith("index_2026-06.md")
-            and path != "INDEX.md"
-            and not path.startswith(".life-index/index-b/")
-            # The underlying rebuild regenerates the fixture journal's
-            # by-topic page (generated Markdown) before the refusal.
-            and not path.startswith("by-topic/")
+            if not path.startswith(".life-index/index-b/") and not path.startswith(".cache/")
         }
 
-        # The repair refuses (exit 1) and names exactly the offending path;
-        # parse the envelope without the exit-0 helper on purpose.
-        proc = _run_maintenance(["repair", "--issue-id", issue_id, "--apply", "--json"], tmp_path)
-        assert proc.returncode == 1, f"expected exit 1, got {proc.returncode}"
-        repair = json.loads(proc.stdout)
-        assert isinstance(repair, dict)
+        repair = _parse_json(
+            _run_maintenance(["repair", "--issue-id", issue_id, "--apply", "--json"], tmp_path)
+        )
 
-        assert repair["success"] is False
-        # The underlying `generate-index --rebuild` itself succeeded and wrote
-        # the generated files; the repair verdict refuses the changed set.
+        assert repair["success"] is True
         assert repair["applied"] is True
-        assert repair["error"]["code"] == "MAINTENANCE_REPAIR_UNSAFE_CHANGED_PATH"
-        assert repair["error"]["paths"] == ["by-topic/主题_testing.md"]
-        assert set(repair["changed_paths"]) == {
-            ".life-index/index-b/INDEX.md",
-            ".life-index/index-b/Journals/2026/06/index.md",
-            ".life-index/index-b/Journals/2026/index.md",
-            ".life-index/index-b/manifest.json",
-            "INDEX.md",
-            "Journals/2026/index_2026.md",
-            "Journals/2026/06/index_2026-06.md",
-            # The live-rows backfill regenerates this generated Markdown page;
-            # it is exactly the path the repair allowlist refuses.
-            "by-topic/主题_testing.md",
-        }
+        assert repair["changed_paths"]
+        assert all(
+            path.startswith(".life-index/index-b/") for path in repair["changed_paths"]
+        )
+        assert ".life-index/index-b/manifest.json" in repair["changed_paths"]
+        assert (tmp_path / ".life-index" / "index-b" / "manifest.json").exists()
+
         protected_after = {
             path: digest
             for path, digest in _file_hashes(tmp_path).items()
             if path in protected_before
         }
         assert protected_after == protected_before
-        assert (tmp_path / "INDEX.md").exists()
+        # The legacy Markdown index is not part of this repair's contract.
+        assert not (tmp_path / "INDEX.md").exists()
+        assert not list((tmp_path / "Journals").rglob("index_*.md"))
+
+        reaudit = _parse_json(
+            _run_maintenance(["audit", "--domain", "layout", "--json"], tmp_path)
+        )
+        assert reaudit["summary"]["detector_status"]["layout"] == "ok"
+        assert reaudit["summary"]["domain_counts"]["layout"] == 0
+        assert reaudit["issues"] == []
 
     def test_repair_apply_search_index_touches_only_index_and_cache(self, tmp_path: Path) -> None:
         _write_repair_fixture(tmp_path)
