@@ -8,6 +8,7 @@ FTS5 全文搜索功能
 
 import json
 import logging
+import re
 import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -46,6 +47,41 @@ def clear_last_fts_error() -> None:
     """Reset the last-error status before a new FTS call."""
     global _last_fts_error
     _last_fts_error = None
+
+
+_CJK_OR_PUNCT_RE = re.compile(
+    r"[\u3400-\u9fff\uf900-\ufaff，。！？；：、（）《》【】“”‘’—…·「」『』]"
+)
+_SNIPPET_TOKEN_RE = re.compile(r"</?mark>|[ \t]+|.", re.DOTALL)
+_HSPACE_ONLY_RE = re.compile(r"^[ \t]+$")
+
+
+def _clean_fts_snippet(snippet: str | None) -> str:
+    """Strip jieba-inserted horizontal spaces between CJK tokens in a snippet.
+
+    Tags (``<mark>``/``</mark>``) are transparent when checking the characters
+    flanking a whitespace run; Latin/digit neighbours and newlines are kept.
+    """
+    if not snippet:
+        return ""
+    tokens = _SNIPPET_TOKEN_RE.findall(snippet)
+    n = len(tokens)
+    out: list[str] = []
+    for i, tok in enumerate(tokens):
+        if not _HSPACE_ONLY_RE.match(tok):
+            out.append(tok)
+            continue
+        left_idx = i - 1
+        while left_idx >= 0 and tokens[left_idx] in ("<mark>", "</mark>"):
+            left_idx -= 1
+        right_idx = i + 1
+        while right_idx < n and tokens[right_idx] in ("<mark>", "</mark>"):
+            right_idx += 1
+        left_cjk = left_idx >= 0 and bool(_CJK_OR_PUNCT_RE.match(tokens[left_idx]))
+        right_cjk = right_idx < n and bool(_CJK_OR_PUNCT_RE.match(tokens[right_idx]))
+        if not (left_cjk and right_cjk):
+            out.append(tok)
+    return "".join(out)
 
 
 @dataclass
@@ -479,7 +515,7 @@ def search_fts(
                         "tags": _parse_json_field(row[7]) if row[7] else [],
                         "mood": _parse_json_field(row[8]) if row[8] else [],
                         "people": _parse_json_field(row[9]) if row[9] else [],
-                        "snippet": row[10],
+                        "snippet": _clean_fts_snippet(row[10]),
                         "bm25_score": bm25_score,
                         "relevance": relevance,
                         "source": "fts",
@@ -550,7 +586,7 @@ def search_fts(
                         "tags": _parse_json_field(row[7]) if row[7] else [],
                         "mood": [],
                         "people": [],
-                        "snippet": row[8],
+                        "snippet": _clean_fts_snippet(row[8]),
                         "bm25_score": bm25_score,
                         "relevance": relevance,
                         "source": "fts",

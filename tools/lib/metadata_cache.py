@@ -13,6 +13,7 @@ L2搜索元数据缓存管理
 import datetime
 import hashlib
 import json
+import posixpath
 import sqlite3
 from collections.abc import Sequence
 from pathlib import Path
@@ -424,6 +425,24 @@ def get_display_labels_for_keys(keys: List[str]) -> Dict[str, str]:
             for key, label in cursor.fetchall():
                 if label:
                     labels[str(key)] = str(label)
+        missing = [key for key in wanted if key not in labels]
+        if missing:
+            missing_by_norm: Dict[str, List[str]] = {}
+            for key in missing:
+                norm_key = posixpath.normpath(key.replace("\\", "/")).casefold()
+                missing_by_norm.setdefault(norm_key, []).append(key)
+            cursor.execute(
+                "SELECT file_path, display_label FROM metadata_cache "
+                "WHERE display_label IS NOT NULL"
+            )
+            for row_key, label in cursor.fetchall():
+                if not label:
+                    continue
+                norm_row = posixpath.normpath(str(row_key).replace("\\", "/")).casefold()
+                for wanted_key in missing_by_norm.pop(norm_row, []):
+                    labels[wanted_key] = str(label)
+                if not missing_by_norm:
+                    break
     except sqlite3.Error:
         # An unreadable or pre-column cache is simply "no labels available".
         return labels

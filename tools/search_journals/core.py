@@ -94,6 +94,10 @@ def build_l0_candidate_set(
     topic: str | None = None,
     project: str | None = None,
     tags: list[str] | None = None,
+    people: list[str] | None = None,
+    mood: list[str] | None = None,
+    location: str | None = None,
+    weather: str | None = None,
     date_from: str | None = None,
     date_to: str | None = None,
     use_metadata_cache: bool = True,
@@ -123,8 +127,16 @@ def build_l0_candidate_set(
     # frontmatter fields (the same L2 filter the metadata layer applies), never
     # from a derived by-topic/project/tag page: a missing or hand-edited page
     # must not silently switch the filter off or return other topics.
-    if topic or project or tags:
-        metadata_kwargs: dict[str, Any] = {"topic": topic, "project": project, "tags": tags}
+    if any([topic, project, tags, people, mood, location, weather]):
+        metadata_kwargs: dict[str, Any] = {
+            "topic": topic,
+            "project": project,
+            "tags": tags,
+            "people": people,
+            "mood": mood,
+            "location": location,
+            "weather": weather,
+        }
         if not use_metadata_cache:
             metadata_kwargs["use_cache"] = False
         metadata_response = search_l2_metadata(**metadata_kwargs)
@@ -831,7 +843,8 @@ def _augment_with_structured_metadata(
 ) -> list[str]:
     """Supplement L2 with structured metadata candidates from date_range + topic_hints.
 
-    Returns list of added paths. Mutates l2_results and candidate_paths in place.
+    Returns list of added paths. Mutates l2_results in place; additions are
+    restricted to candidate_paths when a candidate set is provided.
     """
     added: list[str] = []
     if not (STRUCTURED_RETRIEVAL_ENABLED and plan and plan.date_range):
@@ -851,12 +864,15 @@ def _augment_with_structured_metadata(
                 structured_kwargs["use_cache"] = False
             _structured = search_l2_metadata(**structured_kwargs)
             for r in _structured["results"]:
+                if candidate_paths is not None and (
+                    not r.get("path")
+                    or _normalize_candidate_path(Path(r["path"])) not in candidate_paths
+                ):
+                    continue
                 r["source"] = "structured_metadata"
                 if r["path"] not in {x["path"] for x in l2_results}:
                     l2_results.append(r)
                     added.append(r["path"])
-                    if candidate_paths is not None:
-                        candidate_paths.add(r["path"])
     elif not plan.keywords:
         # Pure date navigation: no keywords, no topic — just date_range
         structured_kwargs = {
@@ -868,12 +884,15 @@ def _augment_with_structured_metadata(
             structured_kwargs["use_cache"] = False
         _structured = search_l2_metadata(**structured_kwargs)
         for r in _structured["results"]:
+            if candidate_paths is not None and (
+                not r.get("path")
+                or _normalize_candidate_path(Path(r["path"])) not in candidate_paths
+            ):
+                continue
             r["source"] = "structured_metadata"
             if r["path"] not in {x["path"] for x in l2_results}:
                 l2_results.append(r)
                 added.append(r["path"])
-                if candidate_paths is not None:
-                    candidate_paths.add(r["path"])
     if added:
         result["warnings"].append(
             "structured_metadata: added " f"{len(added)} candidates from date_range+topic_hints"
@@ -1399,17 +1418,6 @@ def hierarchical_search(
             # (e.g. "开发" maps to "create" but user intent may be "work").
             # GQ53 remains a failure due to ranking, not time parsing.
 
-    candidate_paths = build_l0_candidate_set(
-        year=year,
-        month=month,
-        topic=topic,
-        project=project,
-        tags=tags,
-        date_from=date_from,
-        date_to=date_to,
-        use_metadata_cache=use_metadata_cache,
-    )
-
     # B-C narrow rework: pure temporal query → date-only branch
     if _plan and _plan.date_range and _is_pure_temporal_query(_plan):
         query = None
@@ -1451,6 +1459,21 @@ def hierarchical_search(
         if emit_metrics:
             _emit_search_metrics(level_2_result)
         return level_2_result
+
+    candidate_paths = build_l0_candidate_set(
+        year=year,
+        month=month,
+        topic=topic,
+        project=project,
+        tags=tags,
+        people=people,
+        mood=mood,
+        location=location,
+        weather=weather,
+        date_from=date_from,
+        date_to=date_to,
+        use_metadata_cache=use_metadata_cache,
+    )
 
     # ── Level 3: 全文检索（keyword/entity only） ──
     # Query classification is advisory only.  Recall-first retrieval must still

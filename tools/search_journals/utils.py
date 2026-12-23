@@ -37,6 +37,23 @@ def annotate_kind_and_display_label(items: list[Dict[str, Any]]) -> list[Dict[st
     def _item_path(item: Dict[str, Any]) -> str:
         return str(item.get("path") or item.get("rel_path") or "")
 
+    def _resolve_for_cache(raw: str) -> Path:
+        path_obj = Path(raw)
+        if path_obj.is_absolute():
+            return path_obj
+        user_data_dir = get_user_data_dir()
+        journals_dir = get_journals_dir()
+        rel_text = raw.replace("\\", "/")
+        while rel_text.startswith("./"):
+            rel_text = rel_text[2:]
+        if rel_text == "Journals" or rel_text.startswith("Journals/"):
+            return user_data_dir / rel_text
+        journal_candidate = journals_dir / rel_text
+        user_candidate = user_data_dir / rel_text
+        if journal_candidate.exists() or not user_candidate.exists():
+            return journal_candidate
+        return user_candidate
+
     label_items: list[Dict[str, Any]] = []
     keys: list[str] = []
     for item in items:
@@ -46,7 +63,7 @@ def annotate_kind_and_display_label(items: list[Dict[str, Any]]) -> list[Dict[st
             label_items.append(item)
             keys.append(
                 build_journal_path_fields(
-                    Path(_item_path(item)),
+                    _resolve_for_cache(_item_path(item)),
                     journals_dir=get_journals_dir(),
                     user_data_dir=get_user_data_dir(),
                 )["path"]
