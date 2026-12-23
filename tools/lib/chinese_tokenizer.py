@@ -238,20 +238,26 @@ def _extract_entity_names(graph_path: Path) -> list[str]:
     try:
         with graph_path.open("r", encoding="utf-8") as f:
             payload = yaml.safe_load(f) or {}
-    except (yaml.YAMLError, OSError):
+    except (yaml.YAMLError, OSError, UnicodeError):
         return []
 
+    if not isinstance(payload, dict):
+        return []
     entities = payload.get("entities", [])
+    if not isinstance(entities, list):
+        return []
     names: list[str] = []
     for entity in entities:
         if not isinstance(entity, dict):
             continue
         primary = entity.get("primary_name", "")
-        if primary and len(primary) > 1 and any(is_cjk(c) for c in primary):
+        if isinstance(primary, str) and len(primary) > 1 and any(is_cjk(c) for c in primary):
             names.append(primary)
-        for alias in entity.get("aliases", []):
-            if alias and len(alias) > 1 and any(is_cjk(c) for c in alias):
-                names.append(alias)
+        aliases = entity.get("aliases", [])
+        if isinstance(aliases, list):
+            for alias in aliases:
+                if isinstance(alias, str) and len(alias) > 1 and any(is_cjk(c) for c in alias):
+                    names.append(alias)
 
     return names
 

@@ -55,7 +55,9 @@ class FacetCanonicalizer:
         if key in ambiguous:
             return {normalized}
         canonical = self.canonicalize(facet, normalized).value
-        labels = {normalized, canonical}
+        labels = {normalized}
+        if _lookup_key(canonical) not in ambiguous:
+            labels.add(canonical)
         for alias_key, target in self._aliases.get(facet, {}).items():
             if target == canonical and alias_key not in ambiguous:
                 labels.add(alias_key)

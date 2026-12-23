@@ -61,10 +61,32 @@ def audit_entity_graph(
         report["boost_decay"] = _load_boost_decay(None)
         return report
 
-    with graph_path.open("r", encoding="utf-8") as f:
-        data = yaml.safe_load(f) or {"entities": []}
+    from tools.lib.entity_schema import EntityGraphValidationError
 
-    entities = load_entity_graph(graph_path)
+    try:
+        with graph_path.open("r", encoding="utf-8") as f:
+            raw_data = yaml.safe_load(f)
+        data = {"entities": []} if raw_data is None else raw_data
+        if not isinstance(data, dict):
+            raise EntityGraphValidationError(
+                f"entity graph root must be a mapping, got {type(data).__name__}"
+            )
+        entities = load_entity_graph(graph_path)
+    except (EntityGraphValidationError, yaml.YAMLError, OSError, UnicodeError) as exc:
+        code = exc.code if isinstance(exc, EntityGraphValidationError) else "ENTITY_SCHEMA_INVALID"
+        report = _empty_report()
+        report["issues"] = [
+            {
+                "type": "schema_issue",
+                "severity": "high",
+                "code": code,
+                "description": str(exc),
+                "details": exc.details if isinstance(exc, EntityGraphValidationError) else {},
+            }
+        ]
+        report["summary"] = {"high": 1, "medium": 0, "low": 0}
+        report["boost_decay"] = _load_boost_decay(None)
+        return report
     issues: list[dict[str, Any]] = []
     facts: dict[str, Any] = {"zero_journal_reference_entities": []}
     info: list[dict[str, str]] = []

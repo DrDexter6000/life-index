@@ -361,14 +361,10 @@ def test_search_isolates_ambiguous_alias_and_preserves_innocent_entities(
     assert status["entity_count"] == 3
     assert status["suggested_action"]["command"] == "life-index entity audit --json"
 
-    if overlap_mode == "shared_alias":
-        assert diagnostics
-        assert any(
-            item["code"] == "ambiguous_alias" and item["label"] == "小李" for item in diagnostics
-        )
-    else:
-        # Strict load tolerates historical primary/alias overlap; runtime/canonicalizer isolate.
-        assert diagnostics == []
+    assert diagnostics
+    assert any(
+        item["code"] == "ambiguous_alias" and item["label"] == "小李" for item in diagnostics
+    )
 
     _populate_cache()
     expected_sq = {
@@ -457,3 +453,58 @@ def test_ensure_dirs_lazy_by_topic_and_profiles_stale_opt_in(
         encoding="utf-8",
     )
     assert check_entity_profiles_stale({"data_dir": data_dir}) == []
+
+
+def test_top_level_list_yaml_does_not_crash_tokenizer_or_audit_or_entity_add(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tools.entity.audit import audit_entity_graph
+    from tools.lib.chinese_tokenizer import _extract_entity_names
+
+    monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(tmp_path))
+    graph_path = tmp_path / "entity_graph.yaml"
+
+    # 1. Top-level list YAML must not crash _extract_entity_names or audit_entity_graph
+    graph_path.write_text("- id: bad_list\n  primary_name: 列表\n", encoding="utf-8")
+    assert _extract_entity_names(graph_path) == []
+    list_audit = audit_entity_graph(graph_path)
+    assert list_audit["summary"]["high"] == 1
+    assert list_audit["issues"][0]["type"] == "schema_issue"
+
+    # 2. Bad-indent YAML must not crash entity audit
+    graph_path.write_text("entities:\n  - id: bad\n   primary_name: broken\n", encoding="utf-8")
+    bad_audit = audit_entity_graph(graph_path)
+    assert bad_audit["summary"]["high"] == 1
+    assert bad_audit["issues"][0]["type"] == "schema_issue"
+
+    # 3. entity --add rejecting alias conflict must return structured JSON + exit 1 (no traceback)
+    from tools.lib.entity_graph import save_entity_graph
+
+    save_entity_graph([_entity("p_lm", "李明", aliases=["小李"])], graph_path)
+    env = dict(os.environ, LIFE_INDEX_DATA_DIR=str(tmp_path), PYTHONUTF8="1")
+    conflicting = json.dumps(
+        {
+            "id": "p_lh",
+            "type": "actor",
+            "primary_name": "小李",
+            "aliases": ["李华"],
+            "attributes": {"kind": "human"},
+            "relationships": [],
+        },
+        ensure_ascii=False,
+    )
+    proc = subprocess.run(
+        [sys.executable, "-m", "tools", "entity", "--add", conflicting, "--json"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        timeout=60,
+        check=False,
+    )
+    assert proc.returncode == 1
+    assert "Traceback" not in proc.stderr
+    payload = json.loads(proc.stdout)
+    assert payload["success"] is False
+    assert "alias conflict" in payload["error"]["message"]

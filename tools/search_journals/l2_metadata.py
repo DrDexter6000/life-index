@@ -127,13 +127,29 @@ def _matches_people_filter(
     if not has_people_canon or canonicalizer is None:
         return any(p in file_people for p in people)
 
-    query_canonical = {
-        canonicalizer.canonicalize("people", p).value for p in people if str(p).strip()
-    }
-    file_canonical = {
-        canonicalizer.canonicalize("people", fp).value for fp in file_people if str(fp).strip()
-    }
-    return bool(query_canonical & file_canonical)
+    ambiguous = canonicalizer._ambiguous.get("people", set())
+    query_literal: set[str] = set()
+    query_canonical: set[str] = set()
+    for p in people:
+        norm = " ".join(str(p).strip().split())
+        if not norm:
+            continue
+        key = norm.casefold()
+        query_literal.add(key)
+        if key not in ambiguous:
+            query_canonical.add(canonicalizer.canonicalize("people", norm).value)
+
+    for fp in file_people:
+        norm = " ".join(str(fp).strip().split())
+        if not norm:
+            continue
+        key = norm.casefold()
+        if key in query_literal:
+            return True
+        if key not in ambiguous:
+            if canonicalizer.canonicalize("people", norm).value in query_canonical:
+                return True
+    return False
 
 
 def _matches_filters(

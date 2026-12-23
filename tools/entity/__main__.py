@@ -555,6 +555,26 @@ def _run_workflow_command(argv: list[str]) -> bool:
 
 
 def main(argv: list[str] | None = None) -> None:
+    from tools.lib.entity_schema import EntityGraphValidationError
+
+    try:
+        _main_impl(argv)
+    except EntityGraphValidationError as exc:
+        _print(
+            {
+                "success": False,
+                "data": None,
+                "error": {
+                    "code": exc.code,
+                    "message": str(exc),
+                    "details": exc.details,
+                },
+            }
+        )
+        raise SystemExit(1)
+
+
+def _main_impl(argv: list[str] | None = None) -> None:
     argv = list(sys.argv[1:] if argv is None else argv)
     _handle_retired_top_level_primitives(argv)
     if _run_workflow_command(argv):

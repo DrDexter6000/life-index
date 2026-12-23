@@ -98,10 +98,33 @@ def load_entity_graph(
     return entities
 
 
+def _collect_alias_conflict_diagnostics(entities: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Collect cross-entity alias/primary overlap diagnostics for read-only search."""
+    all_claimants: dict[str, set[str]] = {}
+    alias_claimants: dict[str, set[str]] = {}
+    for entity in entities:
+        entity_id = entity["id"]
+        all_claimants.setdefault(entity["primary_name"], set()).add(entity_id)
+        for alias in entity.get("aliases", []):
+            all_claimants.setdefault(alias, set()).add(entity_id)
+            alias_claimants.setdefault(alias, set()).add(entity_id)
+
+    return [
+        {
+            "code": "ambiguous_alias",
+            "label": label,
+            "entity_ids": sorted(all_claimants[label]),
+        }
+        for label, owners in sorted(alias_claimants.items())
+        if len(owners) > 1 or len(all_claimants[label]) > 1
+    ]
+
+
 def load_entity_graph_for_search(path: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Load graph for read-only search, isolating cross-entity alias conflicts."""
     try:
-        return load_entity_graph(path), []
+        entities = load_entity_graph(path)
+        return entities, _collect_alias_conflict_diagnostics(entities)
     except EntityGraphValidationError as exc:
         if "alias conflict:" not in str(exc):
             return [], [{"code": "invalid_entity_graph", "message": str(exc)}]
@@ -114,25 +137,7 @@ def load_entity_graph_for_search(path: Path) -> tuple[list[dict[str, Any]], list
     except (EntityGraphValidationError, yaml.YAMLError, OSError, AttributeError, TypeError) as exc:
         return [], [{"code": "invalid_entity_graph", "message": str(exc)}]
 
-    all_claimants: dict[str, set[str]] = {}
-    alias_claimants: dict[str, set[str]] = {}
-    for entity in entities:
-        entity_id = entity["id"]
-        all_claimants.setdefault(entity["primary_name"], set()).add(entity_id)
-        for alias in entity.get("aliases", []):
-            all_claimants.setdefault(alias, set()).add(entity_id)
-            alias_claimants.setdefault(alias, set()).add(entity_id)
-
-    diagnostics = [
-        {
-            "code": "ambiguous_alias",
-            "label": label,
-            "entity_ids": sorted(all_claimants[label]),
-        }
-        for label, owners in sorted(alias_claimants.items())
-        if len(owners) > 1 or len(all_claimants[label]) > 1
-    ]
-    return entities, diagnostics
+    return entities, _collect_alias_conflict_diagnostics(entities)
 
 
 def save_entity_graph(entities: list[dict[str, Any]], path: Path) -> None:
