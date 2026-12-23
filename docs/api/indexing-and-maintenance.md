@@ -76,7 +76,7 @@ not-current：增量模式下已有行与签名保持不变；全量重建先清
 （本次报告这类路径的数量）与 `unreadable_paths`（path 列表；无法列出的目录按其相对路径
 计一项），读取失败的文件仍在 `total` 中照常计入——完整规则见 `docs/ARCHITECTURE.md` 的
 *FTS index freshness* 一节。“重建成功”不会掩盖一个没有被索引的文件。`pending_repaired`
-是本次实际修复的队列 path。全量重建（`--rebuild`）读取全部 live fragment，并清空签名表；
+是本次实际修复的队列 path。全量重建（`--rebuild`）读取全部 live fragment，并清空签名表；若可重建的 `.index/journals_fts.db` 文件本身已损坏（如非数据库/坏页），`--rebuild` 会在索引写锁内安全移除损坏库及其 `-wal`/`-shm` 旁路文件后自动重建，写锁冲突时返回结构化 `E0005`（`LOCK_TIMEOUT`）错误与非 0 退出码。`life-index health` 对已存在的 FTS 数据库执行严格物理只读探活（`PRAGMA quick_check(1)` + `SELECT 1 FROM journals LIMIT 1`，无 WAL 内容时用 `immutable=1` 避免产生旁路文件），损坏时如实告警并建议运行 `life-index index --rebuild`。
 持锁后发现遗留的 `.rebuilding` marker 会视为创建者已死而删除并继续。一次成功的 archive scan
 （增量或全量）会推进 `index_meta.last_updated`；写穿不会。
 
@@ -817,17 +817,17 @@ Schema: `m33.maintenance_audit.v0`
   ],
   "issues": [
     {
-      "issue_id": "layout.missing_generated_index:INDEX.md",
+      "issue_id": "layout.stale_index_b:.life-index/index-b",
       "domain": "layout",
-      "type": "missing_generated_index",
+      "type": "stale_index_b",
       "severity": "warning",
       "risk": "low",
       "repair_class": "derived",
       "repairable": true,
-      "message": "Generated root index is missing.",
+      "message": "Index B navigation index is missing; materialize it from the journals.",
       "evidence": [
         {
-          "path": "INDEX.md",
+          "path": ".life-index/index-b",
           "kind": "missing"
         }
       ]
@@ -881,7 +881,7 @@ Schema: `m33.maintenance_repair.v0`
 `maintenance repair --dry-run` changes no files and reports `planned_paths`.
 `maintenance repair --apply` is implemented only for low-risk repairs:
 
-- generated Markdown indexes via `generate-index --rebuild`;
+- Index B navigation tree via `index-tree materialize` (`layout.stale_index_b:.life-index/index-b`, aligned with `health`; legacy `INDEX.md` / `index_YYYY*.md` exports are on-demand via `generate-index` and their absence is never a layout issue);
 - search index/cache artifacts via `index --rebuild --fts-only`.
 - loose timestamped journal copies such as
   `life-index_YYYY-MM-DD_NNN_YYYYMMDD_HHMMSS_ffffff.md`, archived under

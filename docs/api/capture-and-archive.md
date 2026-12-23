@@ -1099,6 +1099,7 @@ life-index digest write --data -            # JSON on stdin
 life-index digest write --data @file        # '@' 前缀，与 fragment 相同的加载器
 life-index digest show --date YYYY-MM-DD [--revision N]
 life-index digest show --id <32 lowercase hex> [--revision N]
+life-index digest list [--limit N] [--offset M] [--date-from YYYY-MM-DD] [--date-to YYYY-MM-DD]
 life-index digest link --date YYYY-MM-DD [--add PATH ...] [--remove PATH ...] [--expected-revision N] [--expected-file-sha256 SHA]
 life-index digest candidates (--date YYYY-MM-DD | --data '<json>' | --data-file <path> | --all-missing) [--limit N]
 python -m tools digest prepare --date 2026-03-07
@@ -1113,7 +1114,7 @@ python -m tools digest prepare --date 2026-03-07
 （*Day attribution and ordering*、*Digest stored form*、*Digest quote grammar*、
 *Digest staleness on read*、*每种类的必需字段*），本节只写命令契约。
 
-六个子命令都只在 stdout 打印**一个** JSON 对象并以 `0`（成功）/`1`（拒绝）退出；
+七个子命令都只在 stdout 打印**一个** JSON 对象并以 `0`（成功）/`1`（拒绝）退出；
 成功 envelope 与错误 envelope 都带 `schema_version: "m16.digest.v1"`。控制台编码
 无法表示输出内容时（例如 Windows 的 GBK 无法表示 `〔` `〕` 或中文正文），
 JSON 以 `ensure_ascii=True` 重新序列化，stdout 因此始终可直接解析。
@@ -1625,7 +1626,7 @@ fingerprint）、已存的历史修订清单、正文里声明的引用及其现
   描述字段时为 `{}`）：历史修订返回**它自己那一版**的元数据，旧值不因新修订覆盖而
   丢失。
 - `digest.related_entries` — 所选修订存储的结构化外链列表（无则为空数组）。
-- `backlinked_by` / `backlinked_by_scope` / `relation_index_status` — 严格只读查询 `entry_relations` 得到的当前现役反链来源列表（`backlinked_by_scope: "current_live_sources"`，含日志与日整理稿）；当关系索引不存在或不可读时返回 `backlinked_by: null` 与 `relation_index_status: "missing" | "unavailable"`，绝不创建目录或数据库。
+- `backlinked_by` / `backlinked_by_items` / `backlinked_by_scope` / `relation_index_status` — 严格只读查询 `entry_relations` 得到的当前现役反链来源列表（`backlinked_by_scope: "current_live_sources"`，含日志与日整理稿）；`backlinked_by_items` 与 `backlinked_by` 严格同序、同基数、同三态，每项固定 4 字段 `{rel_path, display_label, date, entry_kind}`（摘要反链来源仅从文件名派生 `entry_kind: "digest"` 与 `date`、`display_label: null`，绝不入 `metadata_cache`）。当关系索引不存在或不可读时两者均为 `null` 并返回 `relation_index_status: "missing" | "unavailable"`，绝不创建目录或数据库。
 - `revisions` — 已存的历史修订（`list_digest_revisions` 的结果，按修订号排序；
   不含现役文件）。每项带自己的 `file_sha256` 与结构问题。**同一个修订号被两个文件
   声明时**，两项都带上 `{"kind": "duplicate_revision", "revision": N, "rel_paths":
@@ -1663,6 +1664,14 @@ fingerprint）、已存的历史修订清单、正文里声明的引用及其现
 | `--revision N` 没有存过 | E0907 | `{"date"｜"id": …, "revision": N, "revisions_available": [...]}` |
 | `--revision N` 被两个已存文件同时声明 | E0905 | `{"path", "problems": [{"kind": "duplicate_revision", "revision": N, "rel_paths": ["…", "…"]}]}`（不取舍） |
 | 选中的 digest 文件（或其历史修订）不是可读 day digest | E0905 | `{"path", "problems": [...]}`（问题 `kind` 同 `write`；含其存储 `day_boundary` 不是规范 `HH:MM` 的情形） |
+
+### `digest list`
+
+严格物理只读分页列出已收录的现役日整理稿（不加锁、不建目录、不碰 SQLite / FTS5 / `metadata_cache`，直接复用 `scan_digest_admission()` 扫描 `Journals/YYYY/MM/digest_YYYY-MM-DD.md`）。
+
+- 参数：`--limit N`（默认 `20`，范围 `1..200`）、`--offset M`（默认 `0`，`>= 0`）、可选闭区间 `--date-from YYYY-MM-DD` / `--date-to YYYY-MM-DD`（非法日期、越界参数或 `date_from > date_to` 返回 `E0001` 并以退出码 `1` 拒绝）。
+- 排序与分页：按 `date` 降序（同日按 `rel_path` 升序）；先按日期过滤并计算 `total`，再切 `offset`/`limit` 并给出 `has_more`。
+- 每项紧凑卡片字段：`{digest_id, rel_path, date, display_label, excerpt, abstract}`，顶层附带 `scan: {complete, skipped, unreadable_paths}`。
 
 ### `digest link`
 
@@ -2945,6 +2954,9 @@ python -m tools journal list --recent
 | `data.id` | string \| null | 文件存储的持久 entry id（合法时），文件没有合法 id 时为 `null`；从不是路径 |
 | `data.rel_path` | string | 相对 `LIFE_INDEX_DATA_DIR` 的 journal 路径 |
 | `data.journal_route_path` | string | 去掉 `Journals/` 前缀后的路由友好路径 |
+| `data.display_label` | string | 与 `journal list` 同口径的轻量可读展示标签（优先规范化标题，无标题时取正文首句摘录）；`journal get` 与 `batch-get` 均返回，绝不修改 `content` 原文 |
+| `data.backlinked_by` | string[] \| null | 严格只读反链来源列表；索引缺失/不可读时为 `null` |
+| `data.backlinked_by_items` | object[] \| null | 仅单条 `journal get` 返回（`batch-get` 严格不含该字段以防 50×N 载荷膨胀）；与 `backlinked_by` 严格同序、同基数、同三态，每项固定 4 字段 `{rel_path, display_label, date, entry_kind}`（摘要反链来源 `entry_kind: "digest"`、`display_label: null`，绝不触碰 `metadata_cache`） |
 | `data.metadata` | object | frontmatter 解析结果 |
 | `data.content` | string | journal 正文，不含 frontmatter；带碎片更正 note 的文件这里始终是**原文**（note 区被剥离） |
 | `data.notes` | array | 碎片更正 note 列表（additive），每项 `id` / `noted_at` / `by` / `text` / `based_on`；无 note 的文件为空数组。语法见 `docs/ARCHITECTURE.md` 的*碎片更正 note 存储形态*；其 `notes_boundary` 是 note 机制的内部 frontmatter 键，只有 `fragment note` 写它，任何命令都不接受它作为输入（`write` 以 `E0001` 拒绝并点名该字段） |

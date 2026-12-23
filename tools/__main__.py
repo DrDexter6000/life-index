@@ -41,7 +41,7 @@ Commands:
               --cache-audit  Read-only cache version audit (JSON)
     import    Import provider (plan, run, status, rollback)
     index-tree  Index Tree Evidence Navigation
-    digest    Day digests: pending / prepare / write / show / candidates / link
+    digest    Day digests: pending / prepare / write / show / list / candidates / link
     version   Show package and bootstrap manifest version info
 """
 
@@ -244,7 +244,7 @@ def print_usage(show_all: bool = False) -> None:
     print("  write     Write a journal entry")
     print("  edit      Edit a journal entry")
     print("  brief     Read-only session or daily briefing snapshot (session / day)")
-    print("  digest    Day digests: pending / prepare / write / show / candidates / link")
+    print("  digest    Day digests: pending / prepare / write / show / list / candidates / link")
     print("  steward   User-owned standing document alfred.md: show / write")
     print(
         "  user-profile  Standing facts about the user (entity profile shows graph relationships)"

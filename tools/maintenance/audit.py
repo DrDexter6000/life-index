@@ -131,9 +131,7 @@ def _detect_layout(data_dir: Path) -> list[Issue]:
     if (entry_count == 0 and digest_count == 0) or payload.get("fresh") is True:
         return []
 
-    stale_count = len(payload.get("stale_scopes") or []) + len(
-        payload.get("removed_scopes") or []
-    )
+    stale_count = len(payload.get("stale_scopes") or []) + len(payload.get("removed_scopes") or [])
     manifest_missing = not (data_dir / INDEX_B_DIR / INDEX_B_MANIFEST).exists()
     message = (
         "Index B navigation index is missing; materialize it from the journals."

@@ -72,7 +72,7 @@ def _query_matches_tags(tags: Any, query: str) -> bool:
     return _query_matches_text(str(tags), query)
 
 
-def _normalize_kind_list(values: Optional[List[str]]) -> List[str]:
+def _normalize_kind_list(values: str | List[str] | None) -> List[str]:
     if not values:
         return []
     if isinstance(values, str):

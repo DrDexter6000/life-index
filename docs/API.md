@@ -135,7 +135,7 @@ python -m tools health
 | 索引 | E06xx | 构建失败、损坏 |
 | Web | E07xx | Web GUI / URL 下载 / LLM 提供方 / 地理定位相关错误 |
 | 迁移 | E08xx | **Reserved / 未实现** — Schema 迁移错误码已预留，但当前 runtime 不发射结构化 E08xx 码 |
-| digest | E09xx | day digest 命令（`pending` / `prepare` / `write` / `show`） |
+| digest | E09xx | day digest 命令（`pending` / `prepare` / `write` / `show` / `list` / `candidates` / `link`） |
 | steward | E10xx | 常设文档 `alfred.md`（`show` / `write`） |
 
 ### Closed Host-Agent tool channel and optional MCP projection

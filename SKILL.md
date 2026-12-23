@@ -70,12 +70,12 @@ triggers:
 | Query shape | Route |
 |:---|:---|
 | Literal / exact wording claim（逐字/原文主张） | `life-index search --query "..."` 定位候选（`search` 经 Entity Graph 扩展，`--no-semantic` 为弃用 no-op）；原文主张**必须**经 `journal get` / `journal batch-get` 核实 |
-| 日常关键词/实体/过滤检索 | `life-index search --query "..." --compact`（或 MCP `search(compact=true)`） |
+| 日常关键词/实体/过滤检索 | `life-index search --query "..." --compact`（或 MCP `search(compact=true)`；可加 `--entry-kind journal\|fragment` 过滤类型） |
 | 开放式回忆 / 证据发现 | `life-index smart-search --query "..." --include-evidence` |
 | 时间范围、分面、计数、枚举、跨分面 | 加载 [Full grounded query playbook](references/GROUNDED_QUERY_PLAYBOOK.md)，走 `index-tree ensure`，按 `ensure` -> `discover` -> `navigate` 再有界读原文（人物关系查询用 `index-tree navigate --entity-neighbors`） |
 | 杂志式分析或显式 `GROUNDED`/`PARTIAL`/`UNGROUNDED` | 加载同一个 [Full grounded query playbook](references/GROUNDED_QUERY_PLAYBOOK.md) |
 
-- **整理稿通道**：`navigate` 中 `digests[]` 与 `entry_pointers` 分列；读整理稿用 `life-index digest show --date YYYY-MM-DD`，**绝不把整理稿路径传给 `journal batch-get`**。
+- **整理稿通道**：`navigate` 中 `digests[]` 与 `entry_pointers` 分列；分页列出整理稿用 `life-index digest list [--limit N --offset M]`，读单篇用 `life-index digest show --date YYYY-MM-DD`，**绝不把整理稿路径传给 `journal batch-get` 或 `--entry-kind digest`**。
 - **计数 vs 观测序列选择**：`aggregate` owns counts, buckets, and claim envelopes（`life-index aggregate --range ... --unit ... --predicate ... --json`）；`trajectory` owns typed observation series（`life-index trajectory --field ... --range YYYY-MM..YYYY-MM`）。Do not use `trajectory` as a hidden counter, and do not use `aggregate` to extract field-value time series.
 - **通用边界**：Always use `journal batch-get` for two or more paths and `journal get` for one. Do not use `index-tree nodes`, `index-tree lens`, or `index-tree shadow` (debug-only legacy diagnostics retained for compatibility) for normal host-agent retrieval/navigation. Do not use `recall`, broad grep, or full-directory reads for new playbooks.
 - **完整性底线（`retrieval_coverage.v1`）**：`min_relevance=0` 是 `search` 内部固定的 recall-first 默认值，不是 Host 可传的 CLI flag，Host 不得尝试 `--min-relevance`。`smart-search` 的 `filtered_results` 只是有界发现 scaffold，不是完整性权威；答案依赖“全部/计数/枚举”时，必须回到 `search` 的 `retrieval_coverage.v1`。只有 `status=complete` 才能声称该次响应携带完整 admitted set；仍为 `partial` 时必须用自然语言向用户披露 `partial_reasons` 与 `limits_applied`，不得静默称“全部”，且不得用 legacy `total_found` / `total_matches` / `total_available` / `has_more` 取代 coverage authority。翻页累计、`E0301` 资源上限与缩窄证明等完整消费细则见上方 Grounded Query Playbook。

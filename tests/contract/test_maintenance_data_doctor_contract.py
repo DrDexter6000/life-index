@@ -413,9 +413,7 @@ class TestMaintenanceAuditContract:
         assert (tmp_path / ".cache" / "metadata_cache.db").exists()
         assert (tmp_path / ".life-index" / "index-b" / "manifest.json").exists()
 
-        payload = _parse_json(
-            _run_maintenance(["audit", "--domain", "layout", "--json"], tmp_path)
-        )
+        payload = _parse_json(_run_maintenance(["audit", "--domain", "layout", "--json"], tmp_path))
 
         assert payload["summary"]["detector_status"]["layout"] == "ok"
         assert payload["summary"]["domain_counts"]["layout"] == 0
@@ -829,9 +827,7 @@ class TestMaintenanceRepairContract:
         assert repair["success"] is True
         assert repair["applied"] is True
         assert repair["changed_paths"]
-        assert all(
-            path.startswith(".life-index/index-b/") for path in repair["changed_paths"]
-        )
+        assert all(path.startswith(".life-index/index-b/") for path in repair["changed_paths"])
         assert ".life-index/index-b/manifest.json" in repair["changed_paths"]
         assert (tmp_path / ".life-index" / "index-b" / "manifest.json").exists()
 
@@ -845,9 +841,7 @@ class TestMaintenanceRepairContract:
         assert not (tmp_path / "INDEX.md").exists()
         assert not list((tmp_path / "Journals").rglob("index_*.md"))
 
-        reaudit = _parse_json(
-            _run_maintenance(["audit", "--domain", "layout", "--json"], tmp_path)
-        )
+        reaudit = _parse_json(_run_maintenance(["audit", "--domain", "layout", "--json"], tmp_path))
         assert reaudit["summary"]["detector_status"]["layout"] == "ok"
         assert reaudit["summary"]["domain_counts"]["layout"] == 0
         assert reaudit["issues"] == []

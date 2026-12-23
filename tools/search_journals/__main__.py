@@ -669,12 +669,7 @@ Examples:
         else None
     )
     people = (
-        [
-            p.strip()
-            for item in args.people
-            for p in item.replace("，", ",").split(",")
-            if p.strip()
-        ]
+        [p.strip() for item in args.people for p in item.replace("，", ",").split(",") if p.strip()]
         if args.people
         else None
     )

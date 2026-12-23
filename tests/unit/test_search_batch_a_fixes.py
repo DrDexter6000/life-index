@@ -119,11 +119,25 @@ def _fts_row(rel_path: str, title: str, content: str, **overrides: object) -> tu
         "modified_time": "",
     }
     values.update(overrides)
-    return tuple(values[key] for key in (
-        "path", "title", "title_segmented", "content", "date", "location",
-        "weather", "topic", "project", "tags", "mood", "people",
-        "file_hash", "modified_time",
-    ))
+    return tuple(
+        values[key]
+        for key in (
+            "path",
+            "title",
+            "title_segmented",
+            "content",
+            "date",
+            "location",
+            "weather",
+            "topic",
+            "project",
+            "tags",
+            "mood",
+            "people",
+            "file_hash",
+            "modified_time",
+        )
+    )
 
 
 # ── Fix 1: L0 candidate set people/mood/location/weather ──────────────────────
@@ -139,7 +153,9 @@ def test_build_l0_candidate_set_forwards_new_metadata_kwargs(
         return {"results": [{"path": "/tmp/Journals/2026/03/a.md"}]}
 
     monkeypatch.setattr(core_module, "search_l2_metadata", fake_l2)
-    monkeypatch.setattr(core_module, "get_journals_dir", lambda: Path("/tmp/Journals"), raising=False)
+    monkeypatch.setattr(
+        core_module, "get_journals_dir", lambda: Path("/tmp/Journals"), raising=False
+    )
 
     result = core_module.build_l0_candidate_set(
         people=["张三"],
@@ -165,12 +181,20 @@ def test_build_l0_candidate_set_forwards_new_metadata_kwargs(
 
 def test_build_l0_candidate_set_real_frontmatter_filters(sandbox: Path) -> None:
     p1 = _write_journal(
-        sandbox, "life-index_2026-03-01_001.md",
-        people=["张三"], mood=["开心"], location="北京", weather="晴",
+        sandbox,
+        "life-index_2026-03-01_001.md",
+        people=["张三"],
+        mood=["开心"],
+        location="北京",
+        weather="晴",
     )
     _write_journal(
-        sandbox, "life-index_2026-03-01_002.md",
-        people=["李四"], mood=["平静"], location="上海", weather="雨",
+        sandbox,
+        "life-index_2026-03-01_002.md",
+        people=["李四"],
+        mood=["平静"],
+        location="上海",
+        weather="雨",
     )
 
     for kwargs in (
@@ -204,14 +228,22 @@ def test_hierarchical_search_metadata_filters_strict_and_with_query(
     match_rel = "Journals/2026/03/life-index_2026-03-01_001.md"
     other_rel = "Journals/2026/03/life-index_2026-03-01_002.md"
     _write_journal(
-        sandbox, "life-index_2026-03-01_001.md",
+        sandbox,
+        "life-index_2026-03-01_001.md",
         body="needle shared token",
-        people=["张三"], mood=["开心"], location="北京", weather="晴",
+        people=["张三"],
+        mood=["开心"],
+        location="北京",
+        weather="晴",
     )
     _write_journal(
-        sandbox, "life-index_2026-03-01_002.md",
+        sandbox,
+        "life-index_2026-03-01_002.md",
         body="needle shared token",
-        people=["李四"], mood=["平静"], location="上海", weather="雨",
+        people=["李四"],
+        mood=["平静"],
+        location="上海",
+        weather="雨",
     )
     if use_index:
         _create_fts_db(
@@ -246,12 +278,14 @@ def test_hierarchical_search_empty_candidate_set_strict_empty_intersection(
 
     other_rel = "Journals/2026/03/life-index_2026-03-01_002.md"
     _write_journal(
-        sandbox, "life-index_2026-03-01_001.md",
+        sandbox,
+        "life-index_2026-03-01_001.md",
         body="unrelated body words",
         people=["张三"],
     )
     _write_journal(
-        sandbox, "life-index_2026-03-01_002.md",
+        sandbox,
+        "life-index_2026-03-01_002.md",
         body="needle shared token",
         people=["李四"],
     )
@@ -286,12 +320,14 @@ def test_hierarchical_search_disjoint_candidate_and_fts_returns_empty(sandbox: P
     from tools.search_journals.core import hierarchical_search
 
     _write_journal(
-        sandbox, "life-index_2026-03-01_001.md",
+        sandbox,
+        "life-index_2026-03-01_001.md",
         body="quiet journal without keyword",
         people=["张三"],
     )
     _write_journal(
-        sandbox, "life-index_2026-03-01_002.md",
+        sandbox,
+        "life-index_2026-03-01_002.md",
         body="needle shared token",
         people=["李四"],
     )
@@ -314,7 +350,8 @@ def test_search_compact_schema_unchanged_no_people_field(sandbox: Path) -> None:
     from tools.search_journals.core import hierarchical_search
 
     _write_journal(
-        sandbox, "life-index_2026-03-01_001.md",
+        sandbox,
+        "life-index_2026-03-01_001.md",
         body="needle shared token",
         people=["张三"],
     )
@@ -331,8 +368,17 @@ def test_search_compact_schema_unchanged_no_people_field(sandbox: Path) -> None:
     item = compact["merged_results"][0]
     assert "people" not in item
     assert set(item) <= {
-        "rel_path", "title", "display_label", "date", "kind", "entry_kind",
-        "snippet", "matched_in", "search_rank", "final_score", "confidence",
+        "rel_path",
+        "title",
+        "display_label",
+        "date",
+        "kind",
+        "entry_kind",
+        "snippet",
+        "matched_in",
+        "search_rank",
+        "final_score",
+        "confidence",
     }
 
 
@@ -402,7 +448,8 @@ def _seed_metadata_cache(db_path: Path, file_path_key: str, label: str, title: s
     conn = sqlite3.connect(str(db_path))
     try:
         conn.execute(
-            "CREATE TABLE metadata_cache (file_path TEXT PRIMARY KEY, display_label TEXT, title TEXT)"
+            "CREATE TABLE metadata_cache "
+            "(file_path TEXT PRIMARY KEY, display_label TEXT, title TEXT)"
         )
         conn.execute(
             "INSERT INTO metadata_cache (file_path, display_label, title) VALUES (?, ?, ?)",

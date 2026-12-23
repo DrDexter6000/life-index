@@ -170,9 +170,7 @@ def _collect_digests_with_scan(
     scan = scan_digest_admission(journals_dir)
     digests = [
         digest
-        for digest in (
-            _index_b_digest(admitted, data_dir) for admitted in scan.admitted
-        )
+        for digest in (_index_b_digest(admitted, data_dir) for admitted in scan.admitted)
         if _digest_in_range(digest, date_from, date_to)
     ]
     return digests, [dict(record) for record in scan.skipped]
@@ -181,9 +179,7 @@ def _collect_digests_with_scan(
 def _index_b_digest(admitted: AdmittedDigest, data_dir: Path | None = None) -> IndexBDigest:
     return IndexBDigest(
         rel_path=(
-            admitted.rel_path
-            if data_dir is None
-            else safe_relative_path(admitted.path, data_dir)
+            admitted.rel_path if data_dir is None else safe_relative_path(admitted.path, data_dir)
         ),
         year=admitted.year,
         month=admitted.month,

@@ -446,18 +446,12 @@ def test_people_alias_canonicalization_cached_and_uncached(
         "life-index_2026-03-02_002.md",
         "life-index_2026-03-03_003.md",
     }
-    _write_journal(
-        sandbox, "life-index_2026-03-01_001.md", date="2026-03-01", people=["晴晴"]
-    )
-    _write_journal(
-        sandbox, "life-index_2026-03-02_002.md", date="2026-03-02", people=["苏晴"]
-    )
+    _write_journal(sandbox, "life-index_2026-03-01_001.md", date="2026-03-01", people=["晴晴"])
+    _write_journal(sandbox, "life-index_2026-03-02_002.md", date="2026-03-02", people=["苏晴"])
     _write_journal(
         sandbox, "life-index_2026-03-03_003.md", date="2026-03-03", people=["晴晴", "李四"]
     )
-    _write_journal(
-        sandbox, "life-index_2026-03-04_004.md", date="2026-03-04", people=["李四"]
-    )
+    _write_journal(sandbox, "life-index_2026-03-04_004.md", date="2026-03-04", people=["李四"])
 
     if use_cache:
         _populate_cache()
@@ -483,25 +477,17 @@ def test_people_ambiguous_alias_does_not_merge_across_entities(sandbox: Path) ->
             {"id": "p3", "type": "actor", "primary_name": "周晴", "aliases": ["晴晴"]},
         ],
     )
-    _write_journal(
-        sandbox, "life-index_2026-03-01_001.md", people=["苏晴"], title="canonical only"
-    )
-    _write_journal(
-        sandbox, "life-index_2026-03-02_002.md", people=["周晴"], title="zhou"
-    )
+    _write_journal(sandbox, "life-index_2026-03-01_001.md", people=["苏晴"], title="canonical only")
+    _write_journal(sandbox, "life-index_2026-03-02_002.md", people=["周晴"], title="zhou")
     _write_journal(
         sandbox, "life-index_2026-03-03_003.md", people=["晴晴"], title="ambiguous literal"
     )
     _populate_cache()
 
-    amb_res = hierarchical_search(
-        people=["晴晴"], use_index=False, emit_metrics=False
-    )
+    amb_res = hierarchical_search(people=["晴晴"], use_index=False, emit_metrics=False)
     # Ambiguous label stays literal: must not pull in canonical-only 苏晴 or 周晴 rows.
     assert _names(amb_res) == {"life-index_2026-03-03_003.md"}
-    sq_res = hierarchical_search(
-        people=["苏晴"], use_index=False, emit_metrics=False
-    )
+    sq_res = hierarchical_search(people=["苏晴"], use_index=False, emit_metrics=False)
     assert _names(sq_res) == {"life-index_2026-03-01_001.md"}
 
 
@@ -638,12 +624,8 @@ def test_entry_kind_pagination_via_run_search_and_cli(mixed_kind_sandbox: Path) 
 def test_entry_kind_journal_fragment_isolation_and_union(sandbox: Path) -> None:
     from tools.search_journals.core import hierarchical_search
 
-    _write_journal(
-        sandbox, "life-index_2026-03-01_001.md", raw_fragment=True, body="raw"
-    )
-    _write_journal(
-        sandbox, "life-index_2026-03-02_002.md", raw_fragment=False, body="structured"
-    )
+    _write_journal(sandbox, "life-index_2026-03-01_001.md", raw_fragment=True, body="raw")
+    _write_journal(sandbox, "life-index_2026-03-02_002.md", raw_fragment=False, body="structured")
 
     only_j = hierarchical_search(entry_kind=["journal"], use_index=False, emit_metrics=False)
     only_f = hierarchical_search(entry_kind=["fragment"], use_index=False, emit_metrics=False)
@@ -656,10 +638,14 @@ def test_entry_kind_journal_fragment_isolation_and_union(sandbox: Path) -> None:
 
     assert _names(only_j) == {"life-index_2026-03-02_002.md"}
     assert _names(only_f) == {"life-index_2026-03-01_001.md"}
-    assert _names(both) == _names(comma) == {
-        "life-index_2026-03-01_001.md",
-        "life-index_2026-03-02_002.md",
-    }
+    assert (
+        _names(both)
+        == _names(comma)
+        == {
+            "life-index_2026-03-01_001.md",
+            "life-index_2026-03-02_002.md",
+        }
+    )
     assert comma["total_matches"] == 2
 
 
@@ -746,12 +732,8 @@ def test_entry_kind_sql_prefilter_null_legacy_rows_resolved_by_python(sandbox: P
         search_l2_metadata,
     )
 
-    _write_journal(
-        sandbox, "life-index_2026-03-01_001.md", raw_fragment=True, people=["苏晴"]
-    )
-    _write_journal(
-        sandbox, "life-index_2026-03-02_002.md", raw_fragment=False, people=["苏晴"]
-    )
+    _write_journal(sandbox, "life-index_2026-03-01_001.md", raw_fragment=True, people=["苏晴"])
+    _write_journal(sandbox, "life-index_2026-03-02_002.md", raw_fragment=False, people=["苏晴"])
     _populate_cache()
 
     where_sql, params = _sql_prefilter(entry_kind=["fragment"])
