@@ -1,5 +1,6 @@
 """Contract: health no longer depends on sentence-transformers."""
 
+import sqlite3
 import sys
 
 import pytest
@@ -13,7 +14,13 @@ def test_health_reports_semantic_disabled_without_sentence_transformers(monkeypa
     data_dir = tmp_path / "Life-Index"
     index_dir = data_dir / ".index"
     index_dir.mkdir(parents=True)
-    (index_dir / "journals_fts.db").write_text("fts", encoding="utf-8")
+    fts_db = index_dir / "journals_fts.db"
+    conn = sqlite3.connect(str(fts_db))
+    try:
+        conn.execute("CREATE VIRTUAL TABLE journals USING fts5(path)")
+        conn.commit()
+    finally:
+        conn.close()
 
     monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(data_dir))
     monkeypatch.setitem(sys.modules, "sentence_transformers", None)

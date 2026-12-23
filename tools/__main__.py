@@ -259,7 +259,6 @@ def print_usage(show_all: bool = False) -> None:
     print("  weather   Query weather information")
     print()
     print("Analysis:")
-    print("  timeline  Output chronological summary stream")
     print("  aggregate  Deterministic counts, buckets, and claim envelopes")
     print("  trajectory  Typed observations (weight/sleep/mood/location/project)")
     print("  on-this-day  Find prior-year entries on same month/day")

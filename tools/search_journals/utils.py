@@ -57,13 +57,14 @@ def annotate_kind_and_display_label(items: list[Dict[str, Any]]) -> list[Dict[st
     label_items: list[Dict[str, Any]] = []
     keys: list[str] = []
     for item in items:
+        resolved_path = _resolve_for_cache(_item_path(item))
         if "kind" not in item:
-            item["kind"] = classify_journal_path(Path(_item_path(item))).value
+            item["kind"] = classify_journal_path(resolved_path).value
         if not item.get("display_label"):
             label_items.append(item)
             keys.append(
                 build_journal_path_fields(
-                    _resolve_for_cache(_item_path(item)),
+                    resolved_path,
                     journals_dir=get_journals_dir(),
                     user_data_dir=get_user_data_dir(),
                 )["path"]
