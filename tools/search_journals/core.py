@@ -15,7 +15,7 @@ from importlib import import_module
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
 
-from ..lib.entity_graph import load_entity_graph
+from ..lib.entity_graph import load_entity_graph_for_search
 from ..lib.entity_runtime import (
     EntityRuntimeView,
     build_runtime_view,
@@ -361,12 +361,16 @@ def _relation_token_entities(token: str, view: EntityRuntimeView) -> list[dict[s
 def _expand_token_substrings(
     token: str,
     serving_graph: list[dict[str, Any]],
+    ambiguous_lookups: set[str] | None = None,
 ) -> str:
     """Position-aware, non-overlapping entity substring expansion for one token."""
+    ambiguous = ambiguous_lookups or set()
+    if token.strip().lower() in ambiguous:
+        return token
     spans: list[tuple[int, int, dict[str, Any]]] = []
     for entity in serving_graph:
         for name in [entity["primary_name"], *entity.get("aliases", [])]:
-            if len(str(name).strip()) < 2:
+            if len(str(name).strip()) < 2 or str(name).strip().lower() in ambiguous:
                 continue
             for idx, end in iter_entity_term_spans(token, str(name)):
                 spans.append((idx, end, entity))
@@ -412,7 +416,7 @@ def expand_query_with_entity_graph(query: str) -> str:
 
     graph_path = get_user_data_dir() / "entity_graph.yaml"
     try:
-        graph = load_entity_graph(graph_path)
+        graph, _graph_diagnostics = load_entity_graph_for_search(graph_path)
     except EntityGraphValidationError as exc:
         logger.warning("Skipping entity graph expansion due to invalid graph: %s", exc)
         return query
@@ -506,7 +510,9 @@ def expand_query_with_entity_graph(query: str) -> str:
                 expanded_tokens.append(_format_entity_or_group(relation_terms))
                 continue
 
-            expanded_tokens.append(_expand_token_substrings(token, serving_graph))
+            expanded_tokens.append(
+                _expand_token_substrings(token, serving_graph, view.ambiguous_lookups)
+            )
 
     # No entity/phrase/relation matched any token: preserve the original query
     # verbatim so the pipeline does not misclassify it as entity-expanded.
@@ -545,7 +551,7 @@ def resolve_query_entities(query: str) -> list[dict[str, Any]]:
 
     graph_path = get_user_data_dir() / "entity_graph.yaml"
     try:
-        graph = load_entity_graph(graph_path)
+        graph, _graph_diagnostics = load_entity_graph_for_search(graph_path)
     except EntityGraphValidationError:
         return []
     if not graph:
@@ -650,7 +656,10 @@ def resolve_query_entities(query: str) -> list[dict[str, Any]]:
             spans: list[tuple[int, int, dict[str, Any]]] = []
             for entity in serving_graph:
                 for name in [entity["primary_name"], *entity.get("aliases", [])]:
-                    if len(str(name).strip()) < 2:
+                    if (
+                        len(str(name).strip()) < 2
+                        or str(name).strip().lower() in view.ambiguous_lookups
+                    ):
                         continue
                     for idx, end in iter_entity_term_spans(token, str(name)):
                         spans.append((idx, end, entity))
@@ -1243,8 +1252,21 @@ def hierarchical_search(  # noqa: C901 - unified orchestrator over pipeline bran
     from ..lib.entity_graph import check_graph_status
     from ..lib.paths import get_user_data_dir
 
-    graph_status = check_graph_status(get_user_data_dir() / "entity_graph.yaml")
+    graph_path = get_user_data_dir() / "entity_graph.yaml"
+    graph_status = check_graph_status(graph_path)
     result["entity_graph_status"] = graph_status
+    if graph_status.get("status") == "invalid":
+        result["warnings"].append(
+            f"entity_graph_invalid: {graph_status.get('error', 'entity graph failed validation')}"
+        )
+    _search_entities, graph_diagnostics = load_entity_graph_for_search(graph_path)
+    for diagnostic in graph_diagnostics:
+        if diagnostic.get("code") == "ambiguous_alias":
+            owners = ", ".join(str(item) for item in diagnostic.get("entity_ids", []))
+            result["warnings"].append(
+                f"ambiguous_alias: label={diagnostic.get('label')!r} "
+                f"entity_ids=[{owners}] kept literal without cross-entity expansion"
+            )
 
     result["semantic_note"] = (
         "in-tool semantic/vector search is disabled; using keyword + Entity Graph."

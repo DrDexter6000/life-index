@@ -385,7 +385,11 @@ def validate_entity_graph_payload(
     load_time: str | None = None,
     *,
     allow_legacy_entity_types: bool = False,
+    check_primary_alias_overlap: bool = False,
+    allow_alias_conflicts: bool = False,
 ) -> list[dict[str, Any]]:
+    if not isinstance(payload, dict):
+        raise EntityGraphValidationError("entity graph root must be a mapping")
     if load_time is None:
         load_time = datetime.now(timezone.utc).isoformat()
 
@@ -395,7 +399,7 @@ def validate_entity_graph_payload(
 
     validated: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
-    alias_owners: dict[str, str] = {}
+    alias_owners: dict[str, str] | None = None if allow_alias_conflicts else {}
 
     for raw in entities:
         if not isinstance(raw, dict):
@@ -420,6 +424,19 @@ def validate_entity_graph_payload(
             normalized_entity["merged_entities"] = merged_entities
         validated.append(normalized_entity)
         seen_ids.add(entity_id)
+
+    if check_primary_alias_overlap:
+        primary_owners: dict[str, set[str]] = {}
+        for entity in validated:
+            primary_owners.setdefault(entity["primary_name"], set()).add(entity["id"])
+        for entity in validated:
+            for alias in entity["aliases"]:
+                other_owners = primary_owners.get(alias, set()) - {entity["id"]}
+                if other_owners:
+                    raise EntityGraphValidationError(
+                        f"alias conflict: {alias} is an alias of {entity['id']} "
+                        f"and primary_name of {sorted(other_owners)}"
+                    )
 
     valid_targets = seen_ids
     for entity in validated:

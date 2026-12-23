@@ -13,6 +13,7 @@ from tools.lib.entity_schema import EntityGraphValidationError
 from tools.lib.entity_schema import validate_entity_graph_payload
 
 BUILD_FROM_JOURNALS_PREVIEW_COMMAND = "life-index entity build --from-journals --preview --json"
+ENTITY_AUDIT_COMMAND = "life-index entity audit --json"
 
 _GraphCacheKey = tuple[str, bool]
 _GraphCacheEntry = tuple[tuple[int, int], list[dict[str, Any]]]
@@ -72,21 +73,72 @@ def load_entity_graph(
     if cached is not None and cached[0] == signature:
         return deepcopy(cached[1])
 
-    with resolved.open("r", encoding="utf-8") as f:
-        payload = yaml.safe_load(f) or {"entities": []}
+    try:
+        with resolved.open("r", encoding="utf-8") as f:
+            raw_payload = yaml.safe_load(f)
+        payload = {"entities": []} if raw_payload is None else raw_payload
+        if not isinstance(payload, dict):
+            raise EntityGraphValidationError(
+                f"entity graph root must be a mapping, got {type(payload).__name__}"
+            )
+        entities = validate_entity_graph_payload(
+            payload,
+            allow_legacy_entity_types=allow_legacy_entity_types,
+        )
+    except EntityGraphValidationError:
+        raise
+    except yaml.YAMLError as exc:
+        raise EntityGraphValidationError(f"invalid entity graph YAML: {exc}") from exc
+    except (AttributeError, TypeError, UnicodeError) as exc:
+        raise EntityGraphValidationError(f"invalid entity graph structure: {exc}") from exc
 
-    entities = validate_entity_graph_payload(
-        payload,
-        allow_legacy_entity_types=allow_legacy_entity_types,
-    )
     # Keep a private copy so a caller mutating the returned list (several write
     # paths edit entity dicts in place before saving) cannot corrupt the memo.
     _GRAPH_CACHE[key] = (signature, deepcopy(entities))
     return entities
 
 
+def load_entity_graph_for_search(path: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Load graph for read-only search, isolating cross-entity alias conflicts."""
+    try:
+        return load_entity_graph(path), []
+    except EntityGraphValidationError as exc:
+        if "alias conflict:" not in str(exc):
+            return [], [{"code": "invalid_entity_graph", "message": str(exc)}]
+
+    try:
+        with Path(path).open("r", encoding="utf-8") as f:
+            raw_payload = yaml.safe_load(f)
+        payload = {"entities": []} if raw_payload is None else raw_payload
+        entities = validate_entity_graph_payload(payload, allow_alias_conflicts=True)
+    except (EntityGraphValidationError, yaml.YAMLError, OSError, AttributeError, TypeError) as exc:
+        return [], [{"code": "invalid_entity_graph", "message": str(exc)}]
+
+    all_claimants: dict[str, set[str]] = {}
+    alias_claimants: dict[str, set[str]] = {}
+    for entity in entities:
+        entity_id = entity["id"]
+        all_claimants.setdefault(entity["primary_name"], set()).add(entity_id)
+        for alias in entity.get("aliases", []):
+            all_claimants.setdefault(alias, set()).add(entity_id)
+            alias_claimants.setdefault(alias, set()).add(entity_id)
+
+    diagnostics = [
+        {
+            "code": "ambiguous_alias",
+            "label": label,
+            "entity_ids": sorted(all_claimants[label]),
+        }
+        for label, owners in sorted(alias_claimants.items())
+        if len(owners) > 1 or len(all_claimants[label]) > 1
+    ]
+    return entities, diagnostics
+
+
 def save_entity_graph(entities: list[dict[str, Any]], path: Path) -> None:
-    validated = validate_entity_graph_payload({"entities": entities})
+    validated = validate_entity_graph_payload(
+        {"entities": entities}, check_primary_alias_overlap=True
+    )
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8") as f:
         yaml.safe_dump({"entities": validated}, f, allow_unicode=True, sort_keys=False)
@@ -126,7 +178,7 @@ def check_graph_status(graph_path: Path) -> dict[str, Any]:
 
     Returns:
         {
-            "status": "initialized" | "not_initialized" | "empty",
+            "status": "initialized" | "not_initialized" | "empty" | "invalid",
             "entity_count": int,
             "suggested_action": dict | None,
         }
@@ -147,8 +199,13 @@ def check_graph_status(graph_path: Path) -> dict[str, Any]:
 
     try:
         entities = load_entity_graph(graph_path)
+        validate_entity_graph_payload(
+            {"entities": entities}, check_primary_alias_overlap=True
+        )
     except EntityGraphValidationError as exc:
-        result["status"] = "not_initialized"
+        result["status"] = "invalid"
+        result["entity_count"] = 0
+        result["error"] = str(exc)
         if exc.code == "ENTITY_SCHEMA_LEGACY":
             result["suggested_action"] = {
                 "command": "life-index entity maintain --normalize --preview --json",
@@ -157,15 +214,19 @@ def check_graph_status(graph_path: Path) -> dict[str, Any]:
                     "before applying a schema cutover migration"
                 ),
             }
-            return result
-        result["suggested_action"] = {
-            "command": BUILD_FROM_JOURNALS_PREVIEW_COMMAND,
-            "reason": (
-                "entity graph is invalid or legacy; "
-                "search will continue without graph expansion until it is repaired; "
-                "use preview-only build output before choosing any write path"
-            ),
-        }
+        else:
+            result["suggested_action"] = {
+                "command": ENTITY_AUDIT_COMMAND,
+                "reason": (
+                    f"entity graph file exists but failed validation: {exc}; "
+                    "run read-only entity audit to inspect YAML/schema/alias conflicts "
+                    "and repair the existing graph instead of rebuilding over it"
+                ),
+            }
+        serving_entities, _diagnostics = load_entity_graph_for_search(graph_path)
+        if serving_entities:
+            result["serving_status"] = "degraded"
+            result["entity_count"] = len(serving_entities)
         return result
 
     result["entity_count"] = len(entities)

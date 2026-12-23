@@ -116,6 +116,13 @@ class TestGettersWithPatching:
         paths_module.ensure_dirs()
 
         assert (fake_dir / "Journals").exists()
-        assert (fake_dir / "by-topic").exists()
+        assert not (fake_dir / "by-topic").exists()
+        assert paths_module.get_by_topic_dir() == fake_dir / "by-topic"
         assert (fake_dir / "attachments").exists()
         assert (fake_dir / ".life-index").exists()
+
+        by_topic = fake_dir / "by-topic"
+        by_topic.mkdir()
+        (by_topic / "keep.md").write_text("keep", encoding="utf-8")
+        paths_module.ensure_dirs()
+        assert (by_topic / "keep.md").read_text(encoding="utf-8") == "keep"

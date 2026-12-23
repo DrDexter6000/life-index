@@ -184,6 +184,9 @@ def check_entity_profiles_stale(context: dict) -> list[Event]:
     if not data_dir:
         return []
     data_dir = Path(data_dir)
+    entities_dir = data_dir / "Entities"
+    if not entities_dir.is_dir():
+        return []
     graph_path = data_dir / "entity_graph.yaml"
     if not graph_path.exists():
         return []
@@ -198,7 +201,7 @@ def check_entity_profiles_stale(context: dict) -> list[Event]:
     if not any(entity.get("status", "confirmed") == "confirmed" for entity in entities):
         return []
 
-    index_path = data_dir / "Entities" / "index.md"
+    index_path = entities_dir / "index.md"
     current_hash = entity_graph_source_hash(graph_path)
     profile_hash = None
     reason = "missing_profiles"

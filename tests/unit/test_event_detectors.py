@@ -205,6 +205,8 @@ class TestEntityProfilesStaleDetector:
             tmp_path / "entity_graph.yaml",
         )
 
+        assert check_entity_profiles_stale({"data_dir": tmp_path}) == []
+        (tmp_path / "Entities").mkdir()
         events = check_entity_profiles_stale({"data_dir": tmp_path})
 
         assert len(events) == 1
@@ -239,6 +241,7 @@ class TestEntityProfilesStaleDetector:
             ],
             tmp_path / "entity_graph.yaml",
         )
+        (tmp_path / "Entities").mkdir()
 
         assert [event.type for event in check_entity_profiles_stale({"data_dir": tmp_path})] == [
             "entity_profiles_stale"
@@ -268,6 +271,7 @@ class TestEntityProfilesStaleDetector:
             ],
             tmp_path / "entity_graph.yaml",
         )
+        (tmp_path / "Entities").mkdir()
         assert check_entity_profiles_stale({"data_dir": tmp_path})
 
         proc = subprocess.run(
@@ -363,11 +367,13 @@ class TestLibImportRelocations:
         assert profiles_hash(graph_path) == expected
 
     def test_detector_emits_on_missing_profiles_without_silent_import_failure(self, tmp_path: Path):
-        """Confirmed graph + no Entities/index.md must emit (not silently return [])."""
+        """Opted-in Entities/ without index.md emits; no Entities/ stays quiet."""
         from tools.lib.event_detectors import check_entity_profiles_stale
 
         self._write_confirmed_graph(tmp_path)
+        assert check_entity_profiles_stale({"data_dir": tmp_path}) == []
 
+        (tmp_path / "Entities").mkdir()
         events = check_entity_profiles_stale({"data_dir": tmp_path})
 
         assert len(events) == 1

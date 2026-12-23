@@ -95,3 +95,84 @@ class TestEntityGraphStatus:
 
         assert "entity_graph_status" in result
         assert result["entity_graph_status"]["status"] == "not_initialized"
+
+    def test_corrupt_yaml_returns_invalid_with_audit_suggestion(
+        self, isolated_data_dir: Path
+    ) -> None:
+        from tools.lib.entity_graph import check_graph_status
+
+        graph_path = isolated_data_dir / "entity_graph.yaml"
+        graph_path.write_text(
+            "entities:\n  - id: a\n    type: actor\n   bad_indent: [\n",
+            encoding="utf-8",
+        )
+
+        status = check_graph_status(graph_path)
+        assert status["status"] == "invalid"
+        assert status["entity_count"] == 0
+        assert status["error"]
+        assert status["suggested_action"]["command"] == "life-index entity audit --json"
+        assert "build --from-journals" not in status["suggested_action"]["command"]
+
+    def test_legacy_schema_returns_invalid_with_normalize_suggestion(
+        self, isolated_data_dir: Path
+    ) -> None:
+        from tools.lib.entity_graph import check_graph_status
+
+        graph_path = isolated_data_dir / "entity_graph.yaml"
+        graph_path.write_text(
+            "entities:\n  - id: p1\n    type: person\n    primary_name: 老王\n",
+            encoding="utf-8",
+        )
+
+        status = check_graph_status(graph_path)
+        assert status["status"] == "invalid"
+        assert (
+            status["suggested_action"]["command"]
+            == "life-index entity maintain --normalize --preview --json"
+        )
+
+    def test_alias_conflict_is_invalid_but_serves_degraded_entities(
+        self, isolated_data_dir: Path
+    ) -> None:
+        import yaml
+
+        from tools.lib.entity_graph import check_graph_status
+
+        graph_path = isolated_data_dir / "entity_graph.yaml"
+        entities = [
+            {"id": "p1", "type": "actor", "primary_name": "张三", "aliases": ["小李"]},
+            {"id": "p2", "type": "actor", "primary_name": "李四", "aliases": ["小李"]},
+            {"id": "p3", "type": "actor", "primary_name": "苏晴", "aliases": ["晴晴"]},
+        ]
+        graph_path.write_text(
+            yaml.safe_dump({"entities": entities}, allow_unicode=True), encoding="utf-8"
+        )
+
+        status = check_graph_status(graph_path)
+        assert status["status"] == "invalid"
+        assert status["serving_status"] == "degraded"
+        assert status["entity_count"] == 3
+        assert status["suggested_action"]["command"] == "life-index entity audit --json"
+
+    def test_primary_alias_overlap_is_invalid_and_degraded(
+        self, isolated_data_dir: Path
+    ) -> None:
+        import yaml
+
+        from tools.lib.entity_graph import check_graph_status
+
+        graph_path = isolated_data_dir / "entity_graph.yaml"
+        entities = [
+            {"id": "p1", "type": "actor", "primary_name": "小李", "aliases": []},
+            {"id": "p2", "type": "actor", "primary_name": "李四", "aliases": ["小李"]},
+        ]
+        graph_path.write_text(
+            yaml.safe_dump({"entities": entities}, allow_unicode=True), encoding="utf-8"
+        )
+
+        status = check_graph_status(graph_path)
+        assert status["status"] == "invalid"
+        assert status["serving_status"] == "degraded"
+        assert status["entity_count"] == 2
+        assert status["suggested_action"]["command"] == "life-index entity audit --json"

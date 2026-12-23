@@ -254,6 +254,7 @@ class EntityRuntimeView:
 
     entities: list[dict[str, Any]]
     by_lookup: dict[str, dict[str, Any]] = field(default_factory=dict)
+    ambiguous_lookups: set[str] = field(default_factory=set)
     reverse_relationships: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
     phrase_patterns: list[dict[str, Any]] = field(default_factory=list)
     self_entity_id: str | None = None
@@ -459,13 +460,27 @@ def build_runtime_view(graph: list[dict[str, Any]]) -> EntityRuntimeView:
         None,
     )
 
+    lookup_owners: dict[str, set[str]] = {}
+    entity_lookup_keys: list[tuple[dict[str, Any], set[str]]] = []
     for entity in serving_entities:
         lookup_keys = {
-            entity["id"],
-            entity["primary_name"],
-            *entity.get("aliases", []),
+            str(entity["id"]),
+            str(entity["primary_name"]),
+            *(str(alias) for alias in entity.get("aliases", [])),
         }
+        entity_lookup_keys.append((entity, lookup_keys))
         for key in lookup_keys:
+            normalized = key.strip().lower()
+            lookup_owners.setdefault(normalized, set()).add(entity["id"])
+
+    ambiguous_lookups = {
+        key for key, owners in lookup_owners.items() if len(owners) > 1
+    }
+
+    for entity, lookup_keys in entity_lookup_keys:
+        for key in lookup_keys:
+            if key.strip().lower() in ambiguous_lookups:
+                continue
             by_lookup[key] = entity
             by_lookup[key.lower()] = entity
 
@@ -482,12 +497,15 @@ def build_runtime_view(graph: list[dict[str, Any]]) -> EntityRuntimeView:
 
     if self_entity is not None:
         for pronoun in ("我", "本人", "自己", "me", "myself"):
+            if pronoun.lower() in ambiguous_lookups:
+                continue
             by_lookup.setdefault(pronoun, self_entity)
             by_lookup.setdefault(pronoun.lower(), self_entity)
 
     return EntityRuntimeView(
         entities=list(serving_entities),  # shallow copy
         by_lookup=by_lookup,
+        ambiguous_lookups=ambiguous_lookups,
         reverse_relationships=reverse_relationships,
         phrase_patterns=list(RELATION_PHRASE_PATTERNS),
         self_entity_id=self_entity["id"] if self_entity is not None else None,

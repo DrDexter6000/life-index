@@ -45,7 +45,11 @@ def _self_anchor_info(entities: list[dict[str, Any]]) -> list[dict[str, str]]:
         and (entity.get("attributes") or {}).get("kind", "human") == "human"
         for entity in entities
     )
-    has_self = any((entity.get("attributes") or {}).get("self") is True for entity in entities)
+    has_self = any(
+        isinstance(entity.get("attributes"), dict)
+        and entity["attributes"].get("self") is True
+        for entity in entities
+    )
     if not has_confirmed_human_actor or has_self:
         return []
     return [
@@ -95,36 +99,100 @@ def run_check(
             "error": None,
         }
 
-    with graph_path.open("r", encoding="utf-8") as f:
-        data = yaml.safe_load(f) or {"entities": []}
-
-    entities: list[dict[str, Any]] = data.get("entities", [])
-
-    if not entities:
+    def _invalid_result(message: str) -> dict[str, Any]:
+        issue = {
+            "type": "schema_issue",
+            "severity": "high",
+            "code": "ENTITY_SCHEMA_INVALID",
+            "description": message,
+        }
         return {
-            "success": True,
+            "success": False,
             "data": {
                 "total_entities": 0,
-                "issues": [],
+                "issues": [issue],
                 "info": [],
                 "summary": {
                     "dangling_relationships": 0,
                     "duplicate_lookups": 0,
-                    "schema_issues": 0,
+                    "schema_issues": 1,
                 },
             },
-            "error": None,
+            "error": {"code": "ENTITY_SCHEMA_INVALID", "message": message},
         }
 
-    entity_ids = {e["id"] for e in entities}
-    names_by_id = {e["id"]: e.get("primary_name", "") for e in entities}
+    try:
+        with graph_path.open("r", encoding="utf-8") as f:
+            raw_data = yaml.safe_load(f)
+    except yaml.YAMLError as exc:
+        return _invalid_result(f"Invalid YAML in entity graph: {exc}")
+    except (OSError, UnicodeError) as exc:
+        return _invalid_result(f"Unable to read entity graph YAML: {exc}")
+
+    data = {"entities": []} if raw_data is None else raw_data
+    if not isinstance(data, dict):
+        return _invalid_result(
+            f"Entity graph root must be a mapping, got {type(data).__name__}"
+        )
+
+    raw_entities = data.get("entities", [])
+    if raw_entities is None:
+        raw_entities = []
+    if not isinstance(raw_entities, list):
+        return _invalid_result("Entity graph field 'entities' must be a list")
+
+    entities: list[dict[str, Any]] = [e for e in raw_entities if isinstance(e, dict)]
     issues: list[dict[str, Any]] = []
+    for index, item in enumerate(raw_entities):
+        if not isinstance(item, dict):
+            issues.append(
+                {
+                    "type": "schema_issue",
+                    "severity": "high",
+                    "entity_id": "<unknown>",
+                    "description": f"Entity at index {index} must be an object",
+                }
+            )
+
+    schema_error: EntityGraphValidationError | None = None
+    if not raw_entities:
+        try:
+            validate_entity_graph_payload(data)
+        except EntityGraphValidationError as exc:
+            schema_error = exc
+        if schema_error is None:
+            return {
+                "success": True,
+                "data": {
+                    "total_entities": 0,
+                    "issues": [],
+                    "info": [],
+                    "summary": {
+                        "dangling_relationships": 0,
+                        "duplicate_lookups": 0,
+                        "schema_issues": 0,
+                    },
+                },
+                "error": None,
+            }
+
+    entity_ids = {e["id"] for e in entities if isinstance(e.get("id"), str)}
+    names_by_id = {
+        e["id"]: e.get("primary_name", "")
+        for e in entities
+        if isinstance(e.get("id"), str)
+    }
 
     # 1. Dangling relationships
     for entity in entities:
-        for rel in entity.get("relationships", []):
+        relationships = entity.get("relationships", [])
+        if not isinstance(relationships, list):
+            continue
+        for rel in relationships:
+            if not isinstance(rel, dict):
+                continue
             target = rel.get("target", "")
-            if target and target not in entity_ids:
+            if target and isinstance(target, str) and target not in entity_ids and "id" in entity:
                 issues.append(
                     {
                         "type": "dangling_relationship",
@@ -142,11 +210,17 @@ def run_check(
     # 2. Duplicate lookups (same name/alias resolving to multiple entities)
     name_to_ids: dict[str, list[str]] = {}
     for entity in entities:
+        if not isinstance(entity.get("id"), str):
+            continue
         primary = entity.get("primary_name", "")
-        if primary:
+        if isinstance(primary, str) and primary:
             name_to_ids.setdefault(primary, []).append(entity["id"])
-        for alias in entity.get("aliases", []):
-            name_to_ids.setdefault(alias, []).append(entity["id"])
+        aliases = entity.get("aliases", [])
+        if isinstance(aliases, list):
+            for alias in aliases:
+                alias_name = alias.get("name") if isinstance(alias, dict) else alias
+                if isinstance(alias_name, str) and alias_name:
+                    name_to_ids.setdefault(alias_name, []).append(entity["id"])
 
     for name, ids in name_to_ids.items():
         unique_ids = list(set(ids))
@@ -169,6 +243,8 @@ def run_check(
     required_fields = {"id", "type", "primary_name"}
     for entity in entities:
         missing = required_fields - set(entity.keys())
+        if not missing and not isinstance(entity.get("id"), str):
+            missing = {"id"}
         if missing:
             issues.append(
                 {
@@ -182,16 +258,21 @@ def run_check(
 
     try:
         validate_entity_graph_payload(data)
-    except EntityGraphValidationError as exc:
+    except (EntityGraphValidationError, AttributeError, TypeError) as exc:
+        code = exc.code if isinstance(exc, EntityGraphValidationError) else "ENTITY_SCHEMA_INVALID"
         if not str(exc).startswith("unknown relationship target:"):
             issue: dict[str, Any] = {
                 "type": "schema_issue",
                 "severity": "high",
-                "code": exc.code,
+                "code": code,
                 "description": str(exc),
-                "details": exc.details,
+                "details": exc.details if isinstance(exc, EntityGraphValidationError) else {},
             }
-            replacement_command = exc.details.get("replacement_command")
+            replacement_command = (
+                exc.details.get("replacement_command")
+                if isinstance(exc, EntityGraphValidationError)
+                else None
+            )
             if replacement_command:
                 issue["suggested_action"] = {"command": replacement_command}
             issues.append(issue)
@@ -202,6 +283,18 @@ def run_check(
         "duplicate_lookups": sum(1 for i in issues if i["type"] == "duplicate_lookup"),
         "schema_issues": sum(1 for i in issues if i["type"] == "schema_issue"),
     }
+
+    if schema_error is not None and not any(i["type"] == "schema_issue" for i in issues):
+        issues.append(
+            {
+                "type": "schema_issue",
+                "severity": "high",
+                "code": schema_error.code,
+                "description": str(schema_error),
+                "details": schema_error.details,
+            }
+        )
+        summary["schema_issues"] += 1
 
     return {
         "success": True,

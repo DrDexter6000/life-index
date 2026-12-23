@@ -6,11 +6,11 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from tools.lib.entity_graph import load_entity_graph
+from tools.lib.entity_graph import load_entity_graph_for_search
 from tools.lib.entity_schema import ENTITY_TYPES
 
 _FACET_ENTITY_TYPES: dict[str, set[str]] = {
@@ -189,12 +189,38 @@ def _build_canonicalizer(entities: list[dict[str, Any]]) -> FacetCanonicalizer:
 
 def load_facet_canonicalizer(data_dir: Path) -> FacetCanonicalizer:
     try:
-        entities = load_entity_graph(data_dir / "entity_graph.yaml")
+        entities, graph_diagnostics = load_entity_graph_for_search(
+            data_dir / "entity_graph.yaml"
+        )
     except Exception as exc:
         return _empty_canonicalizer(
             status="disabled",
             diagnostics=[{"code": "entity_graph_invalid", "message": str(exc)}],
         )
     if not entities:
+        if graph_diagnostics:
+            return _empty_canonicalizer(
+                status="disabled",
+                diagnostics=[
+                    {
+                        "code": "entity_graph_invalid",
+                        "message": item.get("message", "entity graph invalid"),
+                    }
+                    for item in graph_diagnostics
+                    if item.get("code") == "invalid_entity_graph"
+                ]
+                or graph_diagnostics,
+            )
         return _empty_canonicalizer()
-    return _build_canonicalizer(entities)
+
+    canonicalizer = _build_canonicalizer(entities)
+    if not graph_diagnostics:
+        return canonicalizer
+    merged = list(canonicalizer.diagnostics)
+    seen = {(item.get("code"), item.get("label")) for item in merged}
+    for item in graph_diagnostics:
+        key = (item.get("code"), item.get("label"))
+        if key not in seen:
+            merged.append(item)
+            seen.add(key)
+    return replace(canonicalizer, diagnostics=merged)

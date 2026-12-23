@@ -194,7 +194,6 @@ def ensure_dirs() -> None:
     """
     for dir_path in [
         get_journals_dir(),
-        get_by_topic_dir(),
         get_attachments_dir(),
         get_config_dir(),
     ]:

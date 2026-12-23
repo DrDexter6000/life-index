@@ -66,6 +66,10 @@ def test_health_reports_entity_profiles_stale_event(
 ) -> None:
     _save_graph(isolated_data_dir, _confirmed_graph())
 
+    no_opt_in = _run_health(isolated_data_dir, monkeypatch, capsys)
+    assert not [e for e in no_opt_in["events"] if e["type"] == "entity_profiles_stale"]
+
+    (isolated_data_dir / "Entities").mkdir()
     payload = _run_health(isolated_data_dir, monkeypatch, capsys)
 
     events = payload["events"]

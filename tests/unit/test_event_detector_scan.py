@@ -285,7 +285,8 @@ class TestDetectorResultsUnchanged:
         journals = tmp_path / "Journals"
         journals.mkdir()
         save_entity_graph(_FIXED_GRAPH, tmp_path / "entity_graph.yaml")
-        # Old graph mtime -> audit hint; missing profiles -> stale hint.
+        # Old graph mtime -> audit hint; opted-in missing profiles -> stale hint.
+        (tmp_path / "Entities").mkdir()
         old = time.time() - 40 * 86400
         os.utime(tmp_path / "entity_graph.yaml", (old, old))
 
