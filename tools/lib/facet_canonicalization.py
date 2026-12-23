@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -43,6 +44,29 @@ class FacetCanonicalizer:
             return CanonicalFacetValue(raw_value=raw_value, value=raw_value)
         canonical = self._aliases.get(facet, {}).get(key, raw_value)
         return CanonicalFacetValue(raw_value=raw_value, value=canonical)
+
+    def equivalent_raw_labels(self, facet: str, value: str) -> set[str]:
+        """Return the input label, its canonical value, and known non-ambiguous aliases."""
+        normalized = _normalize_label(str(value or ""))
+        if not normalized:
+            return set()
+        key = _lookup_key(normalized)
+        ambiguous = self._ambiguous.get(facet, set())
+        if key in ambiguous:
+            return {normalized}
+        canonical = self.canonicalize(facet, normalized).value
+        labels = {normalized, canonical}
+        for alias_key, target in self._aliases.get(facet, {}).items():
+            if target == canonical and alias_key not in ambiguous:
+                labels.add(alias_key)
+        return {label for label in labels if label}
+
+    def expand_aliases(self, facet: str, values: Iterable[str]) -> set[str]:
+        """Expand query values to all equivalent non-ambiguous labels (OR expansion)."""
+        expanded: set[str] = set()
+        for value in values:
+            expanded.update(self.equivalent_raw_labels(facet, value))
+        return expanded
 
     def to_payload(self) -> dict[str, Any]:
         return {

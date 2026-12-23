@@ -26,7 +26,7 @@ from ..lib.entity_runtime import (
 )
 from ..lib.entity_relations import normalize_relation, relation_aliases
 from ..lib.entity_schema import EntityGraphValidationError
-from ..lib.errors import LifeIndexError
+from ..lib.errors import ErrorCode, LifeIndexError
 from ..lib.fts_search import bound_fts_query
 from ..lib.search_constants import (
     SEMANTIC_TOP_K_DEFAULT,
@@ -54,6 +54,7 @@ except ImportError:
 
 
 SEARCH_PLAN_SCHEMA_VERSION = "v1.1.1"
+ALLOWED_SEARCH_ENTRY_KINDS = frozenset({"journal", "fragment"})
 SEMANTIC_DEPRECATED_NOOP_WARNING = (
     "deprecated_noop: --semantic* flags are accepted for compatibility but ignored; "
     "search now uses keyword + Entity Graph only."
@@ -73,6 +74,46 @@ def _compute_no_confident_match(results: list[dict[str, Any]]) -> bool:
 
 def _normalize_candidate_path(path: Path) -> str:
     return str(path.resolve()).replace("\\", "/")
+
+
+def normalize_entry_kind_filter(entry_kind: Any) -> list[str] | None:
+    """Normalize repeatable/comma-separated entry-kind filters to journal/fragment.
+
+    Rejects ``digest`` and every other value with a structured ``E0001`` error so
+    digests can never enter search results through this filter.
+    """
+    if entry_kind is None:
+        return None
+    raw_items = [entry_kind] if isinstance(entry_kind, str) else list(entry_kind)
+    if not raw_items:
+        return None
+    normalized: list[str] = []
+    invalid: list[str] = []
+    for raw in raw_items:
+        text = str(raw)
+        for part in text.replace("，", ",").split(","):
+            token = part.strip().lower()
+            if token in ALLOWED_SEARCH_ENTRY_KINDS:
+                if token not in normalized:
+                    normalized.append(token)
+            else:
+                invalid.append(part.strip())
+    if invalid:
+        raise LifeIndexError(
+            ErrorCode.INVALID_INPUT,
+            f"Invalid --entry-kind value(s): {invalid}; allowed values: journal, fragment",
+            details={
+                "field": "entry_kind",
+                "invalid": invalid,
+                "allowed": ["journal", "fragment"],
+                "input": raw_items,
+            },
+            suggestion=(
+                "use --entry-kind journal or --entry-kind fragment "
+                "(repeatable or comma-separated); digest is never searchable"
+            ),
+        )
+    return normalized or None
 
 
 def _parse_journal_date(filename: str) -> str | None:
@@ -101,6 +142,7 @@ def build_l0_candidate_set(
     date_from: str | None = None,
     date_to: str | None = None,
     use_metadata_cache: bool = True,
+    entry_kind: list[str] | None = None,
 ) -> set[str] | None:
     from ..lib.journal_files import (
         iter_journal_files,
@@ -127,7 +169,7 @@ def build_l0_candidate_set(
     # frontmatter fields (the same L2 filter the metadata layer applies), never
     # from a derived by-topic/project/tag page: a missing or hand-edited page
     # must not silently switch the filter off or return other topics.
-    if any([topic, project, tags, people, mood, location, weather]):
+    if any([topic, project, tags, people, mood, location, weather, entry_kind]):
         metadata_kwargs: dict[str, Any] = {
             "topic": topic,
             "project": project,
@@ -137,6 +179,8 @@ def build_l0_candidate_set(
             "location": location,
             "weather": weather,
         }
+        if entry_kind:
+            metadata_kwargs["entry_kind"] = entry_kind
         if not use_metadata_cache:
             metadata_kwargs["use_cache"] = False
         metadata_response = search_l2_metadata(**metadata_kwargs)
@@ -716,6 +760,7 @@ def _search_level_2(
     weather: Optional[str],
     start_time: float,
     use_metadata_cache: bool = True,
+    entry_kind: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """Level 2: 索引 + 元数据搜索"""
     l1_start = time.time()
@@ -750,6 +795,8 @@ def _search_level_2(
         "people": people,
         "query": query,
     }
+    if entry_kind:
+        l2_kwargs["entry_kind"] = entry_kind
     if not use_metadata_cache:
         l2_kwargs["use_cache"] = False
     l2_response = search_l2_metadata(
@@ -1086,7 +1133,7 @@ def _finalize_fail_closed(
         _emit_search_metrics(result)
 
 
-def hierarchical_search(
+def hierarchical_search(  # noqa: C901 - unified orchestrator over pipeline branches
     query: Optional[str] = None,
     topic: Optional[str] = None,
     year: Optional[int] = None,
@@ -1120,6 +1167,7 @@ def hierarchical_search(
     emit_metrics: bool = True,
     use_metadata_cache: bool = True,
     derived_index_only: bool = False,
+    entry_kind: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """
     分层搜索（keyword/entity only；--semantic* 已废弃为空操作）
@@ -1129,6 +1177,21 @@ def hierarchical_search(
     当 level=1 或 level=2 时，按原逻辑提前返回（向后兼容）。
     level=3（默认）运行关键词 + Entity Graph 管道。semantic 参数保留为兼容 no-op。
     """
+    try:
+        entry_kind = normalize_entry_kind_filter(entry_kind)
+    except LifeIndexError as exc:
+        return {
+            "success": False,
+            "error": exc.to_json()["error"],
+            "merged_results": [],
+            "l1_results": [],
+            "l2_results": [],
+            "l3_results": [],
+            "total_matches": 0,
+            "total_found": 0,
+            "total_available": 0,
+            "has_more": False,
+        }
     semantic_noop_requested = _semantic_noop_requested(
         semantic=semantic,
         semantic_policy=semantic_policy,
@@ -1173,6 +1236,8 @@ def hierarchical_search(
         "semantic_fallback_used": False,
         "semantic_effective_policy": "deprecated_noop" if semantic_noop_requested else "off",
     }
+    if entry_kind:
+        result["query_params"]["entry_kind"] = entry_kind
 
     # Round 10 T1.2: Expose entity graph status
     from ..lib.entity_graph import check_graph_status
@@ -1453,6 +1518,7 @@ def hierarchical_search(
             weather=weather,
             start_time=start_time,
             use_metadata_cache=use_metadata_cache,
+            entry_kind=entry_kind,
         )
         if explain:
             level_2_result["diagnostics"] = _build_search_diagnostics(level_2_result)
@@ -1473,6 +1539,7 @@ def hierarchical_search(
         date_from=date_from,
         date_to=date_to,
         use_metadata_cache=use_metadata_cache,
+        entry_kind=entry_kind,
     )
 
     # ── Level 3: 全文检索（keyword/entity only） ──
@@ -1513,6 +1580,7 @@ def hierarchical_search(
             fallback_query=_pre_expansion_query,
             use_metadata_cache=use_metadata_cache,
             index_signature_current=_index_fallback_verdict,
+            entry_kind=entry_kind,
         )
 
         # R1-Prep: Structured metadata retrieval (shared helper)

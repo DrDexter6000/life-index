@@ -21,8 +21,9 @@ import time
 from importlib import import_module
 from typing import Any, Literal
 
-from .core import hierarchical_search
+from .core import hierarchical_search, normalize_entry_kind_filter
 from ..lib.config import ensure_dirs
+from ..lib.errors import LifeIndexError
 from ..lib.json_output import add_json_compat_flag
 from ..lib.observability import build_provenance_envelope
 from ..lib.paths import get_journals_dir, get_user_data_dir
@@ -405,6 +406,7 @@ def run_search(
     compact: bool = False,
     include_events: bool = True,
     source_safe: bool = False,
+    entry_kind: tuple[str, ...] | list[str] | None = None,
 ) -> dict:
     """Run the canonical search application function without CLI parsing.
 
@@ -420,6 +422,10 @@ def run_search(
     False (explicit diagnostics are never stripped).
     """
     started = time.perf_counter()
+    try:
+        normalized_entry_kind = normalize_entry_kind_filter(entry_kind)
+    except LifeIndexError as exc:
+        return exc.to_json()
     if not source_safe:
         ensure_dirs()
     normalized_tags = list(tags) if tags else None
@@ -452,6 +458,7 @@ def run_search(
                 emit_metrics=not source_safe,
                 use_metadata_cache=not source_safe,
                 derived_index_only=source_safe,
+                entry_kind=normalized_entry_kind,
             )
 
     _apply_presentation_layer(result, limit=limit, offset=offset)
@@ -478,6 +485,7 @@ def run_search(
                 "tags": normalized_tags,
                 "mood": normalized_mood,
                 "people": normalized_people,
+                "entry_kind": normalized_entry_kind,
                 "date_from": date_from,
                 "date_to": date_to,
                 "location": location,
@@ -520,6 +528,7 @@ Examples:
     life-index search --query "重构" --level 3
     life-index search --topic work --project Life-Index
     life-index search --date-from 2026-01-01 --date-to 2026-03-04
+    life-index search --entry-kind fragment
     life-index search --query "学习笔记" --semantic  # deprecated no-op
         """,
     )
@@ -536,7 +545,16 @@ Examples:
     parser.add_argument("--project", help="按项目过滤")
     parser.add_argument("--tags", help="按标签过滤（逗号分隔多个）")
     parser.add_argument("--mood", help="按心情过滤（逗号分隔多个）")
-    parser.add_argument("--people", help="按人物过滤（逗号分隔多个）")
+    parser.add_argument(
+        "--people", action="append", default=None, help="按人物过滤（逗号分隔多个，可重复传入）"
+    )
+    parser.add_argument(
+        "--entry-kind",
+        dest="entry_kind",
+        action="append",
+        default=None,
+        help="按条目类型过滤：journal 或 fragment（可重复传入或逗号分隔；digest 拒绝）",
+    )
     parser.add_argument("--date-from", dest="date_from", help="开始日期 (YYYY-MM-DD)")
     parser.add_argument("--date-to", dest="date_to", help="结束日期 (YYYY-MM-DD)")
     parser.add_argument("--location", help="按地点过滤")
@@ -651,7 +669,12 @@ Examples:
         else None
     )
     people = (
-        [p.strip() for p in args.people.replace("，", ",").split(",") if p.strip()]
+        [
+            p.strip()
+            for item in args.people
+            for p in item.replace("，", ",").split(",")
+            if p.strip()
+        ]
         if args.people
         else None
     )
@@ -663,6 +686,7 @@ Examples:
         tags=tags,
         mood=mood,
         people=people,
+        entry_kind=args.entry_kind,
         date_from=args.date_from,
         date_to=args.date_to,
         location=args.location,

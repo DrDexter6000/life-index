@@ -701,6 +701,7 @@ def run_keyword_pipeline(
     fallback_query: str | None = None,
     use_metadata_cache: bool = True,
     index_signature_current: bool | None = None,
+    entry_kind: list[str] | None = None,
 ) -> KeywordPipelineResult:
     """
     关键词搜索管道: L1 索引 → L2 元数据 → L3 FTS5 内容
@@ -753,6 +754,7 @@ def run_keyword_pipeline(
             date_to,
             location,
             weather,
+            entry_kind,
         )
     )
 
@@ -822,6 +824,8 @@ def run_keyword_pipeline(
         "people": people,
         "query": normalized_query if has_effective_query else None,
     }
+    if entry_kind:
+        l2_kwargs["entry_kind"] = entry_kind
     if not use_metadata_cache:
         l2_kwargs["use_cache"] = False
     l2_response = search_l2_metadata(

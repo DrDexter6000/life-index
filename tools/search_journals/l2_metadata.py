@@ -27,6 +27,7 @@ from ..lib.journal_files import (
     iter_journal_files,
 )
 from ..lib.chinese_tokenizer import count_cjk_words
+from ..lib.facet_canonicalization import FacetCanonicalizer, load_facet_canonicalizer
 from ..lib.metadata_cache import (
     get_or_update_metadata,
     get_all_cached_metadata,
@@ -71,6 +72,70 @@ def _query_matches_tags(tags: Any, query: str) -> bool:
     return _query_matches_text(str(tags), query)
 
 
+def _normalize_kind_list(values: Optional[List[str]]) -> List[str]:
+    if not values:
+        return []
+    if isinstance(values, str):
+        values = [values]
+    return [str(v).strip().lower() for v in values if str(v).strip()]
+
+
+def _entry_kind_for_metadata(metadata: Dict[str, Any]) -> str:
+    cached_kind = metadata.get("entry_kind")
+    if cached_kind:
+        return str(cached_kind)
+
+    raw_path = metadata.get("file_path") or metadata.get("path")
+    if not raw_path:
+        return ""
+    path_obj = Path(str(raw_path))
+    candidates: List[Path] = []
+    if path_obj.is_absolute():
+        candidates.append(path_obj)
+    else:
+        candidates.extend(
+            [get_user_data_dir() / path_obj, get_journals_dir().parent / path_obj, path_obj]
+        )
+    for candidate in candidates:
+        if candidate.is_file():
+            frontmatter: Optional[Dict[str, Any]] = None
+            try:
+                frontmatter = parse_journal_file(candidate)
+            except (IOError, OSError, ValueError):
+                frontmatter = None
+            return classify_entry_kind(candidate, frontmatter)
+    return classify_entry_kind(path_obj, None)
+
+
+def _matches_people_filter(
+    metadata: Dict[str, Any],
+    people: Optional[List[str]],
+    canonicalizer: Optional[FacetCanonicalizer],
+) -> bool:
+    if not people:
+        return True
+    file_people = metadata.get("people", [])
+    if isinstance(file_people, str):
+        file_people = [file_people]
+    if not isinstance(file_people, list):
+        file_people = []
+
+    has_people_canon = bool(
+        canonicalizer
+        and (canonicalizer._aliases.get("people") or canonicalizer._ambiguous.get("people"))
+    )
+    if not has_people_canon or canonicalizer is None:
+        return any(p in file_people for p in people)
+
+    query_canonical = {
+        canonicalizer.canonicalize("people", p).value for p in people if str(p).strip()
+    }
+    file_canonical = {
+        canonicalizer.canonicalize("people", fp).value for fp in file_people if str(fp).strip()
+    }
+    return bool(query_canonical & file_canonical)
+
+
 def _matches_filters(
     metadata: Dict[str, Any],
     date_from: Optional[str] = None,
@@ -83,6 +148,8 @@ def _matches_filters(
     mood: Optional[List[str]] = None,
     people: Optional[List[str]] = None,
     query: Optional[str] = None,
+    entry_kind: Optional[List[str]] = None,
+    canonicalizer: Optional[FacetCanonicalizer] = None,
 ) -> bool:
     """检查元数据是否匹配过滤条件"""
     # 日期过滤 - 只比较日期部分（前10个字符：YYYY-MM-DD）
@@ -136,14 +203,18 @@ def _matches_filters(
         if not any(m in file_moods for m in mood):
             return False
 
-    # People过滤
+    # People过滤（实体图谱存在时按 canonical 名称归一匹配，歧义别名保持自身不跨实体合并）
     if people:
-        file_people = metadata.get("people", [])
-        if isinstance(file_people, str):
-            file_people = [file_people]
-        if not isinstance(file_people, list):
-            file_people = []
-        if not any(p in file_people for p in people):
+        if canonicalizer is None:
+            canonicalizer = load_facet_canonicalizer(get_user_data_dir())
+        if not _matches_people_filter(metadata, people, canonicalizer):
+            return False
+
+    # entry_kind 过滤：同参数多值 OR
+    normalized_kinds = _normalize_kind_list(entry_kind)
+    if normalized_kinds:
+        kind_value = _entry_kind_for_metadata(metadata).lower()
+        if kind_value not in normalized_kinds:
             return False
 
     # Query 过滤：当指定 query 时，要求元数据包含该关键词
@@ -204,6 +275,8 @@ def _sql_prefilter(
     mood: Optional[List[str]] = None,
     people: Optional[List[str]] = None,
     query: Optional[str] = None,
+    entry_kind: Optional[List[str]] = None,
+    canonicalizer: Optional[FacetCanonicalizer] = None,
 ) -> Tuple[Optional[str], List[Any]]:
     """Build a SQL pre-filter for the cached path (``None`` when nothing applies).
 
@@ -240,14 +313,38 @@ def _sql_prefilter(
     if project:
         clauses.append("project = ?")
         params.append(project)
-    for column, values in (("tags", tags), ("mood", mood), ("people", people)):
+    for column, values in (("tags", tags), ("mood", mood)):
         if not values:
             continue
-        value_clauses: List[str] = []
+        value_clauses = []
         for value in values:
             value_clauses.append(f"instr({column}, ?) > 0")
             params.append(_json_text(value))
         clauses.append("(" + " OR ".join(value_clauses) + ")")
+
+    if people:
+        if canonicalizer is None:
+            canonicalizer = load_facet_canonicalizer(get_user_data_dir())
+        expanded = set(str(value) for value in people)
+        expanded.update(canonicalizer.expand_aliases("people", [str(v) for v in people]))
+        value_clauses = []
+        seen_lower: set[str] = set()
+        for label in sorted(expanded):
+            lowered_json = _json_text(label).lower()
+            if lowered_json in seen_lower:
+                continue
+            seen_lower.add(lowered_json)
+            value_clauses.append("instr(l2_lower(people), ?) > 0")
+            params.append(lowered_json)
+        if value_clauses:
+            clauses.append("(" + " OR ".join(value_clauses) + ")")
+
+    normalized_kinds = _normalize_kind_list(entry_kind)
+    if normalized_kinds:
+        kind_clauses = ["lower(entry_kind) = ?" for _ in normalized_kinds]
+        params.extend(normalized_kinds)
+        kind_clauses.append("entry_kind IS NULL")
+        clauses.append("(" + " OR ".join(kind_clauses) + ")")
 
     if query:
         token_clauses: List[str] = []
@@ -285,9 +382,13 @@ def _search_with_cache(
     mood: Optional[List[str]] = None,
     people: Optional[List[str]] = None,
     query: Optional[str] = None,
+    entry_kind: Optional[List[str]] = None,
+    canonicalizer: Optional[FacetCanonicalizer] = None,
 ) -> List[Dict[str, Any]]:
     """使用缓存的元数据进行搜索（高性能路径）"""
     results: List[Dict[str, Any]] = []
+    if canonicalizer is None and (people or entry_kind):
+        canonicalizer = load_facet_canonicalizer(get_user_data_dir())
 
     # Narrow in SQL first: only rows that can still match are materialised
     # (path fields + JSON decoding). ``_matches_filters`` remains the decider.
@@ -302,6 +403,8 @@ def _search_with_cache(
         mood=mood,
         people=people,
         query=query,
+        entry_kind=entry_kind,
+        canonicalizer=canonicalizer,
     )
     cached_entries = get_all_cached_metadata(where_sql=where_sql, params=params)
 
@@ -319,6 +422,8 @@ def _search_with_cache(
             mood=mood,
             people=people,
             query=query,
+            entry_kind=entry_kind,
+            canonicalizer=canonicalizer,
         ):
             continue
 
@@ -338,9 +443,9 @@ def _search_with_cache(
             "word_count": entry.get("word_count", 0),
             "source": "metadata_cache",
         }
-        entry_kind = entry.get("entry_kind")
-        if entry_kind is not None:
-            item["entry_kind"] = entry_kind
+        row_entry_kind = entry.get("entry_kind")
+        if row_entry_kind is not None:
+            item["entry_kind"] = row_entry_kind
         results.append(item)
 
     return results
@@ -358,6 +463,8 @@ def _search_filesystem(
     people: Optional[List[str]] = None,
     query: Optional[str] = None,
     populate_cache: bool = True,
+    entry_kind: Optional[List[str]] = None,
+    canonicalizer: Optional[FacetCanonicalizer] = None,
 ) -> List[Dict[str, Any]]:
     """使用文件系统扫描搜索（Fallback路径）。
 
@@ -365,6 +472,8 @@ def _search_filesystem(
     Read-only callers can turn it off to parse journal frontmatter directly.
     """
     results: List[Dict[str, Any]] = []
+    if canonicalizer is None and (people or entry_kind):
+        canonicalizer = load_facet_canonicalizer(get_user_data_dir())
 
     _journals_dir = get_journals_dir()
     if not _journals_dir.exists():
@@ -396,6 +505,8 @@ def _search_filesystem(
                 mood=mood,
                 people=people,
                 query=query,
+                entry_kind=entry_kind,
+                canonicalizer=canonicalizer,
             ):
                 continue
 
@@ -416,9 +527,9 @@ def _search_filesystem(
                 "word_count": entry.get("word_count", 0),
                 "source": "filesystem_scan",
             }
-            entry_kind = entry.get("entry_kind")
-            if entry_kind is not None:
-                result_item["entry_kind"] = entry_kind
+            row_entry_kind = entry.get("entry_kind")
+            if row_entry_kind is not None:
+                result_item["entry_kind"] = row_entry_kind
             results.append(result_item)
 
         except (IOError, OSError, ValueError):
@@ -506,6 +617,7 @@ def search_l2_metadata(
     query: Optional[str] = None,
     use_cache: bool = True,
     max_results: Optional[int] = 100,
+    entry_kind: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """
     L2: 元数据层搜索
@@ -543,6 +655,7 @@ def search_l2_metadata(
             people=people,
             query=query,
             populate_cache=False,
+            entry_kind=entry_kind,
         )
     else:
         # 尝试使用缓存搜索
@@ -562,6 +675,7 @@ def search_l2_metadata(
                     mood=mood,
                     people=people,
                     query=query,
+                    entry_kind=entry_kind,
                 )
             else:
                 # 缓存为空，回退到文件系统扫描
@@ -576,6 +690,7 @@ def search_l2_metadata(
                     mood=mood,
                     people=people,
                     query=query,
+                    entry_kind=entry_kind,
                 )
         except (IOError, OSError):
             # 缓存不可用，回退到文件系统扫描
@@ -590,6 +705,7 @@ def search_l2_metadata(
                 mood=mood,
                 people=people,
                 query=query,
+                entry_kind=entry_kind,
             )
 
     # 检查是否有过滤条件
@@ -605,6 +721,7 @@ def search_l2_metadata(
             mood,
             people,
             query,
+            entry_kind,
         ]
     )
 
