@@ -387,7 +387,12 @@ def test_profile_name_ambiguity_lists_candidates(isolated_data_dir: Path) -> Non
             "status": "confirmed",
         }
     )
-    save_entity_graph(entities, isolated_data_dir / "entity_graph.yaml")
+    # Write overlapping legacy graph directly: save_entity_graph() now rejects
+    # new primary_name/alias collisions while read paths still handle legacy graphs.
+    (isolated_data_dir / "entity_graph.yaml").write_text(
+        yaml.safe_dump({"entities": entities}, sort_keys=False, allow_unicode=True),
+        encoding="utf-8",
+    )
 
     result = _run_entity_profile(isolated_data_dir, "--name", "Ally")
 

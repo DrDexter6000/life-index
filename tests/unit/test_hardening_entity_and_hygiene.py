@@ -459,23 +459,35 @@ def test_top_level_list_yaml_does_not_crash_tokenizer_or_audit_or_entity_add(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from tools.entity.audit import audit_entity_graph
+    from tools.entity.audit_facade import build_audit_facade
     from tools.lib.chinese_tokenizer import _extract_entity_names
+    from tools.lib.entity_schema import EntityGraphValidationError
 
     monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(tmp_path))
     graph_path = tmp_path / "entity_graph.yaml"
 
-    # 1. Top-level list YAML must not crash _extract_entity_names or audit_entity_graph
+    # 1. Top-level list YAML: tokenizer degrades cleanly; audit raises typed ValueError
+    #    and audit_facade reports red + component_errors["audit"] with zero traceback.
     graph_path.write_text("- id: bad_list\n  primary_name: 列表\n", encoding="utf-8")
     assert _extract_entity_names(graph_path) == []
-    list_audit = audit_entity_graph(graph_path)
-    assert list_audit["summary"]["high"] == 1
-    assert list_audit["issues"][0]["type"] == "schema_issue"
+    with pytest.raises(EntityGraphValidationError):
+        audit_entity_graph(graph_path)
+    list_facade = build_audit_facade(graph_path=graph_path)
+    assert list_facade["success"] is True
+    assert list_facade["data"]["traffic_light"] == "red"
+    assert list_facade["data"]["structural_issue_count"] >= 1
+    assert "audit" in list_facade["data"]["component_errors"]
 
-    # 2. Bad-indent YAML must not crash entity audit
+    # 2. Bad-indent YAML: audit raises typed EntityGraphValidationError (not raw yaml.YAMLError)
+    #    and audit_facade reports red + component_errors["audit"].
     graph_path.write_text("entities:\n  - id: bad\n   primary_name: broken\n", encoding="utf-8")
-    bad_audit = audit_entity_graph(graph_path)
-    assert bad_audit["summary"]["high"] == 1
-    assert bad_audit["issues"][0]["type"] == "schema_issue"
+    with pytest.raises(EntityGraphValidationError):
+        audit_entity_graph(graph_path)
+    bad_facade = build_audit_facade(graph_path=graph_path)
+    assert bad_facade["success"] is True
+    assert bad_facade["data"]["traffic_light"] == "red"
+    assert bad_facade["data"]["structural_issue_count"] >= 1
+    assert "audit" in bad_facade["data"]["component_errors"]
 
     # 3. entity --add rejecting alias conflict must return structured JSON + exit 1 (no traceback)
     from tools.lib.entity_graph import save_entity_graph
