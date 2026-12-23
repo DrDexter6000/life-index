@@ -155,9 +155,7 @@ class TestEntityGraphStatus:
         assert status["entity_count"] == 3
         assert status["suggested_action"]["command"] == "life-index entity audit --json"
 
-    def test_primary_alias_overlap_is_invalid_and_degraded(
-        self, isolated_data_dir: Path
-    ) -> None:
+    def test_primary_alias_overlap_is_invalid_and_degraded(self, isolated_data_dir: Path) -> None:
         import yaml
 
         from tools.lib.entity_graph import check_graph_status

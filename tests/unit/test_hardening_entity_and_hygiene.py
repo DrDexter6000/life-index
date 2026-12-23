@@ -330,12 +330,8 @@ def test_search_isolates_ambiguous_alias_and_preserves_innocent_entities(
         ]
     _write_raw_graph(sandbox, entities)
 
-    _write_journal(
-        sandbox, "life-index_2026-03-01_001.md", people=["苏晴"], body="苏晴工作日记录"
-    )
-    _write_journal(
-        sandbox, "life-index_2026-03-02_002.md", people=["晴晴"], body="晴晴周末散步"
-    )
+    _write_journal(sandbox, "life-index_2026-03-01_001.md", people=["苏晴"], body="苏晴工作日记录")
+    _write_journal(sandbox, "life-index_2026-03-02_002.md", people=["晴晴"], body="晴晴周末散步")
     _write_journal(
         sandbox, "life-index_2026-03-03_003.md", people=["张三"], body="张三专属纯字面记录"
     )
@@ -368,8 +364,7 @@ def test_search_isolates_ambiguous_alias_and_preserves_innocent_entities(
     if overlap_mode == "shared_alias":
         assert diagnostics
         assert any(
-            item["code"] == "ambiguous_alias" and item["label"] == "小李"
-            for item in diagnostics
+            item["code"] == "ambiguous_alias" and item["label"] == "小李" for item in diagnostics
         )
     else:
         # Strict load tolerates historical primary/alias overlap; runtime/canonicalizer isolate.

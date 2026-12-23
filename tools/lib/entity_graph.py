@@ -199,9 +199,7 @@ def check_graph_status(graph_path: Path) -> dict[str, Any]:
 
     try:
         entities = load_entity_graph(graph_path)
-        validate_entity_graph_payload(
-            {"entities": entities}, check_primary_alias_overlap=True
-        )
+        validate_entity_graph_payload({"entities": entities}, check_primary_alias_overlap=True)
     except EntityGraphValidationError as exc:
         result["status"] = "invalid"
         result["entity_count"] = 0

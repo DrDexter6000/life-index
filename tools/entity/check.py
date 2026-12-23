@@ -46,8 +46,7 @@ def _self_anchor_info(entities: list[dict[str, Any]]) -> list[dict[str, str]]:
         for entity in entities
     )
     has_self = any(
-        isinstance(entity.get("attributes"), dict)
-        and entity["attributes"].get("self") is True
+        isinstance(entity.get("attributes"), dict) and entity["attributes"].get("self") is True
         for entity in entities
     )
     if not has_confirmed_human_actor or has_self:
@@ -131,9 +130,7 @@ def run_check(
 
     data = {"entities": []} if raw_data is None else raw_data
     if not isinstance(data, dict):
-        return _invalid_result(
-            f"Entity graph root must be a mapping, got {type(data).__name__}"
-        )
+        return _invalid_result(f"Entity graph root must be a mapping, got {type(data).__name__}")
 
     raw_entities = data.get("entities", [])
     if raw_entities is None:
@@ -178,9 +175,7 @@ def run_check(
 
     entity_ids = {e["id"] for e in entities if isinstance(e.get("id"), str)}
     names_by_id = {
-        e["id"]: e.get("primary_name", "")
-        for e in entities
-        if isinstance(e.get("id"), str)
+        e["id"]: e.get("primary_name", "") for e in entities if isinstance(e.get("id"), str)
     }
 
     # 1. Dangling relationships

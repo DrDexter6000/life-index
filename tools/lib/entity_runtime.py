@@ -473,9 +473,7 @@ def build_runtime_view(graph: list[dict[str, Any]]) -> EntityRuntimeView:
             normalized = key.strip().lower()
             lookup_owners.setdefault(normalized, set()).add(entity["id"])
 
-    ambiguous_lookups = {
-        key for key, owners in lookup_owners.items() if len(owners) > 1
-    }
+    ambiguous_lookups = {key for key, owners in lookup_owners.items() if len(owners) > 1}
 
     for entity, lookup_keys in entity_lookup_keys:
         for key in lookup_keys:

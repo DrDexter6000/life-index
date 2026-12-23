@@ -189,9 +189,7 @@ def _build_canonicalizer(entities: list[dict[str, Any]]) -> FacetCanonicalizer:
 
 def load_facet_canonicalizer(data_dir: Path) -> FacetCanonicalizer:
     try:
-        entities, graph_diagnostics = load_entity_graph_for_search(
-            data_dir / "entity_graph.yaml"
-        )
+        entities, graph_diagnostics = load_entity_graph_for_search(data_dir / "entity_graph.yaml")
     except Exception as exc:
         return _empty_canonicalizer(
             status="disabled",

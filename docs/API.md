@@ -708,7 +708,7 @@ relationships:
 |---------|---------|--------|
 | `no_journal_streak` | 最新 fragment 文件名中的日历日期（`life-index_YYYY-MM-DD_NNN.md`，经日历校验）距今 7+ 天。新鲜度只看文件名日期，不看文件 mtime：`edit`、`fragment note`、`migrate` 或备份/恢复改动 mtime 都不会重置该事件。事件 `data` 携带 `days` 与 `last_journal_date`。**扫描不完整时绝不发出**：读不出/列不出的路径里可能藏着真正最新的日志，从不基于残缺扫描发出自信的"多少天没写"事件 | info |
 | `entity_audit_due` | entity_graph.yaml 30+ 天未修改 | low |
-| `entity_profiles_stale` | `Entities/index.md` 缺失或其 `source_hash` 与当前 `entity_graph.yaml` 不一致；事件给出 `life-index generate-index --entities` | info |
+| `entity_profiles_stale` | 用户已启用 `Entities/` 目录（该目录已存在）但 `Entities/index.md` 缺失或其 `source_hash` 与当前 `entity_graph.yaml` 不一致；事件给出 `life-index generate-index --entities`（从未生成过 `Entities/` 的归档默认不提醒） | info |
 | `schema_migration_available` | 存在旧 schema 版本日志 | info |
 | `index_stale` | 日志比索引更新 | low |
 
