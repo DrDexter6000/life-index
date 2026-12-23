@@ -93,6 +93,9 @@ def main() -> None:
             "(default: 0)"
         ),
     )
+    from ..lib.json_output import add_json_compat_flag
+
+    add_json_compat_flag(parser)
     args = parser.parse_args()
 
     if args.synthesize:

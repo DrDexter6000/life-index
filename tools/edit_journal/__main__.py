@@ -163,6 +163,9 @@ Examples:
     parser.add_argument("--dry-run", action="store_true", help="模拟运行，不实际写入文件")
 
     parser.add_argument("--verbose", action="store_true", help="输出详细日志")
+    from ..lib.json_output import add_json_compat_flag
+
+    add_json_compat_flag(parser)
 
     args = parser.parse_args()
     ensure_dirs()

@@ -41,6 +41,9 @@ Examples:
         required=True,
         help="Month range YYYY-MM..YYYY-MM (inclusive).",
     )
+    from ..lib.json_output import add_json_compat_flag
+
+    add_json_compat_flag(parser)
 
     args = parser.parse_args()
 

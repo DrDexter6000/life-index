@@ -552,3 +552,46 @@ def test_get_display_labels_for_keys_does_not_modify_db_file(
     assert stat_before.st_mtime_ns == stat_after.st_mtime_ns
     assert stat_before.st_size == stat_after.st_size
     assert not (db_path.parent / (db_path.name + "-journal")).exists()
+    assert not (db_path.parent / (db_path.name + "-wal")).exists()
+    assert not (db_path.parent / (db_path.name + "-shm")).exists()
+
+
+def test_clean_fts_snippet_collapses_cjk_digit_spaces_and_keeps_latin_spaces() -> None:
+    assert _clean_fts_snippet("<mark>协议</mark> <mark>2026</mark> 启动") == (
+        "<mark>协议</mark><mark>2026</mark>启动"
+    )
+    assert _clean_fts_snippet("在 2026 年 3 月") == "在2026年3月"
+    assert _clean_fts_snippet("We verified <mark>Claude</mark> <mark>Code</mark> 2026") == (
+        "We verified <mark>Claude</mark> <mark>Code</mark> 2026"
+    )
+
+
+def test_readonly_backlink_query_leaves_no_wal_or_shm_sidecars(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tools.lib.metadata_cache import (
+        init_metadata_cache,
+        query_backlinked_by_items_readonly,
+        query_backlinked_by_readonly,
+    )
+    from tools.lib.paths import get_metadata_db_path
+
+    monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(tmp_path))
+    conn = init_metadata_cache()
+    try:
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    finally:
+        conn.close()
+
+    db_path = get_metadata_db_path()
+    for suffix in ("-wal", "-shm"):
+        db_path.with_name(db_path.name + suffix).unlink(missing_ok=True)
+
+    links, status = query_backlinked_by_readonly(["Journals/2026/03/life-index_2026-03-01_001.md"])
+    assert status == "ok" and links is not None
+    items, status_items = query_backlinked_by_items_readonly(
+        ["Journals/2026/03/life-index_2026-03-01_001.md"]
+    )
+    assert status_items == "ok" and items is not None
+    assert not db_path.with_name(db_path.name + "-wal").exists()
+    assert not db_path.with_name(db_path.name + "-shm").exists()

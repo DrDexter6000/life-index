@@ -107,7 +107,7 @@ def run_timeline(
                             ),
                             "mood": indexable["mood"],
                             "abstract": indexable["abstract"],
-                            "path": str(journal_file.relative_to(_journals_dir.parent)),
+                            "path": journal_file.relative_to(_journals_dir.parent).as_posix(),
                         }
                         entries.append(entry)
             except ValueError:

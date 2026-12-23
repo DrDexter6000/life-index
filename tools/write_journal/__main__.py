@@ -657,7 +657,7 @@ Examples:
     write_parser.add_argument(
         "--auto-index",
         action="store_true",
-        help="写入后自动更新搜索索引（Task 1.2.2）",
+        help="写入后自动更新搜索索引",
     )
     write_parser.add_argument(
         "--compact",

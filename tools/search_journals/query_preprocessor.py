@@ -940,9 +940,13 @@ def _tokenize(text: str) -> list[str]:
 
     # Single CJK string: try jieba if available, else character-level extraction
     try:
+        import logging as _logging
+
         with contextlib.redirect_stdout(sys.stderr):
             import jieba
 
+            if hasattr(jieba, "setLogLevel"):
+                jieba.setLogLevel(_logging.WARNING)
             return [t for t in jieba.cut(text) if t.strip()]
     except ImportError:
         # Fallback: extract 2+ char CJK segments

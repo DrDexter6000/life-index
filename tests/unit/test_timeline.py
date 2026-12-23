@@ -130,6 +130,8 @@ class TestTimeline:
 
         assert result["entries"][0]["abstract"] == "Important abstract"
         assert result["entries"][0]["mood"] == ["focused"]
+        assert result["entries"][0]["path"] == "Journals/2026/01/life-index_2026-01-05_001.md"
+        assert "\\" not in result["entries"][0]["path"]
 
     def test_empty_range_returns_empty(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path

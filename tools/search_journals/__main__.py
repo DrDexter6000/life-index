@@ -624,12 +624,12 @@ Examples:
         "--read-top",
         type=int,
         default=0,
-        help="读取前 N 条结果的完整正文（Task 1.2.3，默认: 0 不读取）",
+        help="读取前 N 条结果的完整正文（默认: 0 不读取）",
     )
     parser.add_argument(
         "--explain",
         action="store_true",
-        help="输出搜索评分详情（Task 2.1）",
+        help="输出搜索评分详情",
     )
     parser.add_argument(
         "--diagnose",
@@ -645,7 +645,7 @@ Examples:
     parser.add_argument(
         "--enable-source-tier",
         action="store_true",
-        help="启用 source-tier 排名加权（gbrain Phase B，默认关闭）",
+        help="启用 source-tier 排名加权（默认关闭）",
     )
     add_json_compat_flag(parser)
 

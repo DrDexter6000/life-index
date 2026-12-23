@@ -52,6 +52,7 @@ def clear_last_fts_error() -> None:
 _CJK_OR_PUNCT_RE = re.compile(
     r"[\u3400-\u9fff\uf900-\ufaff，。！？；：、（）《》【】“”‘’—…·「」『』]"
 )
+_DIGIT_RE = re.compile(r"[0-9]")
 _SNIPPET_TOKEN_RE = re.compile(r"</?mark>|[ \t]+|.", re.DOTALL)
 _HSPACE_ONLY_RE = re.compile(r"^[ \t]+$")
 
@@ -60,7 +61,10 @@ def _clean_fts_snippet(snippet: str | None) -> str:
     """Strip jieba-inserted horizontal spaces between CJK tokens in a snippet.
 
     Tags (``<mark>``/``</mark>``) are transparent when checking the characters
-    flanking a whitespace run; Latin/digit neighbours and newlines are kept.
+    flanking a whitespace run. Spaces between CJK characters (and between CJK
+    and adjacent ASCII digits such as ``2026年`` or ``协议2026启动``) are
+    collapsed, while Latin/Latin, CJK/Latin, and Latin/digit spacing and
+    newlines are preserved.
     """
     if not snippet:
         return ""
@@ -79,7 +83,11 @@ def _clean_fts_snippet(snippet: str | None) -> str:
             right_idx += 1
         left_cjk = left_idx >= 0 and bool(_CJK_OR_PUNCT_RE.match(tokens[left_idx]))
         right_cjk = right_idx < n and bool(_CJK_OR_PUNCT_RE.match(tokens[right_idx]))
-        if not (left_cjk and right_cjk):
+        left_digit = left_idx >= 0 and bool(_DIGIT_RE.match(tokens[left_idx]))
+        right_digit = right_idx < n and bool(_DIGIT_RE.match(tokens[right_idx]))
+        if not (
+            (left_cjk and right_cjk) or (left_cjk and right_digit) or (left_digit and right_cjk)
+        ):
             out.append(tok)
     return "".join(out)
 

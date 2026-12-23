@@ -507,6 +507,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         prog="life-index digest",
         description="Life Index - day digests (Host-Agent narrative over one day's fragments)",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
     life-index digest pending

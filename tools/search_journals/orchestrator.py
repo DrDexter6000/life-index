@@ -590,6 +590,7 @@ class SmartSearchOrchestrator:
                         "title",
                         "display_label",
                         "kind",
+                        "entry_kind",
                         "date",
                         "abstract",
                         "snippet",
@@ -760,6 +761,9 @@ class SmartSearchOrchestrator:
     ) -> dict[str, Any]:
         """Assemble planner provenance, performance, evidence, and stable fields."""
         candidates = search_result["candidates"]
+        from .__main__ import _attach_entry_kind
+
+        _attach_entry_kind({"merged_results": candidates})
         planner_record = build_planner_record_from_stages(planner_stages)
         evidence_data = evidence.data
         if evidence_data is not None:

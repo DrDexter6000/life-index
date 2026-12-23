@@ -315,6 +315,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         prog="life-index fragment",
         description="Life Index - Fragment Tool (store the user's own words)",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
     life-index fragment add --data '{"text":"用户刚说的话","expressed_at":"2026-11-12T15:02:10+01:00"}'

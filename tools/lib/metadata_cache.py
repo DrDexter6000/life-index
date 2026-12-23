@@ -415,7 +415,10 @@ def get_display_labels_for_keys(keys: List[str]) -> Dict[str, str]:
 
     wanted = list(dict.fromkeys(key for key in keys if key))
     labels: Dict[str, str] = {}
-    conn = sqlite3.connect(str(db_path))
+    try:
+        conn = _open_readonly_sqlite(db_path)
+    except (sqlite3.Error, OSError):
+        return labels
     try:
         cursor = conn.cursor()
         for start in range(0, len(wanted), 100):
@@ -468,7 +471,10 @@ def get_entry_kinds_for_keys(keys: List[str]) -> Dict[str, str]:
 
     wanted = list(dict.fromkeys(key for key in keys if key))
     kinds: Dict[str, str] = {}
-    conn = sqlite3.connect(str(db_path))
+    try:
+        conn = _open_readonly_sqlite(db_path)
+    except (sqlite3.Error, OSError):
+        return kinds
     try:
         cursor = conn.cursor()
         for start in range(0, len(wanted), 100):
@@ -857,12 +863,32 @@ def _wanted_backlink_targets(target_paths: Sequence[str]) -> List[str]:
     return list(dict.fromkeys(path for path in target_paths if isinstance(path, str) and path))
 
 
-def _open_backlink_db(db_path: Path) -> sqlite3.Connection:
+def _open_readonly_sqlite(
+    db_path: Path, *, timeout: float = _BACKLINK_QUERY_TIMEOUT_SECONDS
+) -> sqlite3.Connection:
+    """Open an existing SQLite file strictly read-only without creating sidecars.
+
+    A plain ``mode=ro`` open of a WAL database creates empty ``-wal`` / ``-shm``
+    files on disk. When no non-empty WAL exists, opening with ``immutable=1``
+    reads the main database file with zero filesystem side effects; when a
+    non-empty WAL exists, those sidecars already exist and are read normally.
+    """
+    uri_path = db_path.as_posix().replace("%", "%25").replace("?", "%3f").replace("#", "%23")
+    if uri_path.startswith("//"):
+        uri_path = "//" + uri_path
+    wal = db_path.with_name(db_path.name + "-wal")
+    query = "mode=ro"
+    if not wal.exists() or wal.stat().st_size == 0:
+        query += "&immutable=1"
     return sqlite3.connect(
-        f"file:{db_path.as_posix()}?mode=ro",
+        f"file:{uri_path}?{query}",
         uri=True,
-        timeout=_BACKLINK_QUERY_TIMEOUT_SECONDS,
+        timeout=timeout,
     )
+
+
+def _open_backlink_db(db_path: Path) -> sqlite3.Connection:
+    return _open_readonly_sqlite(db_path, timeout=_BACKLINK_QUERY_TIMEOUT_SECONDS)
 
 
 def _select_backlinks(conn: sqlite3.Connection, wanted: List[str]) -> Dict[str, List[str]]:
