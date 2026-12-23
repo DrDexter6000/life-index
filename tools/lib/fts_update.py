@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 
 _REBUILD_MARKER_NAME = ".rebuilding"
 
-from .chinese_tokenizer import segment_for_fts
+from .chinese_tokenizer import segment_for_fts, segment_for_fts_lossless
 from .fragment_notes import original_and_note_texts
 from .frontmatter import (
     empty_indexable_metadata,
@@ -124,12 +124,13 @@ def _parse_content(
         )
 
         # MD3: Only segment title + content for FTS; metadata columns stay raw.
+        # The body column is lossless (snippets are cut from it).
         # file_hash is computed from the same bytes the row content came from.
         # R11 fix: 'title' stores raw original text (for display),
         # 'title_segmented' stores jieba tokens (for FTS matching).
         raw_title = indexable["title"]
         segmented_title = segment_for_fts(raw_title, mode="index")
-        segmented_content = segment_for_fts(index_text, mode="index")
+        segmented_content = segment_for_fts_lossless(index_text)
 
         return {
             "path": path_fields["rel_path"],
@@ -179,7 +180,7 @@ def _raw_document(
         "path": path_fields["rel_path"],
         "title": "",
         "title_segmented": "",
-        "content": segment_for_fts(content, mode="index"),
+        "content": segment_for_fts_lossless(content),
         "date": indexable_date(empty_indexable_metadata(), file_path),
         "location": "",
         "weather": "",

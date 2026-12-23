@@ -897,6 +897,12 @@ def _format_mapping_entry(key: Any, value: Any, indent: str) -> List[str]:
     return [f"{indent}{rendered_key}: {_format_block_scalar(value)}"]
 
 
+def _first_non_blank_line(text: str) -> str:
+    """The first line holding anything but whitespace (CRLF read as LF)."""
+    lines = text.replace("\r\n", "\n").split("\n")
+    return next((line for line in lines if line.strip()), "")
+
+
 def format_journal_content(data: Dict[str, Any]) -> str:
     """
     格式化完整日志内容（frontmatter + 正文）
@@ -912,14 +918,15 @@ def format_journal_content(data: Dict[str, Any]) -> str:
 
     lines = []
 
-    # 标题
     title = data.get("title", "")
-    if title:
+    content = data.get("content", "")
+
+    # 标题：正文首个非空行与 "# {title}" 逐字一致时，不再重复生成这一行
+    if title and not (content and _first_non_blank_line(content) == f"# {title}"):
         lines.append(f"# {title}")
         lines.append("")
 
-    # 正文（100% 保留用户原始内容，不做标题去重）
-    content = data.get("content", "")
+    # 正文（100% 保留用户原始内容，一字不改）
     if content:
         lines.append(content)
         lines.append("")

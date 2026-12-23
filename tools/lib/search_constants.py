@@ -76,7 +76,8 @@ ADR-011: Tokenizer version for index freshness detection
 A TOKENIZER_VERSION integer is stored alongside the FTS index. When the
 Chinese tokenizer (jieba) configuration changes, bumping this version
 triggers an automatic full rebuild so that index tokens stay consistent
-with query-time segmentation.
+with query-time segmentation. The same applies when the stored form of the
+indexed text changes (v3: lossless body column, word boundaries as U+001F).
 
 ADR-012: Entity hint ranking bonus=6
 ------------------------------------
@@ -221,9 +222,17 @@ BM25_RELEVANCE_MULTIPLIER: int = 5
 # =============================================================================
 
 # ADR-011: Tokenizer version for index freshness detection
-# v1 = no segmentation (pre-jieba), v2 = jieba Chinese segmentation
+# v1 = no segmentation (pre-jieba), v2 = jieba Chinese segmentation,
+# v3 = lossless body column (original characters + invisible word boundaries)
 # When this value changes, index must be rebuilt automatically.
-TOKENIZER_VERSION: int = 2
+TOKENIZER_VERSION: int = 3
+
+# First TOKENIZER_VERSION whose body column keeps the original text.
+FTS_LOSSLESS_TOKENIZER_VERSION: int = 3
+
+# Invisible word boundary in the body column. FTS5 unicode61 treats this control
+# character as a token separator; removing it restores the original text.
+FTS_WORD_BOUNDARY: str = "\x1f"
 
 
 # =============================================================================
@@ -577,6 +586,8 @@ __all__ = [
     "BM25_RELEVANCE_MULTIPLIER",
     # Tokenizer
     "TOKENIZER_VERSION",
+    "FTS_LOSSLESS_TOKENIZER_VERSION",
+    "FTS_WORD_BOUNDARY",
     # Confidence Thresholds
     "CONFIDENCE_HIGH_FTS",
     "CONFIDENCE_HIGH_SEMANTIC",

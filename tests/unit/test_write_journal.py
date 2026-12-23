@@ -158,20 +158,33 @@ class TestFormatFrontmatter:
         assert 'title: "' in result
 
     def test_format_content_preserves_duplicate_markdown_title_line(self):
-        """After content-preservation fix, even if content starts with '# title',
-        the line is kept — we no longer do title dedup."""
+        """A first line identical to '# title' is the heading: it appears once
+        and the content is written exactly as the user sent it."""
+        content = "# 今天状态不错\n\n正文第一段\n正文第二段"
         data = {
             "date": "2026-03-10",
             "title": "今天状态不错",
-            "content": "# 今天状态不错\n\n正文第一段\n正文第二段",
+            "content": content,
         }
 
         result = format_content(data)
 
-        # Both the frontmatter title line AND the content's first line should be present
-        assert result.count("# 今天状态不错") == 2
-        assert "正文第一段" in result
-        assert "正文第二段" in result
+        assert result.count("# 今天状态不错") == 1
+        assert result.endswith(f"---\n\n\n{content}\n")
+
+    @pytest.mark.parametrize(
+        "first_line",
+        ["## 今天状态不错", "# 今天状态不错 副标题", "今天状态不错"],
+    )
+    def test_format_content_keeps_heading_for_inexact_first_line(self, first_line):
+        content = f"{first_line}\n\n正文第一段"
+        data = {"date": "2026-03-10", "title": "今天状态不错", "content": content}
+
+        result = format_content(data)
+
+        # The generated heading plus the untouched user line.
+        assert result.count("今天状态不错\n") + result.count("今天状态不错 副标题\n") == 2
+        assert result.endswith(f"---\n\n\n# 今天状态不错\n\n{content}\n")
 
     def test_format_content_keeps_non_duplicate_first_line(self):
         data = {

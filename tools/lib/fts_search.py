@@ -29,8 +29,10 @@ _last_fts_error: str | None = None
 
 from .search_constants import (
     FTS_LIMIT,
+    FTS_LOSSLESS_TOKENIZER_VERSION,
     FTS_MIN_RELEVANCE,
     FTS_SNIPPET_TOKENS,
+    FTS_WORD_BOUNDARY,
     HIGH_FREQUENCY_MIN_RELEVANCE,
     HIGH_FREQUENCY_TERMS,
     BM25_RELEVANCE_BASE,
@@ -58,16 +60,21 @@ _HSPACE_ONLY_RE = re.compile(r"^[ \t]+$")
 
 
 def _clean_fts_snippet(snippet: str | None) -> str:
-    """Strip jieba-inserted horizontal spaces between CJK tokens in a snippet.
+    """Restore the user's text from a snippet of the indexed body column.
 
-    Tags (``<mark>``/``</mark>``) are transparent when checking the characters
-    flanking a whitespace run. Spaces between CJK characters (and between CJK
-    and adjacent ASCII digits such as ``2026年`` or ``协议2026启动``) are
-    collapsed, while Latin/Latin, CJK/Latin, and Latin/digit spacing and
-    newlines are preserved.
+    A snippet carrying ``FTS_WORD_BOUNDARY`` comes from the lossless column:
+    removing the boundaries restores it exactly. Otherwise it is treated as the
+    old space-joined form and jieba-inserted horizontal spaces between CJK
+    tokens are stripped. Tags (``<mark>``/``</mark>``) are transparent when
+    checking the characters flanking a whitespace run. Spaces between CJK
+    characters (and between CJK and adjacent ASCII digits such as ``2026年`` or
+    ``协议2026启动``) are collapsed, while Latin/Latin, CJK/Latin, and
+    Latin/digit spacing and newlines are preserved.
     """
     if not snippet:
         return ""
+    if FTS_WORD_BOUNDARY in snippet:
+        return snippet.replace(FTS_WORD_BOUNDARY, "")
     tokens = _SNIPPET_TOKEN_RE.findall(snippet)
     n = len(tokens)
     out: list[str] = []
@@ -90,6 +97,33 @@ def _clean_fts_snippet(snippet: str | None) -> str:
         ):
             out.append(tok)
     return "".join(out)
+
+
+def _present_snippet(
+    snippet: str | None, indexed_content: str | None, *, lossless_index: bool = False
+) -> str:
+    """Render one row's snippet, deciding by the whole row, not just the window.
+
+    A window of a lossless row may hold no boundary at all, yet every space in
+    it is the user's; the space-stripping compatibility path must not touch it.
+    """
+    if lossless_index or FTS_WORD_BOUNDARY in (indexed_content or ""):
+        return (snippet or "").replace(FTS_WORD_BOUNDARY, "")
+    return _clean_fts_snippet(snippet)
+
+
+def _index_is_lossless(conn: sqlite3.Connection) -> bool:
+    """Whether the whole index was built with the lossless body column.
+
+    Covers rows that needed no boundary mark at all. An unknown version reads
+    as False; such rows are then judged one by one.
+    """
+    try:
+        sql = "SELECT value FROM index_meta WHERE key = 'tokenizer_version'"
+        row = conn.execute(sql).fetchone()
+        return row is not None and int(row[0]) >= FTS_LOSSLESS_TOKENIZER_VERSION
+    except (sqlite3.Error, TypeError, ValueError):
+        return False
 
 
 @dataclass
@@ -470,6 +504,7 @@ def search_fts(
                 SELECT path, title, date, location, weather, topic, project, tags, mood, people,
                        snippet(journals, 3, '<mark>', '</mark>', '...', ?) as snippet,
                        bm25(journals, 1.0, 1.0, 1.0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5) as rank
+                       , content
                 FROM journals
                 WHERE journals MATCH ?
             """
@@ -494,10 +529,12 @@ def search_fts(
 
             cursor.execute(sql, params)
             rows = cursor.fetchall()
+            lossless_index = bool(rows) and _index_is_lossless(conn)
 
             for row in rows:
                 # BM25 分数转换为匹配度百分比（分数越低越相关）
                 # 典型 BM25 分数范围：-10 到 10，负数表示高度相关
+                indexed_content = (row[12] or "") if len(row) > 12 else ""
                 bm25_score = row[11] if row[11] is not None else 0
                 # 转换公式：将 BM25 分数映射到 0-100 的匹配度
                 # 见 search_constants.py ADR-009
@@ -523,10 +560,15 @@ def search_fts(
                         "tags": _parse_json_field(row[7]) if row[7] else [],
                         "mood": _parse_json_field(row[8]) if row[8] else [],
                         "people": _parse_json_field(row[9]) if row[9] else [],
-                        "snippet": _clean_fts_snippet(row[10]),
+                        "snippet": _present_snippet(
+                            row[10], indexed_content, lossless_index=lossless_index
+                        ),
                         "bm25_score": bm25_score,
                         "relevance": relevance,
                         "source": "fts",
+                        # Internal: full indexed body for match accounting.
+                        # Callers must never put it into user-facing output.
+                        **({"_indexed_content": indexed_content} if indexed_content else {}),
                     }
                 )
 
@@ -545,7 +587,8 @@ def search_fts(
             sql = """
                 SELECT path, title, date, location, weather, topic, project, tags,
                        snippet(journals, 3, '<mark>', '</mark>', '...', ?) as snippet,
-                       bm25(journals, 1.0, 1.0, 1.0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5) as rank
+                       bm25(journals, 1.0, 1.0, 1.0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5) as rank,
+                       content
                 FROM journals
                 WHERE journals MATCH ?
             """
@@ -582,24 +625,26 @@ def search_fts(
                 if relevance < effective_min_relevance:
                     continue
 
-                results.append(
-                    {
-                        "path": row[0],
-                        "title": row[1],
-                        "date": row[2],
-                        "location": row[3] or "",
-                        "weather": row[4] or "",
-                        "topic": _parse_json_field(row[5]) if row[5] else [],
-                        "project": row[6] or "",
-                        "tags": _parse_json_field(row[7]) if row[7] else [],
-                        "mood": [],
-                        "people": [],
-                        "snippet": _clean_fts_snippet(row[8]),
-                        "bm25_score": bm25_score,
-                        "relevance": relevance,
-                        "source": "fts",
-                    }
-                )
+                indexed_content = (row[10] or "") if len(row) > 10 else ""
+                item = {
+                    "path": row[0],
+                    "title": row[1],
+                    "date": row[2],
+                    "location": row[3] or "",
+                    "weather": row[4] or "",
+                    "topic": _parse_json_field(row[5]) if row[5] else [],
+                    "project": row[6] or "",
+                    "tags": _parse_json_field(row[7]) if row[7] else [],
+                    "mood": [],
+                    "people": [],
+                    "snippet": _present_snippet(row[8], indexed_content),
+                    "bm25_score": bm25_score,
+                    "relevance": relevance,
+                    "source": "fts",
+                }
+                if indexed_content:
+                    item["_indexed_content"] = indexed_content
+                results.append(item)
         except sqlite3.Error as e:
             _last_fts_error = str(e)
             logger.error("FTS primary query failed: %s", e)

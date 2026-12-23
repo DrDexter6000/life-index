@@ -20,6 +20,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import importlib
+import itertools
 import logging
 import re
 import sys
@@ -30,6 +31,8 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+
+from .search_constants import FTS_WORD_BOUNDARY
 
 _jieba_initialized = False
 _jieba_module: Any | None = None
@@ -402,6 +405,44 @@ def segment_for_fts(text: str, mode: str = "index") -> str:
     return " ".join(tokens)
 
 
+def _needs_word_boundary(left: str, right: str) -> bool:
+    """Whether a CJK/non-CJK transition needs an explicit word boundary.
+
+    Whitespace and punctuation already separate FTS5 tokens. Anything else
+    (letters, digits, and also emoji or marks that SQLite's Unicode tables may
+    treat as token characters) can be glued to the neighbouring CJK word.
+    """
+    return not any(
+        char.isspace() or unicodedata.category(char).startswith("P") for char in (left, right)
+    )
+
+
+def segment_for_fts_lossless(text: str) -> str:
+    """Segment text for the FTS body column without losing a character.
+
+    Unlike :func:`segment_for_fts`, every character of ``text`` is kept as
+    written (punctuation, spaces, newlines). jieba word boundaries, and the
+    CJK/non-CJK transitions that would otherwise fuse two tokens, are marked
+    with the invisible ``FTS_WORD_BOUNDARY``; removing it returns ``text``.
+    CJK runs are cut exactly as in index mode, so the tokens stay the same.
+    """
+    if not text:
+        return ""
+
+    load_entity_dict()
+
+    pieces: list[str] = []
+    for run_is_cjk, run in itertools.groupby(text, key=is_cjk):
+        segment = "".join(run)
+        if pieces and _needs_word_boundary(pieces[-1][-1], segment[0]):
+            pieces.append(FTS_WORD_BOUNDARY)
+        if run_is_cjk:
+            segment = FTS_WORD_BOUNDARY.join(_ensure_jieba_initialized().cut(segment))
+        pieces.append(segment)
+
+    return "".join(pieces)
+
+
 def reset_tokenizer_state() -> None:
     """Reset internal state for testing purposes."""
     global _jieba_initialized, _jieba_module, _entity_dict_loaded, _entity_dict_hash
@@ -488,6 +529,7 @@ __all__ = [
     "is_cjk",
     "normalize_query",
     "segment_for_fts",
+    "segment_for_fts_lossless",
     "_process_text",
     "load_entity_dict",
     "get_dict_hash",

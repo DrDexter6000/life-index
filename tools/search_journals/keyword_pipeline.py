@@ -12,6 +12,7 @@ import math
 import re
 import sqlite3
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,7 @@ from ..lib.search_constants import (
     FTS_FALLBACK_THRESHOLD,
     FTS_MAX_RETRIEVAL_BOUND,
     FTS_MIN_RELEVANCE,
+    FTS_WORD_BOUNDARY,
     KEYWORD_TOKEN_HIT_RATIO,
 )
 
@@ -611,7 +613,7 @@ def _merge_fts_results(
 
 def _count_distinct_token_hits(text: str, tokens: list[str]) -> int:
     """Count how many distinct tokens appear in the text (case-insensitive)."""
-    text_lower = text.lower()
+    text_lower = text.replace(FTS_WORD_BOUNDARY, " ").lower()
     count = 0
     for token in set(tokens):
         if token.lower() in text_lower:
@@ -658,26 +660,45 @@ def _literal_query_forms(raw_query: str, segmented_query: str) -> list[str]:
 
 
 def _compact_literal_text(text: str) -> str:
-    """Lower-case text with the snippet's marks and the tokenizer's spaces removed.
+    """Lower-case text without snippet marks, whitespace or punctuation.
 
-    The index stores CJK text as space-separated tokens; dropping those spaces
-    recovers the characters the user wrote, so the raw query can be compared
-    with the raw text regardless of how each side was tokenized.
+    Whitespace includes the index's U+001F word boundary (and the spaces of an
+    older index), so the raw query can be compared with the raw text however
+    each side was tokenized; punctuation is dropped so that words written as
+    ``甲：《乙》`` literally contain the query ``甲乙``.
     """
     for tag in _FTS_MARK_TAGS:
         text = text.replace(tag, "")
-    return "".join(text.lower().split())
+    return "".join(
+        char
+        for char in text.lower()
+        if not (char.isspace() or unicodedata.category(char).startswith("P"))
+    )
+
+
+def _item_match_text(item: dict[str, Any]) -> str:
+    """Title plus the full indexed body; the snippet when the body is unknown.
+
+    The snippet is a display window: judging hits by it would drop an entry
+    whose matching words sit far apart.
+    """
+    body = item.get("_indexed_content")
+    if body is None:
+        body = item.get("snippet", "")
+    return f"{item.get('title', '')}\n{body}"
 
 
 def _contains_literal_query(item: dict[str, Any], forms: list[str]) -> bool:
     """Whether the result's title or indexed text literally contains the query."""
-    haystack = f"{item.get('title', '')}\n{item.get('snippet', '')}"
+    haystack = _item_match_text(item)
     text = haystack.lower()
     compact_text = _compact_literal_text(haystack)
     for form in forms:
         if form in text:
             return True
-        if _compact_literal_text(form) in compact_text:
+        compact_form = _compact_literal_text(form)
+        # A punctuation-only form compacts to "", which every text contains.
+        if compact_form and compact_form in compact_text:
             return True
     return False
 
@@ -945,19 +966,21 @@ def run_keyword_pipeline(
                         if required_hits > 0 and non_stop_tokens:
                             before_count = len(l3_results)
                             filtered = []
-                            for item in l3_results:
-                                searchable = " ".join(
-                                    [
-                                        str(item.get("title", "")),
-                                        str(item.get("snippet", "")),
-                                    ]
-                                ).lower()
-                                hits = _count_distinct_token_hits(searchable, non_stop_tokens)
+                            for item, fts_row in zip(l3_results, fts_results):
+                                # The full body is attached to this throwaway
+                                # copy only, so it can never reach the output.
+                                matchable = {
+                                    **item,
+                                    "_indexed_content": fts_row.get("_indexed_content"),
+                                }
+                                hits = _count_distinct_token_hits(
+                                    _item_match_text(matchable), non_stop_tokens
+                                )
                                 # A candidate whose title or indexed text contains the
                                 # whole query is a literal match: the token-hit floor
                                 # must never drop it (CHARTER §1.11).
                                 if hits >= required_hits or _contains_literal_query(
-                                    item, literal_forms
+                                    matchable, literal_forms
                                 ):
                                     filtered.append(item)
                                 else:
