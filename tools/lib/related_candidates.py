@@ -42,6 +42,7 @@ from typing import Any, Iterable
 
 from .chinese_tokenizer import is_cjk, segment_for_fts
 from .path_contract import normalize_candidate_rel_path
+from .paths import get_user_data_dir
 from .search_constants import (
     RELATED_CLOSE_IN_TIME_MAX_DAYS,
     RELATED_CLOSE_IN_TIME_MAX_SCORE,
@@ -244,17 +245,16 @@ def _lexical_overlap_score(
     return min(score, RELATED_LEXICAL_TOTAL_CAP), hits
 
 
-def _normalized_rel_path_set(values: Iterable[Any]) -> set[str]:
-    """Comparison keys in the one normalized contract form (``Journals/...``).
+def _normalized_rel_path_set(values: Iterable[Any], *, base_dir: Path | None = None) -> set[str]:
+    """Comparison keys in the one normalized contract form.
 
-    Exclusion sets and stored ``related_entries`` may carry absolute paths
-    from an older root; normalizing them here keeps the comparisons aligned
-    with the normalized candidate ``rel_path`` values, so self-exclusion and
-    already-linked/excluded dropping never miss a match.
+    Same-root absolute paths normalize against ``base_dir`` so self-exclusion
+    and already-linked/excluded dropping stay aligned with candidate
+    ``rel_path`` values; foreign-root absolute paths fail closed.
     """
     normalized: set[str] = set()
     for value in values:
-        rel_path = normalize_candidate_rel_path(str(value or ""))
+        rel_path = normalize_candidate_rel_path(str(value or ""), base_dir=base_dir)
         if rel_path:
             normalized.add(rel_path)
     return normalized
@@ -266,6 +266,7 @@ def suggest_related_entries(
     *,
     max_candidates: int = RELATED_DEFAULT_MAX_CANDIDATES,
     excluded_rel_paths: Iterable[str] | None = None,
+    base_dir: Path | None = None,
 ) -> list[dict[str, Any]]:
     """Score ``entries`` against ``current_entry`` and return the best candidates.
 
@@ -277,14 +278,19 @@ def suggest_related_entries(
 
     Every emitted ``rel_path`` is the normalized data-relative POSIX form
     (``Journals/...``): candidate rows whose stored path is an absolute path
-    from a differently cased drive or an older root are re-anchored on their
-    ``Journals/`` boundary, never leaked into the JSON envelope.
+    are accepted only when proved inside ``base_dir`` (defaulting to the
+    active user data directory) and fail closed otherwise — never guessed by
+    slicing ``/Journals/`` and never leaked as host absolute paths.
     """
-    excluded = _normalized_rel_path_set(excluded_rel_paths or [])
+    effective_base_dir = get_user_data_dir() if base_dir is None else base_dir
+    excluded = _normalized_rel_path_set(excluded_rel_paths or [], base_dir=effective_base_dir)
     current_rel_path = normalize_candidate_rel_path(
-        str(current_entry.get("rel_path") or current_entry.get("path") or "")
+        str(current_entry.get("rel_path") or current_entry.get("path") or ""),
+        base_dir=effective_base_dir,
     )
-    existing_relations = _normalized_rel_path_set(_to_list(current_entry.get("related_entries")))
+    existing_relations = _normalized_rel_path_set(
+        _to_list(current_entry.get("related_entries")), base_dir=effective_base_dir
+    )
     current_people = set(_to_list(current_entry.get("people")))
     current_topics = set(_to_list(current_entry.get("topic")))
     current_tags_raw = _to_list(current_entry.get("tags"))
@@ -308,7 +314,8 @@ def suggest_related_entries(
     scored: list[tuple[int, int, int, str, dict[str, Any]]] = []
     for entry in entries:
         rel_path = normalize_candidate_rel_path(
-            str(entry.get("rel_path") or entry.get("path") or "")
+            str(entry.get("rel_path") or entry.get("path") or ""),
+            base_dir=effective_base_dir,
         )
         if not rel_path:
             continue

@@ -97,30 +97,43 @@ def _looks_absolute(text: str) -> bool:
     return len(text) >= 2 and text[1] == ":" and text[0].isalpha()
 
 
-def normalize_candidate_rel_path(value: Path | str) -> str:
+def normalize_candidate_rel_path(value: Path | str, *, base_dir: Path | None = None) -> str:
     """The contract-facing data-relative POSIX ``rel_path`` of one candidate value.
 
-    Cache rows and stored ``related_entries`` may still carry absolute paths
-    written under an older data root or a differently cased drive letter
-    (``D:/data/Journals/...``, ``/Users/me/Life-Index/Journals/...``). The
-    candidates JSON contract only ever exposes data-relative POSIX paths
-    (``Journals/YYYY/MM/...``), so an absolute tail is re-anchored on its
-    ``/Journals/`` boundary and a relative value passes through
-    slash-normalized. An absolute value without any ``Journals/`` boundary has
-    no contract-facing form and normalizes to ``""`` — callers drop such a
-    candidate rather than leak a host path into the JSON envelope.
+    The candidates JSON contract only ever exposes data-relative POSIX paths
+    (such as ``Journals/YYYY/MM/...``):
+
+    - A relative path passes through slash-normalized (rejecting ``..``
+      traversal segments).
+    - A host absolute path is accepted **only** when ``base_dir`` is provided
+      and ``safe_relative_path(Path(value), base_dir)`` proves common-root
+      containment (including ``normcase`` and ``resolve()`` normalization for
+      Windows drive-letter case drift and relative ``LIFE_INDEX_DATA_DIR``).
+    - Any absolute path that cannot be proved under ``base_dir`` (e.g. a stale
+      cache row from a relocated old archive root) fails closed to ``""`` —
+      callers drop it rather than guess by slicing ``/Journals/`` or leak a
+      host absolute path.
     """
-    text = _normalize_slashes(str(value)).strip()
+    raw = str(value).strip()
+    text = _normalize_slashes(raw)
     while "//" in text:
         text = text.replace("//", "/")
-    if not text:
+    while text.startswith("./"):
+        text = text[2:]
+    if not text or text == ".":
         return ""
-    boundary = text.find("/Journals/")
-    if boundary != -1:
-        return text[boundary + 1 :]
-    if text.startswith("Journals/"):
-        return text
     if _looks_absolute(text):
+        if base_dir is None:
+            return ""
+        rel = safe_relative_path(Path(raw), base_dir)
+        while "//" in rel:
+            rel = rel.replace("//", "/")
+        while rel.startswith("./"):
+            rel = rel[2:]
+        if not rel or rel == "." or _looks_absolute(rel) or ".." in rel.split("/"):
+            return ""
+        return rel
+    if ".." in text.split("/"):
         return ""
     return text
 

@@ -454,66 +454,83 @@ def test_root_tag_overlap_excludes_exactly_matched_tags() -> None:
 
 
 # ---------------------------------------------------------------------------
-# P0-2: absolute host paths from old roots / case-drifted drives never leak
+# P0-2: fail-closed common-root path contract (same-root normalizes, foreign drops)
 # ---------------------------------------------------------------------------
 
 
-def test_absolute_candidate_rows_are_re_anchored_to_journals_relative() -> None:
-    """Old-root absolute candidate rows emit contract ``Journals/...`` rel paths."""
+def test_same_root_absolute_candidate_rows_normalize_and_foreign_rows_drop(
+    tmp_path, monkeypatch
+) -> None:
+    """Same-root absolute paths normalize to ``Journals/...``; foreign roots fail closed."""
+    monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(tmp_path))
+    same_slash = (tmp_path / "Journals" / "2026" / "02" / "same-slash.md").as_posix()
+    same_native = str(tmp_path / "Journals" / "2026" / "03" / "same-native.md")
     current = _journal("Journals/2026/04/current.md", "2026-04-20", tags=["shared"])
     entries = [
+        # Foreign relocated archive root (even though it contains /Journals/) MUST drop!
         _journal(
-            "/Users/me/Life-Index/Journals/2026/01/old-root.md",
+            "/Users/me/Old-Archive/Journals/2026/01/foreign-old-root.md",
             "2026-01-05",
             tags=["shared"],
         ),
-        _journal("D:/data/Journals/2026/02/win-drive.md", "2026-02-10", tags=["shared"]),
-        _journal("D:\\data\\Journals\\2026\\03\\backslash.md", "2026-03-10", tags=["shared"]),
+        _journal(same_slash, "2026-02-10", tags=["shared"]),
+        _journal(same_native, "2026-03-10", tags=["shared"]),
     ]
 
     candidates = suggest_related_entries(current, entries, max_candidates=5)
 
     assert {candidate["rel_path"] for candidate in candidates} == {
-        "Journals/2026/01/old-root.md",
-        "Journals/2026/02/win-drive.md",
-        "Journals/2026/03/backslash.md",
+        "Journals/2026/02/same-slash.md",
+        "Journals/2026/03/same-native.md",
     }
     for candidate in candidates:
         assert candidate["rel_path"].startswith("Journals/")
-        assert "://" not in candidate["rel_path"]
         assert "\\" not in candidate["rel_path"]
 
 
-def test_absolute_candidate_without_journals_boundary_is_dropped() -> None:
-    """A host absolute path with no ``Journals/`` boundary has no contract form."""
+def test_absolute_candidate_without_common_root_is_dropped(tmp_path, monkeypatch) -> None:
+    """Any host absolute path outside current data_dir fails closed and is dropped."""
+    monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(tmp_path))
     current = _journal("Journals/2026/04/current.md", "2026-04-20", tags=["shared"])
     leaked = _journal("C:/notes/archive/2026/leaked.md", "2026-04-01", tags=["shared"])
+    foreign_journals = _journal(
+        "C:/other-root/Journals/2026/04/foreign.md", "2026-04-02", tags=["shared"]
+    )
     kept = _journal("Journals/2026/04/kept.md", "2026-04-01", tags=["shared"])
 
-    candidates = suggest_related_entries(current, [leaked, kept], max_candidates=5)
+    candidates = suggest_related_entries(
+        current, [leaked, foreign_journals, kept], max_candidates=5
+    )
 
     assert [candidate["rel_path"] for candidate in candidates] == ["Journals/2026/04/kept.md"]
 
 
-def test_absolute_current_path_self_excludes_normalized_candidate() -> None:
-    """The current entry written under an old root still self-excludes: the
-    comparison happens in the one normalized ``Journals/...`` form."""
-    current = _journal("C:/Data/Journals/2026/04/current.md", "2026-04-20", tags=["shared"])
+def test_same_root_absolute_current_path_self_excludes_normalized_candidate(
+    tmp_path, monkeypatch
+) -> None:
+    """A same-root absolute current path still self-excludes against its relative form."""
+    monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(tmp_path))
+    current = _journal(
+        str(tmp_path / "Journals" / "2026" / "04" / "current.md"),
+        "2026-04-20",
+        tags=["shared"],
+    )
     same_file = _journal("Journals/2026/04/current.md", "2026-04-20", tags=["shared"])
 
     assert suggest_related_entries(current, [same_file], max_candidates=5) == []
 
 
-def test_absolute_existing_relation_and_exclusion_normalize_for_comparison() -> None:
+def test_same_root_absolute_existing_relation_and_exclusion_normalize(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(tmp_path))
     current = _journal(
         "Journals/2026/04/current.md",
         "2026-04-20",
         tags=["shared"],
-        related_entries=["D:/data/Journals/2026/01/already-linked.md"],
+        related_entries=[str(tmp_path / "Journals" / "2026" / "01" / "already-linked.md")],
     )
-    already_linked = _journal(
-        "Journals/2026/01/already-linked.md", "2026-01-05", tags=["shared"]
-    )
+    already_linked = _journal("Journals/2026/01/already-linked.md", "2026-01-05", tags=["shared"])
     excluded = _journal("Journals/2026/02/excluded.md", "2026-02-10", tags=["shared"])
     kept = _journal("Journals/2026/03/kept.md", "2026-03-10", tags=["shared"])
 
@@ -521,30 +538,32 @@ def test_absolute_existing_relation_and_exclusion_normalize_for_comparison() -> 
         current,
         [already_linked, excluded, kept],
         max_candidates=5,
-        excluded_rel_paths=["D:/data/Journals/2026/02/excluded.md"],
+        excluded_rel_paths=[str(tmp_path / "Journals" / "2026" / "02" / "excluded.md")],
     )
 
     assert [candidate["rel_path"] for candidate in candidates] == ["Journals/2026/03/kept.md"]
 
 
-def test_build_related_candidate_pool_reanchors_absolute_cache_rows(tmp_path, monkeypatch) -> None:
-    """The unified pool exit carries only normalized relative rel_paths.
-
-    Run against a ``tmp_path`` sandbox: the pool assembly walks the sandbox's
-    (empty) ``Journals/`` archive and passes caller-supplied metadata rows
-    through the normalization exit, so a cache row written under an old root
-    or a differently cased drive never leaks a host path.
-    """
+def test_build_related_candidate_pool_normalizes_same_root_and_drops_foreign_rows(
+    tmp_path, monkeypatch
+) -> None:
+    """The unified pool exit normalizes same-root rows (even with relative LIFE_INDEX_DATA_DIR)
+    and drops foreign relocated-archive rows fail-closed."""
     from tools.digest import candidates as digest_candidates
 
-    monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(tmp_path))
-    (tmp_path / "Journals" / "2026" / "01").mkdir(parents=True)
+    # Use a relative LIFE_INDEX_DATA_DIR (via monkeypatch.chdir) to exercise
+    # resolve()-based common-root normalization against absolute cache rows.
+    archive_dir = tmp_path / "my-archive"
+    (archive_dir / "Journals" / "2026" / "01").mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("LIFE_INDEX_DATA_DIR", "my-archive")
 
+    same_root_row = str((archive_dir / "Journals" / "2026" / "01" / "same-root.md").resolve())
     metadata_entries = [
         {
-            "rel_path": "/Users/me/Life-Index/Journals/2026/01/old-root.md",
+            "rel_path": "/Users/me/Old-Archive/Journals/2026/01/foreign-old-root.md",
             "date": "2026-01-05",
-            "title": "Old root row",
+            "title": "Foreign old root row",
             "abstract": "",
             "topic": [],
             "people": [],
@@ -554,9 +573,9 @@ def test_build_related_candidate_pool_reanchors_absolute_cache_rows(tmp_path, mo
             "entry_kind": "journal",
         },
         {
-            "rel_path": "D:\\data\\Journals\\2026\\02\\win-row.md",
+            "rel_path": same_root_row,
             "date": "2026-02-10",
-            "title": "Windows drive row",
+            "title": "Same root absolute row",
             "abstract": "",
             "topic": [],
             "people": [],
@@ -568,7 +587,7 @@ def test_build_related_candidate_pool_reanchors_absolute_cache_rows(tmp_path, mo
         {
             "rel_path": "C:/somewhere/elsewhere.md",
             "date": "2026-03-10",
-            "title": "Unanchorable absolute row",
+            "title": "Foreign non-journal row",
             "abstract": "",
             "topic": [],
             "people": [],
@@ -583,8 +602,5 @@ def test_build_related_candidate_pool_reanchors_absolute_cache_rows(tmp_path, mo
         metadata_entries=metadata_entries
     )
 
-    assert [entry["rel_path"] for entry in pool] == [
-        "Journals/2026/01/old-root.md",
-        "Journals/2026/02/win-row.md",
-    ]
-    assert diagnostics["pool_counts"]["journals"] == 2
+    assert [entry["rel_path"] for entry in pool] == ["Journals/2026/01/same-root.md"]
+    assert diagnostics["pool_counts"]["journals"] == 1
