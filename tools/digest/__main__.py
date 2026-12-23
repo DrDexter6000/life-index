@@ -3,9 +3,10 @@
 
 Subcommands: ``pending`` (read-only work list), ``prepare`` (read-only
 snapshot of one day), ``write`` (publish the day's digest), ``show``
-(read-only: serve a stored digest or one stored earlier revision),
-``candidates`` (read-only candidate pool for a day or a digest draft) and
-``link`` (edit one stored digest's ``related_entries``).
+(read-only: serve a stored digest or one stored earlier revision), ``list``
+(read-only: paginated listing of the stored digests), ``candidates``
+(read-only candidate pool for a day or a digest draft) and ``link`` (edit one
+stored digest's ``related_entries``).
 
 Every invocation prints exactly one JSON object on stdout and exits 0 on
 success / 1 on a refusal. The dump falls back to ``ensure_ascii=True`` when the
@@ -34,6 +35,12 @@ from .candidates import (
 )
 from .files import error_envelope
 from .link import link_digest
+from .list_digests import (
+    DIGEST_LIST_DEFAULT_LIMIT,
+    DIGEST_LIST_LIMIT_MAX,
+    DIGEST_LIST_LIMIT_MIN,
+    list_digests,
+)
 from .pending import pending_digests
 from .prepare import prepare_day
 from .show import show_digest
@@ -109,6 +116,18 @@ def _cmd_write(args: argparse.Namespace) -> int:
 def _cmd_show(args: argparse.Namespace) -> int:
     """Execute digest show (read-only: no lock, no writes, no directories)."""
     result = show_digest(date_text=args.date, id_text=args.id, revision_text=args.revision)
+    emit_json(result)
+    return 0 if result.get("success") else 1
+
+
+def _cmd_list(args: argparse.Namespace) -> int:
+    """Execute digest list (read-only: no lock, no writes, no directories)."""
+    result = list_digests(
+        limit=args.limit,
+        offset=args.offset,
+        date_from=args.date_from,
+        date_to=args.date_to,
+    )
     emit_json(result)
     return 0 if result.get("success") else 1
 
@@ -328,6 +347,10 @@ _SHOW_EPILOG = (
     "                null when the relation index is missing or unreadable\n"
     "                (relation_index_status says ok / missing / unavailable);\n"
     "                consulted strictly read-only, never creates the index\n"
+    "    backlinked_by_items  the same sources in the same order, each as\n"
+    "                {rel_path, display_label, date, entry_kind}; display_label\n"
+    "                is null for a digest source and for a source the metadata\n"
+    "                cache does not hold; null exactly when backlinked_by is\n"
     "    revisions   stored earlier revisions with their own file_sha256\n"
     "    stale       whether the live day differs from the digest's inputs under\n"
     "                that digest's own stored day_boundary (stale_reasons names\n"
@@ -350,6 +373,29 @@ _SHOW_EPILOG = (
     "    E0908  more than one digest carries this id; report the duplicates\n"
     "    E0909  no digest carries this id and the scan was incomplete; the answer\n"
     "           is unknown, not missing\n"
+)
+
+_LIST_EPILOG = (
+    "Read-only: the stored day digests, newest day first. No lock, no writes, no\n"
+    "directories, no SQLite; digests stay outside search and every index.\n"
+    "\n"
+    "Fields worth reading in the response:\n"
+    "    total / has_more  total counts every digest inside the date range,\n"
+    "                      before the --offset / --limit window\n"
+    "    items             digest_id, rel_path, date, display_label (the title,\n"
+    "                      else the body's first sentence), excerpt and abstract\n"
+    "    scan              skipped names digest files that are not a readable\n"
+    "                      current day digest; complete=false means a directory\n"
+    "                      could not be listed, so the answer is partial\n"
+    "\n"
+    "Examples:\n"
+    "    life-index digest list\n"
+    "    life-index digest list --limit 10 --offset 10\n"
+    "    life-index digest list --date-from 2026-03-01 --date-to 2026-03-31\n"
+    "\n"
+    "Refusals (exit 1, one JSON envelope; success exits 0):\n"
+    "    E0001  --limit outside 1..200, a negative --offset, a date that is not a\n"
+    "           real YYYY-MM-DD day, or --date-from after --date-to\n"
 )
 
 _LINK_EPILOG = (
@@ -469,6 +515,7 @@ Examples:
     life-index digest write --data @digest.json
     life-index digest show --date 2026-03-07
     life-index digest show --id <digest id> --revision 1
+    life-index digest list --limit 10
     life-index digest link --date 2026-03-07 --add Journals/2026/03/life-index_2026-03-07_001.md
     life-index digest candidates --date 2026-03-07
         """,
@@ -535,6 +582,28 @@ Examples:
     )
     add_json_compat_flag(show_parser)
     show_parser.set_defaults(func=_cmd_show)
+
+    list_parser = subparsers.add_parser(
+        "list",
+        help="Read-only: paginated listing of the stored day digests, newest first",
+        description="Read-only: paginated listing of the stored day digests, newest first.",
+        epilog=_LIST_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    list_parser.add_argument(
+        "--limit",
+        type=int,
+        default=DIGEST_LIST_DEFAULT_LIMIT,
+        help=(
+            f"Maximum items, {DIGEST_LIST_LIMIT_MIN}..{DIGEST_LIST_LIMIT_MAX}"
+            f" (default {DIGEST_LIST_DEFAULT_LIMIT})"
+        ),
+    )
+    list_parser.add_argument("--offset", type=int, default=0, help="Pagination offset, >= 0")
+    list_parser.add_argument("--date-from", help="Earliest digest day, YYYY-MM-DD (inclusive)")
+    list_parser.add_argument("--date-to", help="Latest digest day, YYYY-MM-DD (inclusive)")
+    add_json_compat_flag(list_parser)
+    list_parser.set_defaults(func=_cmd_list)
 
     link_parser = subparsers.add_parser(
         "link",

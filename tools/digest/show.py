@@ -21,6 +21,7 @@ revisions, the claimed-quote report of the body, and two things computed now:
 The ``backlinked_by`` projection is consulted strictly read-only
 (``relation_index_status`` says ``ok`` / ``missing`` / ``unavailable``); a
 missing or unavailable index reports ``null``, never a fake empty list.
+``backlinked_by_items`` describes the same sources, in the same order.
 
 A digest file that is not a readable day digest is refused with ``E0905``; a
 missing one is ``E0906``. Nothing here repairs, re-points or deletes anything.
@@ -37,7 +38,7 @@ from ..lib.entry_id import is_valid_entry_id
 from ..lib.errors import ErrorCode
 from ..lib.fragment_notes import split_fragment_notes
 from ..lib.journal_files import DIGEST_FILENAME_RE, JournalFileKind, iter_journal_files_of_kind
-from ..lib.metadata_cache import query_backlinked_by_readonly
+from ..lib.metadata_cache import query_backlinked_by_items_readonly
 from ..lib.paths import get_journals_dir
 from ..lib.quote_check import quote_in_original
 from ..lib.revisions import StoredDigestRevision, read_digest_revisions
@@ -515,7 +516,9 @@ def show_digest(
     # no database file, no schema is ever created here. A missing or
     # unavailable index reports ``backlinked_by: null`` — never a fake empty
     # list — alongside the machine-readable ``relation_index_status``.
-    backlinks, relation_index_status = query_backlinked_by_readonly([served.digest.rel_path])
+    # ``backlinked_by`` is read off the items, so the two can never disagree.
+    described, relation_index_status = query_backlinked_by_items_readonly([served.digest.rel_path])
+    backlink_items = described.get(served.digest.rel_path) if described else None
 
     return success_envelope(
         {
@@ -543,7 +546,10 @@ def show_digest(
                 "quotes": quote_report(parse, served.digest.inputs, day_inputs),
                 "unchecked_markers": parse.unchecked_markers_report(),
             },
-            "backlinked_by": backlinks.get(served.digest.rel_path) if backlinks else None,
+            "backlinked_by": (
+                None if backlink_items is None else [item["rel_path"] for item in backlink_items]
+            ),
+            "backlinked_by_items": backlink_items,
             "backlinked_by_scope": "current_live_sources",
             "relation_index_status": relation_index_status,
             "revisions": list(revisions.entries),

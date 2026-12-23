@@ -35,7 +35,10 @@ from tools.lib.journal_ref import (
     canonical_journal_parts,
     resolves_within_data_dir,
 )
-from tools.lib.metadata_cache import query_backlinked_by_readonly
+from tools.lib.metadata_cache import (
+    query_backlinked_by_items_readonly,
+    query_backlinked_by_readonly,
+)
 from tools.lib.path_contract import build_journal_path_fields
 from tools.lib.paths import get_journals_dir, get_user_data_dir
 from tools.lib.tool_call_log import emit_tool_call_log
@@ -217,20 +220,42 @@ def _normalized_related_entries(metadata: dict[str, Any]) -> list[str]:
     return [str(item) for item in stored if isinstance(item, str)]
 
 
-def _attach_relation_fields(items: list[dict[str, Any]]) -> None:
+def _attach_relation_fields(
+    items: list[dict[str, Any]], *, with_backlink_items: bool = False
+) -> None:
     """Attach ``backlinked_by`` / ``relation_index_status`` to each item.
 
     ONE batched, strictly read-only relation-index lookup for the whole call
     (never a second query per item, and never a directory or database file
     created): ``backlinked_by`` is ``None`` exactly when the index is missing
     or unreadable, ``relation_index_status`` says which.
+
+    ``with_backlink_items`` (single ``get`` only, so a batch payload does not
+    grow with every referrer) also attaches ``backlinked_by_items``;
+    ``backlinked_by`` is then read off those items, so the two cannot disagree.
     """
     rel_paths = [str(item["rel_path"]) for item in items if isinstance(item.get("rel_path"), str)]
-    backlinks, status = query_backlinked_by_readonly(rel_paths)
+    described: dict[str, list[dict[str, Any]]] | None = None
+    if with_backlink_items:
+        described, status = query_backlinked_by_items_readonly(rel_paths)
+        backlinks = (
+            None
+            if described is None
+            else {
+                target: [entry["rel_path"] for entry in entries]
+                for target, entries in described.items()
+            }
+        )
+    else:
+        backlinks, status = query_backlinked_by_readonly(rel_paths)
     table = backlinks or {}
     for item in items:
         rel_path = item.get("rel_path")
         item["backlinked_by"] = table.get(str(rel_path)) if backlinks is not None else None
+        if with_backlink_items:
+            item["backlinked_by_items"] = (
+                described.get(str(rel_path)) if described is not None else None
+            )
         item["relation_index_status"] = status
 
 
@@ -250,11 +275,15 @@ def _journal_item_from_content(path: Path, content: str) -> dict[str, Any]:
         user_data_dir=get_user_data_dir(),
     )
     rel_path = path_fields["rel_path"]
+    # The same label `journal list` shows: same normalized title, same original
+    # text (notes never label an entry).
+    indexable = normalize_indexable_metadata(metadata) or empty_indexable_metadata()
     item: dict[str, Any] = {
         "id": _stored_entry_id(metadata),
         "rel_path": rel_path,
         "journal_route_path": path_fields["journal_route_path"],
         "entry_kind": classify_entry_kind(path, metadata),
+        "display_label": display_label(indexable["title"], notes_split.original_text, path),
         "metadata": metadata,
         "related_entries": _normalized_related_entries(metadata),
         "content": notes_split.original_text,
@@ -357,13 +386,13 @@ def run_journal_get(*, path: str | None = None, id: str | None = None) -> dict[s
     try:
         if path is not None:
             item = _read_journal(_resolve_journal_ref(path))
-            _attach_relation_fields([item])
+            _attach_relation_fields([item], with_backlink_items=True)
             return _json_success(item)
         assert id is not None
         kind, selector = _classify_id_selector(id)
         if kind == "path":
             item = _read_journal(_resolve_journal_ref(selector))
-            _attach_relation_fields([item])
+            _attach_relation_fields([item], with_backlink_items=True)
             return _json_success(item)
         lookup = resolve_entry_ids(
             [selector], journals_dir=get_journals_dir(), user_data_dir=get_user_data_dir()
@@ -372,7 +401,7 @@ def run_journal_get(*, path: str | None = None, id: str | None = None) -> dict[s
         if outcome.status != "found":
             raise _lookup_outcome_error(lookup, selector)
         item = _entry_from_id_lookup(lookup, selector)
-        _attach_relation_fields([item])
+        _attach_relation_fields([item], with_backlink_items=True)
         return _json_success(item)
     except JournalContractError as exc:
         return _json_error(exc.code, exc.message, exc.details)

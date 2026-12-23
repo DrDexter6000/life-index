@@ -185,8 +185,9 @@ Examples:
             pass
 
     if args.explain:
+        # An error envelope (lock timeout) carries no build fields.
         latency_ms: dict[str, float] = {
-            "total": round(result["duration_seconds"] * 1000, 2),
+            "total": round(result.get("duration_seconds", 0.0) * 1000, 2),
         }
         fts_data = result.get("fts") or {}
         if isinstance(fts_data, dict) and "duration_seconds" in fts_data:
@@ -224,6 +225,10 @@ Examples:
         if not result["success"]:
             sys.exit(1)
     elif not result["success"]:
+        # A structured refusal (lock timeout) is printed even without --json:
+        # nothing else would tell the caller why the run failed.
+        if result.get("error"):
+            print(json.dumps(result, indent=2, ensure_ascii=False))
         sys.exit(1)
 
 

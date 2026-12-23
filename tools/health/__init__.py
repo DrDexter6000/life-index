@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 from importlib.metadata import PackageNotFoundError, version as package_version
@@ -364,12 +365,54 @@ def _check_index() -> Tuple[Dict[str, Any], str]:
         "semantic": semantic,
         "path": str(index_dir),
     }
-    if not fts_db.exists() and data_exists:
+    if fts_db.exists():
+        error = _probe_fts_index(fts_db)
+        check["fts_index_healthy"] = not error
+        if error:
+            check["status"] = "warning"
+            check["error"] = error
+            check["suggested_command"] = "life-index index --rebuild"
+            check["side_effect"] = "write"
+            check["side_effect_note"] = DERIVED_INDEX_NOTE
+            return check, (
+                f"Search index is unreadable or corrupt ({error}). Run: life-index index --rebuild"
+            )
+    elif data_exists:
         check["suggested_command"] = "life-index index"
         check["side_effect"] = "write"
         check["side_effect_note"] = DERIVED_INDEX_NOTE
         return check, "Search index not built. Run: life-index index"
     return check, ""
+
+
+def _probe_fts_index(fts_db: Path) -> str:
+    """Strictly read-only probe of the FTS database; ``""`` when it is healthy.
+
+    A plain ``mode=ro`` open of a WAL database creates its ``-wal`` / ``-shm``
+    files. With no WAL content the main file holds the whole database, so it
+    is opened ``immutable=1`` and nothing is created; with WAL content those
+    files already exist and are read normally.
+    """
+    uri_path = fts_db.as_posix().replace("%", "%25").replace("?", "%3f").replace("#", "%23")
+    if uri_path.startswith("//"):
+        # A UNC path needs an empty URI authority, or SQLite cannot open it.
+        uri_path = "//" + uri_path
+    wal = fts_db.with_name(fts_db.name + "-wal")
+    query = "mode=ro"
+    try:
+        if not wal.exists() or wal.stat().st_size == 0:
+            query += "&immutable=1"
+        conn = sqlite3.connect(f"file:{uri_path}?{query}", uri=True, timeout=2.0)
+        try:
+            verdict = [str(row[0]) for row in conn.execute("PRAGMA quick_check(1)")]
+            conn.execute("SELECT 1 FROM journals LIMIT 1").fetchone()
+        finally:
+            conn.close()
+    except (sqlite3.Error, OSError) as exc:
+        return f"{type(exc).__name__}: {exc}"
+    if verdict != ["ok"]:
+        return f"quick_check: {'; '.join(verdict)}"
+    return ""
 
 
 def _check_entity_graph(graph_path: Path) -> Dict[str, Any]:

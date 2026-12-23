@@ -15,6 +15,7 @@ SQLite FTS5 全文索引管理
 """
 
 import json
+import logging
 import sqlite3
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -22,7 +23,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from .paths import get_index_dir, get_fts_db_path, get_journals_dir, get_user_data_dir
 from .chinese_tokenizer import get_dict_hash
 from .search_constants import FTS_LIMIT, FTS_MIN_RELEVANCE, TOKENIZER_VERSION
-from .sqlite_wal import connect_wal
+from .sqlite_wal import WAL_OPEN_MAX_WAIT_SECONDS, _is_busy_error, connect_wal
 
 # Bump this whenever the FTS table schema changes (columns added/removed).
 # Ensures incremental updates auto-trigger a full rebuild when needed.
@@ -52,18 +53,82 @@ def init_fts_db(*, force_recreate: bool = False) -> sqlite3.Connection:
             recreating it.  Needed when the schema has changed (e.g. new
             columns like mood/people) because ``CREATE VIRTUAL TABLE IF NOT
             EXISTS`` silently keeps the old schema.
+
+            A damaged database file cannot be repaired by SQL, so it is
+            deleted (with its ``-wal`` / ``-shm`` files) and created anew; only
+            this rebuildable ``.index/`` store is ever removed. A healthy or
+            merely busy database keeps its file. The caller holds the index
+            lock.
     """
     get_index_dir().mkdir(parents=True, exist_ok=True)
+    db_path = get_fts_db_path()
 
-    conn = connect_wal(get_fts_db_path())
+    if not force_recreate:
+        return _open_fts_db(db_path, force_recreate=False)
+
+    if db_path.exists() and _fts_db_is_damaged(db_path):
+        _remove_fts_db_files(db_path)
+    try:
+        return _open_fts_db(db_path, force_recreate=True)
+    except sqlite3.DatabaseError as exc:
+        if _is_lock_error(exc):
+            raise
+    # Damage the probe did not see but the schema statements hit. Outside the
+    # ``except`` block, so the failed connection is already released (Windows
+    # cannot delete an open file).
+    _remove_fts_db_files(db_path)
+    return _open_fts_db(db_path, force_recreate=True)
+
+
+def _is_lock_error(exc: sqlite3.Error) -> bool:
+    """A transient lock, which says nothing about the file's content."""
+    return isinstance(exc, sqlite3.OperationalError) and _is_busy_error(exc)
+
+
+def _fts_db_is_damaged(db_path: Path) -> bool:
+    """Whether the existing file cannot be used as a database."""
+    try:
+        conn = sqlite3.connect(str(db_path), timeout=WAL_OPEN_MAX_WAIT_SECONDS)
+        try:
+            verdict = [str(row[0]) for row in conn.execute("PRAGMA quick_check(1)")]
+        finally:
+            conn.close()
+    except sqlite3.DatabaseError as exc:
+        return not _is_lock_error(exc)
+    return verdict != ["ok"]
+
+
+def _remove_fts_db_files(db_path: Path) -> None:
+    """Delete the FTS database and its sidecars (sidecars first).
+
+    A stale ``-wal`` must never survive next to a new database.
+    """
+    logging.getLogger(__name__).warning("Removing damaged FTS database: %s", db_path)
+    for suffix in ("-wal", "-shm", ""):
+        db_path.with_name(db_path.name + suffix).unlink(missing_ok=True)
+
+
+def _open_fts_db(db_path: Path, *, force_recreate: bool) -> sqlite3.Connection:
+    """Open the FTS database and ensure its tables exist."""
+    conn = connect_wal(db_path)
+    try:
+        _ensure_fts_tables(conn, force_recreate=force_recreate)
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+def _ensure_fts_tables(conn: sqlite3.Connection, *, force_recreate: bool) -> None:
     cursor = conn.cursor()
 
     if force_recreate:
         try:
             cursor.execute("DROP TABLE IF EXISTS journals")
             conn.commit()
-        except sqlite3.Error:
-            pass
+        except sqlite3.Error as exc:
+            if not _is_lock_error(exc):
+                raise
 
     cursor.execute("""
         CREATE VIRTUAL TABLE IF NOT EXISTS journals USING fts5(
@@ -109,7 +174,6 @@ def init_fts_db(*, force_recreate: bool = False) -> sqlite3.Connection:
         cursor.execute("DELETE FROM fts_file_stats")
 
     conn.commit()
-    return conn
 
 
 def ensure_fts_schema() -> Dict[str, Any]:

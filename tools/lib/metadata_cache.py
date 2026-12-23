@@ -26,9 +26,13 @@ from .frontmatter import (
     parse_journal_file,
 )
 from .journal_files import (
+    JournalFileKind,
     JournalFileScan,
     classify_entry_kind,
+    classify_journal_path,
+    digest_date_from_filename,
     display_label,
+    fragment_date_from_filename,
     is_live_fragment_path,
     iter_month_journal_files,
     scan_journal_files,
@@ -785,35 +789,166 @@ def query_backlinked_by_readonly(
     write, DDL included.
     """
     resolved = get_metadata_db_path() if db_path is None else db_path
-    wanted = list(dict.fromkeys(path for path in target_paths if isinstance(path, str) and path))
+    wanted = _wanted_backlink_targets(target_paths)
     if not wanted:
         return ({}, "ok")
     if not resolved.exists():
         return (None, "missing")
     try:
-        conn = sqlite3.connect(
-            f"file:{resolved.as_posix()}?mode=ro",
-            uri=True,
-            timeout=_BACKLINK_QUERY_TIMEOUT_SECONDS,
-        )
+        conn = _open_backlink_db(resolved)
     except sqlite3.Error:
         return (None, "unavailable")
     try:
-        placeholders = ",".join("?" * len(wanted))
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT target_path, source_path FROM entry_relations "
-            f"WHERE target_path IN ({placeholders})",
-            wanted,
-        )
-        found: Dict[str, List[str]] = {path: [] for path in wanted}
-        for target_path, source_path in cursor.fetchall():
-            found.setdefault(str(target_path), []).append(str(source_path))
-        return ({path: sorted(sources) for path, sources in found.items()}, "ok")
+        return (_select_backlinks(conn, wanted), "ok")
     except sqlite3.Error:
         return (None, "unavailable")
     finally:
         conn.close()
+
+
+def query_backlinked_by_items_readonly(
+    target_paths: Sequence[str], *, db_path: Path | None = None
+) -> Tuple[Optional[Dict[str, List[Dict[str, Any]]]], str]:
+    """:func:`query_backlinked_by_readonly` with each source described.
+
+    Same status values and, per target, the same sources in the same order:
+    one item per source, each exactly ``{"rel_path", "display_label", "date",
+    "entry_kind"}``. Both lookups run on one ``mode=ro`` connection; no journal
+    file is ever opened.
+
+    A day-digest source is described from its file name alone and is never
+    looked up in ``metadata_cache`` (CHARTER §1.10 C3), so its label is
+    ``None``. A source without a readable cache row is kept, with date and
+    kind taken from the file name and a ``None`` label.
+    """
+    resolved = get_metadata_db_path() if db_path is None else db_path
+    wanted = _wanted_backlink_targets(target_paths)
+    if not wanted:
+        return ({}, "ok")
+    if not resolved.exists():
+        return (None, "missing")
+    try:
+        conn = _open_backlink_db(resolved)
+    except sqlite3.Error:
+        return (None, "unavailable")
+    try:
+        try:
+            backlinks = _select_backlinks(conn, wanted)
+        except sqlite3.Error:
+            return (None, "unavailable")
+        cacheable = [
+            source
+            for source in dict.fromkeys(s for sources in backlinks.values() for s in sources)
+            if classify_journal_path(Path(source)) is not JournalFileKind.DIGEST
+        ]
+        rows = _cached_rows_for_sources(conn, cacheable)
+        return (
+            {
+                target: [_backlink_item(source, rows.get(source)) for source in sources]
+                for target, sources in backlinks.items()
+            },
+            "ok",
+        )
+    finally:
+        conn.close()
+
+
+def _wanted_backlink_targets(target_paths: Sequence[str]) -> List[str]:
+    return list(dict.fromkeys(path for path in target_paths if isinstance(path, str) and path))
+
+
+def _open_backlink_db(db_path: Path) -> sqlite3.Connection:
+    return sqlite3.connect(
+        f"file:{db_path.as_posix()}?mode=ro",
+        uri=True,
+        timeout=_BACKLINK_QUERY_TIMEOUT_SECONDS,
+    )
+
+
+def _select_backlinks(conn: sqlite3.Connection, wanted: List[str]) -> Dict[str, List[str]]:
+    """Sorted source list per wanted target, in one ``IN (...)`` statement."""
+    placeholders = ",".join("?" * len(wanted))
+    cursor = conn.execute(
+        "SELECT target_path, source_path FROM entry_relations "
+        f"WHERE target_path IN ({placeholders})",
+        wanted,
+    )
+    found: Dict[str, List[str]] = {path: [] for path in wanted}
+    for target_path, source_path in cursor.fetchall():
+        found.setdefault(str(target_path), []).append(str(source_path))
+    return {path: sorted(sources) for path, sources in found.items()}
+
+
+def _cache_match_key(key: str) -> str:
+    return posixpath.normpath(key.replace("\\", "/")).casefold()
+
+
+def _cached_rows_for_sources(
+    conn: sqlite3.Connection, sources: List[str]
+) -> Dict[str, Tuple[Any, Any, Any]]:
+    """``(display_label, date, entry_kind)`` of each relation source's cache row.
+
+    Relation sources are data-relative (``Journals/...``) while cache rows are
+    keyed by the file's absolute path, so each source is first looked up under
+    the current data directory's own keys. The rest are matched in one pass
+    over the rows: the current-directory path ignoring case and separators,
+    else the relative path as a tail (a data directory spelled or located
+    differently when the row was written). A tail that fits rows which disagree
+    is not guessed. An unreadable or older-schema cache table yields no rows.
+    """
+    if not sources:
+        return {}
+    data_dir = get_user_data_dir()
+    keys_by_source = {source: _candidate_cache_keys(data_dir / source) for source in sources}
+    select = "SELECT file_path, display_label, date, entry_kind FROM metadata_cache"
+    found: Dict[str, Tuple[Any, Any, Any]] = {}
+    try:
+        wanted_keys = [key for keys in keys_by_source.values() for key in keys]
+        exact: Dict[str, Tuple[Any, Any, Any]] = {}
+        for start in range(0, len(wanted_keys), 100):
+            chunk = wanted_keys[start : start + 100]
+            placeholders = ",".join("?" * len(chunk))
+            for row in conn.execute(f"{select} WHERE file_path IN ({placeholders})", chunk):
+                exact[str(row[0])] = (row[1], row[2], row[3])
+        for source, keys in keys_by_source.items():
+            for key in keys:
+                if key in exact:
+                    found[source] = exact[key]
+                    break
+
+        missing = [source for source in sources if source not in found]
+        if not missing:
+            return found
+        current = {source: _cache_match_key(keys_by_source[source][0]) for source in missing}
+        tails = {source: _cache_match_key(source) for source in missing}
+        tail_hits: Dict[str, set[Tuple[Any, Any, Any]]] = {source: set() for source in missing}
+        for row in conn.execute(select):
+            row_key = _cache_match_key(str(row[0]))
+            values = (row[1], row[2], row[3])
+            for source in missing:
+                if row_key == current[source]:
+                    found[source] = values
+                elif row_key == tails[source] or row_key.endswith("/" + tails[source]):
+                    tail_hits[source].add(values)
+        for source, hits in tail_hits.items():
+            if source not in found and len(hits) == 1:
+                found[source] = next(iter(hits))
+    except sqlite3.Error:
+        return found
+    return found
+
+
+def _backlink_item(source: str, cached: Optional[Tuple[Any, Any, Any]]) -> Dict[str, Any]:
+    """One ``backlinked_by_items`` entry; file-name facts fill what the cache lacks."""
+    path = Path(source)
+    label, cached_date, cached_kind = cached or (None, None, None)
+    filename_date = digest_date_from_filename(path) or fragment_date_from_filename(path)
+    return {
+        "rel_path": source,
+        "display_label": str(label) if label else None,
+        "date": str(cached_date)[:10] if cached_date else filename_date,
+        "entry_kind": str(cached_kind) if cached_kind else classify_entry_kind(path, None),
+    }
 
 
 def get_cache_stats() -> Dict[str, Any]:
