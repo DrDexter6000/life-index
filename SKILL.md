@@ -21,6 +21,11 @@ triggers:
 
 > **权威与自足**：命令用法与错误码以已安装命令的 `life-index <command> --help` 为准（核心菜单 `--help`，全部命令 `--help-all`）。安装、升级、命令定位（`LAUNCHER.json`）、索引维护、迁移与灾备恢复按需读 [Ops playbook](references/OPS_PLAYBOOK.md)。`CHARTER.md §1.10` 与 `docs/ARCHITECTURE.md` 独占平台边界与命令分类。
 
+> **每个新会话先看一眼装配**（都就位就不提，直接开始；换了宿主也一样）：
+> - **命令**：用本文件同目录 `LAUNCHER.json` 里 `launcher` 指向的程序，不去找机器上别的安装。
+> - **技能**：若本文件不是宿主自动加载、而是你按路径读到的，提一句可装进本宿主；经用户同意后运行 `life-index sync-skill --install --host-home <宿主目录> --json`。
+> - **MCP（可选）**：宿主支持 MCP、但当前没有 Life Index 的 `brief` 等工具时，提一句可接入；经用户同意后注册：程序用 `launcher` 同目录的 `python`，参数 `-P -m tools.mcp_projection`，环境变量 `PYTHONUTF8=1`（报缺 `mcp` 模块时，先用该 `python` 运行 `-m pip install "life-index[mcp]"`），新开会话后生效。用户不装就直接用 CLI，说过不用便不再提。
+
 <!-- PLATFORM-SSOT:HOST-AGENT-ROUTING:START -->
 ## Host Agent / Core / Gateway routing boundary
 
