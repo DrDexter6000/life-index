@@ -150,6 +150,11 @@ def test_neighbouring_words_in_parentheses_mean_and(archive) -> None:
     assert found == {NAMES["han"], NAMES["latin"]}
 
 
+def test_a_quoted_phrase_ignores_punctuation_but_not_words(archive) -> None:
+    assert _search('"看电影影院"')[0] == {NAMES["han"]}
+    assert _search('"电影很空"')[0] == set()
+
+
 def test_not_excludes_whole_words_only(archive) -> None:
     found, _ = _search("canal NOT sea")
     assert found == {NAMES["latin"]}

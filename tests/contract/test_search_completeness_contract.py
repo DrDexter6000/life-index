@@ -38,9 +38,10 @@ def _paragraphs() -> list[str]:
 
 
 def _fold(text: str) -> str:
-    """Case and punctuation do not matter; word boundaries do."""
+    """Case and punctuation do not matter; boundaries of spaced words do."""
     text = unicodedata.normalize("NFKC", text).lower()
-    return " ".join("".join(c if c.isalnum() else " " for c in text).split())
+    text = " ".join("".join(c if c.isalnum() else " " for c in text).split())
+    return re.sub(r"(?<=[\u4e00-\u9fff]) (?=[\u4e00-\u9fff])", "", text)
 
 
 def _han_run(rng: random.Random, text: str, size: int) -> str | None:
