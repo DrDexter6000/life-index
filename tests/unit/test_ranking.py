@@ -55,9 +55,9 @@ def test_one_entry_seen_by_several_layers_is_one_row() -> None:
     assert rows[0]["snippet"] == "x"
 
 
-def test_equal_rows_are_ordered_by_path_so_pages_never_overlap() -> None:
-    names = ["c.md", "a.md", "b.md"]
-    expected = sorted(names)
+def test_equal_rows_of_a_day_are_ordered_by_path_so_pages_never_overlap() -> None:
+    names = ["b.md", "a.md", "c.md"]
+    expected = sorted(names, reverse=True)
 
     assert _paths(merge_and_rank_results([], [_meta(n) for n in names], [])) == expected
     assert _paths(merge_and_rank_results([], [], [_text(n, 50) for n in names])) == expected

@@ -293,20 +293,17 @@ def test_a_low_relevance_token_match_reachable_in_default_ranking(
     )
 
 
-# ── (b) path-ascending final tie-breaker; pagination must not overlap/skip ────
+# ── (b) newest-first final tie-breaker; pagination must not overlap/skip ──────
 
 
-def test_b_path_ascending_tiebreaker_stable_across_pages(
+def test_b_newest_first_tiebreaker_stable_across_pages(
     isolated_data_dir: Path,
 ) -> None:
-    """Candidates that tie on every existing sort key resolve by path-ascending.
+    """Candidates that tie on every existing sort key resolve newest first.
 
-    Five body-only journals share the same score/tier/title-position, so the
-    path-ascending tie-breaker is the only remaining ordering signal. The full
-    (limit=0) set must be path-ascending, and paginating it (limit=2) must yield
-    the same sequence with no overlap and no gap. RED on the unchanged base
-    because the threshold (25) drops all relevance-20 matches, so no set is
-    returned to order or paginate.
+    Five body-only journals share the same score/tier/title-position, so their
+    date is the only remaining ordering signal. Paginating the full (limit=0)
+    set (limit=2) must yield the same sequence with no overlap and no gap.
     """
     from tools.search_journals.__main__ import run_search
 
@@ -325,8 +322,8 @@ def test_b_path_ascending_tiebreaker_stable_across_pages(
 
     assert len(full_ids) == 5
     assert full_ids == sorted(
-        full_ids
-    ), "the full admitted set must be ordered path-ascending among score ties"
+        full_ids, reverse=True
+    ), "the full admitted set must be ordered newest first among score ties"
 
     page_ids: list[str] = []
     for page_offset in (0, 2, 4):

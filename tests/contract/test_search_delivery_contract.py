@@ -212,3 +212,15 @@ def test_other_wordings_never_lose_what_the_question_finds(archive, query):
     asked = {item["rel_path"] for item in run_search(query=query)["merged_results"]}
     wider = {item["rel_path"] for item in run_search(query=query, also=["影院"])["merged_results"]}
     assert wider == asked | {"Journals/2020/02/life-index_2020-02-02_002.md"}
+
+
+def test_equal_matches_come_newest_first(archive):
+    for number in range(12):
+        _write(archive, number, "晚饭后散步。")
+    build_all(incremental=False)
+    rows = run_search(query="散步", limit=0)["merged_results"]
+    by_score: dict[float, list[str]] = {}
+    for row in rows:
+        by_score.setdefault(row["final_score"], []).append(row["date"][:10])
+    assert max(map(len, by_score.values())) > 1
+    assert all(dates == sorted(dates, reverse=True) for dates in by_score.values())

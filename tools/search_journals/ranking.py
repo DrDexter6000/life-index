@@ -230,11 +230,18 @@ def merge_and_rank_results(
     ranked = [
         entry for entry in entries.values() if entry["tier"] < 3 or entry["score"] >= min_score
     ]
-    # Two stable sorts: path order among equals keeps pages from overlapping.
+    # Two stable sorts: equals come newest first, and the path settles the rest,
+    # which keeps pages from overlapping.
     ranked.sort(
-        key=lambda e: str(
-            e["data"].get("rel_path") or e["data"].get("journal_route_path") or e["data"]["path"]
-        )
+        key=lambda e: (
+            str(e["data"].get("date") or ""),
+            str(
+                e["data"].get("rel_path")
+                or e["data"].get("journal_route_path")
+                or e["data"]["path"]
+            ),
+        ),
+        reverse=True,
     )
     ranked.sort(
         key=lambda e: (
