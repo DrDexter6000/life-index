@@ -258,6 +258,11 @@ def _apply_presentation_layer(result: dict, *, limit: int | None, offset: int = 
 
     displayed = len(all_results)
     result[results_key] = all_results
+    if results_key == "merged_results":
+        # The level arrays show where the entries of this page were found.
+        page = {row.get("path") for row in all_results}
+        for level_key in ("l2_results", "l3_results"):
+            result[level_key] = [r for r in result.get(level_key) or [] if r.get("path") in page]
 
     # Phase 1 (#3/#4): re-scope retrieval_coverage.v1 to THIS response window and
     # PROJECT the legacy total_*/has_more fields from it (single authority). The

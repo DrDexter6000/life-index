@@ -163,7 +163,7 @@ def test_an_entry_written_between_two_pages_is_noticed(archive):
     assert second["total_matches"] == first["total_matches"] + 1
 
 
-@pytest.mark.parametrize("entry", ["search --compact", "smart-search", "MCP search compact"])
+@pytest.mark.parametrize("entry", ENTRIES)
 def test_a_page_does_not_grow_with_the_number_of_matches(archive, entry):
     _fill(archive, 40)
     few = len(ENTRIES[entry]())
@@ -212,6 +212,16 @@ def test_other_wordings_never_lose_what_the_question_finds(archive, query):
     asked = {item["rel_path"] for item in run_search(query=query)["merged_results"]}
     wider = {item["rel_path"] for item in run_search(query=query, also=["影院"])["merged_results"]}
     assert wider == asked | {"Journals/2020/02/life-index_2020-02-02_002.md"}
+
+
+def test_the_level_arrays_hold_the_entries_of_the_page(archive):
+    _fill(archive, 45)
+    for offset in (0, 20, 40):
+        result = run_search(query=QUERY, limit=20, offset=offset)
+        page = {row["path"] for row in result["merged_results"]}
+        assert {row["path"] for row in result["l2_results"] + result["l3_results"]} == page
+    everything = run_search(query=QUERY, limit=0)
+    assert len(everything["l3_results"]) == everything["total_matches"] == 45
 
 
 def test_equal_matches_come_newest_first(archive):

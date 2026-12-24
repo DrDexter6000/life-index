@@ -20,8 +20,8 @@
 | `query_params` | object | yes | Echo of all input parameters |
 | `merged_results` | array | yes | Unified result list across all levels |
 | `l1_results` | array | yes | Level-1 (index-only) results |
-| `l2_results` | array | yes | Level-2 (metadata) results |
-| `l3_results` | array | yes | Level-3 (full-text) results |
+| `l2_results` | array | yes | Entries of this page found by the metadata layer (with `--level 2`: the page itself) |
+| `l3_results` | array | yes | Entries of this page found by the full-text layer. Totals are in `overview` |
 | `semantic_results` | array | yes | Semantic pipeline results (empty if unavailable) |
 | `entity_hints` | array | yes | Entity graph match hints for the query |
 | `entity_expansion` | object | yes | Attribution block for deterministic Entity Graph query expansion: `{applied, expansions}` |
