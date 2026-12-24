@@ -11,6 +11,7 @@ from datetime import date, datetime
 from typing import Tuple
 
 from ..lib.config import PATH_MAPPINGS
+from ..lib.deleted_entries import highest_deleted_sequence
 from ..lib.paths import get_journals_dir
 
 
@@ -100,19 +101,13 @@ def generate_filename(date_str: str, sequence: int = 1) -> str:
 
 
 def get_next_sequence(date_str: str) -> int:
-    """获取指定日期的下一个序列号"""
+    """获取指定日期的下一个序列号；删除过的日志仍占着它的序列号"""
     year, month = get_year_month(date_str)
     month_dir = get_journals_dir() / str(year) / f"{month:02d}"
 
-    if not month_dir.exists():
-        return 1
-
     date_part = date_str[:10]
     pattern = f"life-index_{date_part}_*.md"
-    existing = list(month_dir.glob(pattern))
-
-    if not existing:
-        return 1
+    existing = list(month_dir.glob(pattern)) if month_dir.exists() else []
 
     # 提取最大序列号
     max_seq = 0
@@ -121,4 +116,5 @@ def get_next_sequence(date_str: str) -> int:
         if match:
             max_seq = max(max_seq, int(match.group(1)))
 
-    return max_seq + 1
+    # 先看现存、再看已删除：两步之间被删掉的那一篇也不会漏掉
+    return max(max_seq, highest_deleted_sequence(date_part, get_journals_dir().parent)) + 1

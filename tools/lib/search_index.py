@@ -350,6 +350,28 @@ def upsert_fts_row(
             conn.close()
 
 
+def delete_fts_row(rel_path: str) -> None:
+    """Drop one deleted entry's FTS row and signature (delete post-commit step).
+
+    Same lock and same failure rule as :func:`upsert_fts_row`: a failure never
+    undoes the deletion, and the next ``life-index index`` or search finds the
+    row's file gone and removes it.
+    """
+    from .config import FILE_LOCK_TIMEOUT_FTS_ROW
+    from .file_lock import FileLock, get_index_lock_path
+
+    if not get_fts_db_path().exists():
+        return
+    with FileLock(get_index_lock_path(), timeout=FILE_LOCK_TIMEOUT_FTS_ROW):
+        conn = init_fts_db()
+        try:
+            conn.execute("DELETE FROM journals WHERE path = ?", (rel_path,))
+            conn.execute("DELETE FROM fts_file_stats WHERE path = ?", (rel_path,))
+            conn.commit()
+        finally:
+            conn.close()
+
+
 def check_index_freshness() -> Dict[str, Any]:
     """Check FTS index freshness without requiring an open connection.
 

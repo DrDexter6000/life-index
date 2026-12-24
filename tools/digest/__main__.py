@@ -343,6 +343,7 @@ _SHOW_EPILOG = (
     "                source_ambiguous / source_missing, checked against the\n"
     "                fragments as they are now\n"
     "    related_entries  the digest's stored structural links, as stored\n"
+    "    deleted_related_entries  those of them the user has deleted\n"
     "    backlinked_by    rel_paths whose related_entries point at this digest;\n"
     "                null when the relation index is missing or unreadable\n"
     "                (relation_index_status says ok / missing / unavailable);\n"

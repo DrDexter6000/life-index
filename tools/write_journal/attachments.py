@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 from urllib.parse import unquote, urlparse
 
+from ..lib.deleted_entries import deleted_counterpart
 from ..lib.paths import get_attachments_dir
 from ..lib.logger import get_logger
 from ..lib.photo_exif import guess_media_content_type
@@ -296,7 +297,8 @@ def _resolve_target_attachment_name(
     existing files in ``collision_dir`` (and in the destination/final
     directories when they differ) plus names already reserved earlier in the
     same batch all take part, so a preview and the real write always predict
-    the same filename.
+    the same filename. The name of an attachment deleted with its entry stays
+    taken, so restoring that entry can never show another file in its place.
 
     A source already inside the final target directory is reused in place:
     its own filename is returned unchanged (never a ``_001`` suffix) and no
@@ -320,6 +322,7 @@ def _resolve_target_attachment_name(
         directories.append(destination_dir)
     if final_att_dir != collision_dir and final_att_dir not in directories:
         directories.append(final_att_dir)
+    directories.append(deleted_counterpart(final_att_dir, get_attachments_dir().parent))
 
     target_name = source_name
     counter = 1
@@ -439,7 +442,12 @@ def process_attachments(
             preview_name = _preview_name_from_url(source_url)
             target_name = _resolve_preview_target_name(
                 preview_name,
-                directories=[collision_dir, att_dir, final_att_dir],
+                directories=[
+                    collision_dir,
+                    att_dir,
+                    final_att_dir,
+                    deleted_counterpart(final_att_dir, get_attachments_dir().parent),
+                ],
                 reserved_names=reserved_names,
             )
             reserved_names.add(target_name)

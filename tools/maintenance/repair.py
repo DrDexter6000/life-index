@@ -215,6 +215,60 @@ def _looks_like_orphan_relative(rel: str) -> bool:
     )
 
 
+class ArchivedBytesDiffer(RuntimeError):
+    """The file changed between being read and being moved; it was put back."""
+
+
+def archive_file(
+    root: Path,
+    source: Path,
+    source_bytes: bytes,
+    destination: Path,
+    *,
+    issue_id: str,
+    category: str,
+    facts: dict[str, Any],
+) -> dict[str, Any]:
+    """Move one file under ``.trash/maintenance/`` beside its archive manifest.
+
+    The caller holds the journals lock and has read ``source_bytes``. Either
+    the file ends up archived, or an exception is raised and it is still in
+    its original place. ``facts`` are added to the manifest. Returns it.
+    """
+    manifest: dict[str, Any] = {
+        "schema_version": ARCHIVE_MANIFEST_SCHEMA_VERSION,
+        "status": "archiving",
+        "issue_id": issue_id,
+        "category": category,
+        "original_path": source.relative_to(root).as_posix(),
+        "archive_path": destination.relative_to(root).as_posix(),
+        "sha256": hashlib.sha256(source_bytes).hexdigest(),
+        "size": len(source_bytes),
+        "archived_at": datetime.now(timezone.utc).isoformat(),
+        **facts,
+    }
+    manifest_path = destination.with_name(destination.name + ARCHIVE_MANIFEST_SUFFIX)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    _write_json_atomic(manifest_path, manifest)
+    try:
+        source.replace(destination)
+        if destination.read_bytes() != source_bytes:
+            raise ArchivedBytesDiffer(source.name)
+    except (OSError, ArchivedBytesDiffer):
+        if not source.exists():
+            destination.replace(source)
+        manifest_path.unlink(missing_ok=True)
+        raise
+    manifest["status"] = "archived"
+    try:
+        _write_json_atomic(manifest_path, manifest)
+    except OSError:
+        # The file is archived and its manifest restorable; only the status
+        # word is behind.
+        manifest["status"] = "archiving"
+    return manifest
+
+
 def _archive_orphan_attachment_locked(root: Path, issue_id: str, orphan_rel: str) -> dict[str, Any]:
     source, message = _orphan_attachment_source(root, orphan_rel)
     if source is None:
@@ -230,8 +284,6 @@ def _archive_orphan_attachment_locked(root: Path, issue_id: str, orphan_rel: str
             "message": "Attachment is now referenced by a live Markdown fixture.",
         }
     source_bytes = source.read_bytes()
-    sha256 = hashlib.sha256(source_bytes).hexdigest()
-    size = len(source_bytes)
     historical_revision_refs = sorted(
         _historical_revision_attachment_refs(root).get(orphan_rel, [])
     )
@@ -244,33 +296,22 @@ def _archive_orphan_attachment_locked(root: Path, issue_id: str, orphan_rel: str
             "exit_code": 1,
             "message": "Archive destination escapes LIFE_INDEX_DATA_DIR.",
         }
-    archive_rel = destination.relative_to(root).as_posix()
-    manifest_path = destination.with_name(destination.name + ARCHIVE_MANIFEST_SUFFIX)
-    manifest_rel = manifest_path.relative_to(root).as_posix()
-    manifest_payload: dict[str, Any] = {
-        "schema_version": ARCHIVE_MANIFEST_SCHEMA_VERSION,
-        "status": "archiving",
-        "issue_id": issue_id,
-        "category": _ORPHAN_ATTACHMENT_CATEGORY,
-        "original_path": orphan_rel,
-        "archive_path": archive_rel,
-        "sha256": sha256,
-        "size": size,
-        "archived_at": datetime.now(timezone.utc).isoformat(),
-        "historical_revision_refs": historical_revision_refs,
-    }
     try:
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        _write_json_atomic(manifest_path, manifest_payload)
-        source.replace(destination)
-        if destination.read_bytes() != source_bytes:
-            return {
-                "error_code": "MAINTENANCE_REPAIR_COMMAND_FAILED",
-                "exit_code": 1,
-                "message": "Archived attachment failed byte-for-byte verification.",
-            }
-        manifest_payload["status"] = "archived"
-        _write_json_atomic(manifest_path, manifest_payload)
+        manifest = archive_file(
+            root,
+            source,
+            source_bytes,
+            destination,
+            issue_id=issue_id,
+            category=_ORPHAN_ATTACHMENT_CATEGORY,
+            facts={"historical_revision_refs": historical_revision_refs},
+        )
+    except ArchivedBytesDiffer:
+        return {
+            "error_code": "MAINTENANCE_REPAIR_COMMAND_FAILED",
+            "exit_code": 1,
+            "message": "Archived attachment failed byte-for-byte verification.",
+        }
     except OSError as exc:
         return {
             "error_code": "MAINTENANCE_REPAIR_COMMAND_FAILED",
@@ -281,8 +322,8 @@ def _archive_orphan_attachment_locked(root: Path, issue_id: str, orphan_rel: str
         "error_code": None,
         "exit_code": 0,
         "message": "",
-        "archive_rel": archive_rel,
-        "manifest_rel": manifest_rel,
+        "archive_rel": manifest["archive_path"],
+        "manifest_rel": manifest["archive_path"] + ARCHIVE_MANIFEST_SUFFIX,
     }
 
 

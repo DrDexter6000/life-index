@@ -52,6 +52,7 @@ from tools.ingest.schemas import (
     ROLLBACK_MANIFEST_SCHEMA_VERSION,
     RUN_SCHEMA_VERSION,
 )
+from tools.lib.deleted_entries import highest_deleted_sequence
 from tools.lib.entry_id import new_entry_id
 from tools.lib.file_lock import FileLock
 from tools.lib.frontmatter import SCHEMA_VERSION, format_journal_content
@@ -192,8 +193,8 @@ _JOURNAL_SEQ_RE = re.compile(r"^life-index_(\d{4}-\d{2}-\d{2})_(\d+)\.md$")
 def next_seq_for_date(date: str, data_dir: Path, used_seqs: dict[str, int]) -> int:
     """Return the next available sequence number for *date*.
 
-    Considers existing journal files in *data_dir* and sequences already
-    allocated in the current pass (tracked via *used_seqs*).
+    Considers existing and deleted journal files in *data_dir* and sequences
+    already allocated in the current pass (tracked via *used_seqs*).
     """
     year, month, _day = date.split("-")
     journal_dir = data_dir / "Journals" / year / month
@@ -204,6 +205,8 @@ def next_seq_for_date(date: str, data_dir: Path, used_seqs: dict[str, int]) -> i
             m = _JOURNAL_SEQ_RE.match(f.name)
             if m:
                 max_seq = max(max_seq, int(m.group(2)))
+
+    max_seq = max(max_seq, highest_deleted_sequence(date, data_dir))
 
     if date in used_seqs:
         max_seq = max(max_seq, used_seqs[date])

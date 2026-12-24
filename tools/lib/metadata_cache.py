@@ -1343,6 +1343,17 @@ def reconcile_cache_with_files(
             if row_key in walked_keys:
                 continue
             cursor.execute("DELETE FROM metadata_cache WHERE file_path = ?", (row_key,))
+            # An entry that is gone links to nothing any more.
+            cursor.execute(
+                "DELETE FROM entry_relations WHERE source_path = ?",
+                (
+                    build_journal_path_fields(
+                        row_key,
+                        journals_dir=get_journals_dir(),
+                        user_data_dir=get_user_data_dir(),
+                    )["rel_path"],
+                ),
+            )
             removed += 1
 
         if removed:

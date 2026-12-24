@@ -61,9 +61,9 @@ triggers:
   - **编码与 MCP**：Windows 下**绝不使用无防护 PowerShell 管道（`--data -`）传中文**（PowerShell 5.1 默认 ASCII 会静默存成 `???` 且报成功）；CLI 写无 BOM UTF-8 临时文件并用 `--data-file <file>` 传入。若已连接可选 Life Index MCP 投影，优先直接调用 MCP `fragment_add`（批量带 `compact: true`）、`attachment_inspect`、`journal_get`、`brief`（会话/当日只读简报快照）与 `search`（日常发现带 `compact: true`），直接拿原生单行 UTF-8 JSON，零 shell 引号或临时文件（本地文件/目录路径请传绝对路径——相对本地路径按 MCP 服务工作目录解析；归档 `attachments/...` 引用仍按已配置数据目录解析；若宿主仅暴露部分工具，回退同源 CLI）；否则用直接 CLI 加 UTF-8 `--data-file`。
   - **照片与附件**：随消息附带的文件默认直接归档（禁反问要不要加附件）。本地照片/文件夹先调只读 `life-index attachment inspect "<path>" --json`（支持直接传目录非递归批量）读 EXIF/GPS；照片 EXIF/GPS 在 `fragment add` 时自动存为 `attachments[].exif`，照片 GPS 归该附件事实，不在碎片里猜说话地点，留给 `write` / 晚间 `digest` 提案精细地点；多张或大原图优先派子代理看图只回传纯文字摘要（或看缩略图），避免多 MB 原图塞爆主上下文。
   - **轻收尾**：`fragment add` 返回 `success: true` 即落盘完成；批录或 `write` 优先带 `--compact --json`（附件对象用 `{"source_path": "...", "description": "..."}`）；**不必每条都跑全库 `verify --json`**（批完集中验一次即可）；**不要**为单步记录建多步进度清单空转。
-  - **派生投影自维护**：`write` / `fragment add` / `edit` / `digest write|link` 提交后自动保持两类可重建派生投影新鲜——SQLite（`.index/`，FTS + 元数据缓存）与 Index B（`.life-index/index-b/`，导航树），检索与 `index-tree` 直接可用，`health` 的 `index_tree` 检查即时 `ok`；人类可读 Markdown 索引（`INDEX.md`、`index_YYYY.md`、`index_YYYY-MM.md`、`by-topic/*.md`、`Entities/*.md`）只在显式 `life-index generate-index` 时生成、绝不自动删除——仅当用户要看这类页面时才跑它；`search --level 1` 永远以 live fragments 为准，不依赖 `by-topic/` 是否存在。
+  - **派生投影自维护**：`write` / `fragment add` / `edit` / `digest write|link` 提交后自动保持两类可重建派生投影新鲜——SQLite（`.index/`，FTS + 元数据缓存）与 Index B（`.life-index/index-b/`，导航树），检索与 `index-tree` 直接可用，`health` 的 `index_tree` 检查即时 `ok`；人类可读 Markdown 索引（`INDEX.md`、`index_YYYY.md`、`index_YYYY-MM.md`、`by-topic/*.md`、`Entities/*.md`）只在显式 `life-index generate-index` 时生成、绝不自动删除。
   - **低频长尾授权代操**：仅当现有 CLI 明确不支持且用户当轮明示要求/确认直接修改文件时，先读 [授权代操 SOP](references/DIRECT_EDIT_SOP.md) 执行快照与强制 `verify` 体检。
-- 普通日常 `fragment add` 直接按本卡执行，无需先读 [Alfred role playbook](references/ALFRED_ROLE.md)。
+- 日常 `fragment add` 按本卡即可，无需先读 [Alfred role playbook](references/ALFRED_ROLE.md)。
 <!-- SKILL_SLICE:CAPTURE:END -->
 
 ---
@@ -90,7 +90,7 @@ triggers:
 - **整理稿通道**：`navigate` 中 `digests[]` 与 `entry_pointers` 分列；分页列出整理稿用 `life-index digest list [--limit N --offset M]`，读单篇用 `life-index digest show --date YYYY-MM-DD`，**绝不把整理稿路径传给 `journal batch-get` 或 `--entry-kind digest`**。
 - **计数 vs 观测序列选择**：`aggregate` owns counts, buckets, and claim envelopes（`life-index aggregate --range ... --unit ... --predicate ... --json`）；`trajectory` owns typed observation series（`life-index trajectory --field ... --range YYYY-MM..YYYY-MM`）。Do not use `trajectory` as a hidden counter, and do not use `aggregate` to extract field-value time series.
 - **通用边界**：Always use `journal batch-get` for two or more paths and `journal get` for one. Do not use `index-tree nodes`, `index-tree lens`, or `index-tree shadow` (debug-only legacy diagnostics retained for compatibility) for normal host-agent retrieval/navigation. Do not use `recall`, broad grep, or full-directory reads for new playbooks.
-- **完整性底线（`retrieval_coverage.v1`）**：`min_relevance=0` 是 `search` 内部固定的 recall-first 默认值，不是 Host 可传的 CLI flag，Host 不得尝试 `--min-relevance`。`smart-search` 的 `filtered_results` 只是有界发现 scaffold，不是完整性权威；答案依赖“全部/计数/枚举”时，必须回到 `search` 的 `retrieval_coverage.v1`。只有 `status=complete` 才能声称该次响应携带完整 admitted set；仍为 `partial` 时必须用自然语言向用户披露 `partial_reasons` 与 `limits_applied`，不得静默称“全部”，且不得用 legacy `total_found` / `total_matches` / `total_available` / `has_more` 取代 coverage authority。细则见上方 Playbook。
+- **完整性底线（`retrieval_coverage.v1`）**：`min_relevance=0` 是 `search` 内部固定的 recall-first 默认值，不是 Host 可传的 CLI flag，Host 不得尝试 `--min-relevance`。`smart-search` 的 `filtered_results` 只是有界发现 scaffold，不是完整性权威；答案依赖“全部/计数/枚举”时，必须回到 `search` 的 `retrieval_coverage.v1`。只有 `status=complete` 才能声称该次响应携带完整 admitted set；仍为 `partial` 时必须用自然语言向用户披露 `partial_reasons` 与 `limits_applied`，不得静默称“全部”，且不得用 legacy `total_found` / `total_matches` / `total_available` / `has_more` 取代 coverage authority。
 <!-- GROUNDED_QUERY_SKILL_END -->
 <!-- SKILL_SLICE:RETRIEVAL:END -->
 
@@ -100,8 +100,8 @@ triggers:
 ## Core Constraints
 
 - **Content Preservation (MUST)**：`fragment add` 与 `write` **100% 保留用户原始输入**——不改段落、标题、列表或序号；不修改文件名（不在中英文间加空格）；`地点`/`天气` 等正文 marker 行原样传递。
-- **Guardrails**：**永不删除文件**；用户数据在 `~/Documents/Life-Index/`（与代码隔离，测试必须用临时 `LIFE_INDEX_DATA_DIR`）；`fragment add` 永不查天气、不加地点默认值；**说人话**（不向用户甩内部术语）；**提问必给选项与推荐**（非开放操作类问题给明确选项并标推荐默认项、支持选项卡片优先弹卡片并保留自主回答；关系/隐私/身份严禁标推荐）。
-- **Save-First 地点与天气确认（仅 `write`）**：`write` 成功即已持久化（`confirmation.persisted: true`），先说“已保存”。`needs_confirmation` 为 `false` 直接收尾；为 `true` 时，若 `auto_filled_fields` 非空按 4 行刊头顺口告知（无需回复），若 `pending_approval_candidates` 为 `true` 列出候选链接（**沉默绝不视为同意**，用户明示同意后跑 `life-index confirm --journal "<path>" --approve-related "<rel_path>"`）。用户纠正地点/天气时**必须原地修改**（先 `life-index weather --location "XXX" --date YYYY-MM-DD` 再 `confirm --journal` 或 `edit --journal`，绝不重 `write` 第二篇）。完整天气/地点提取与离线降级规则见 [WEATHER_FLOW.md](references/WEATHER_FLOW.md)。
+- **Guardrails**：**永不直接删除文件**；用户数据在 `~/Documents/Life-Index/`（与代码隔离，测试必须用临时 `LIFE_INDEX_DATA_DIR`）；`fragment add` 永不查天气、不加地点默认值；**说人话**（不向用户甩内部术语）；**提问必给选项与推荐**（非开放操作类问题给明确选项并标推荐默认项、支持选项卡片优先弹卡片并保留自主回答；关系/隐私/身份严禁标推荐）。
+- **Save-First 地点与天气确认（仅 `write`）**：`write` 成功即已持久化（`confirmation.persisted: true`），先说“已保存”。`needs_confirmation` 为 `false` 直接收尾；为 `true` 时，若 `auto_filled_fields` 非空按 4 行刊头顺口告知（无需回复），若 `pending_approval_candidates` 为 `true` 列出候选链接（**沉默绝不视为同意**，用户明示同意后跑 `life-index confirm --journal "<path>" --approve-related "<rel_path>"`）。用户纠正地点/天气时**必须原地修改**（先 `life-index weather --location "XXX" --date YYYY-MM-DD` 再 `confirm --journal` 或 `edit --journal`，绝不重 `write` 第二篇）。
 
 ---
 
@@ -109,7 +109,7 @@ triggers:
 
 - **意图澄清（强制）**：分不清新建 vs 编辑、目标文件不清、或修改范围不清时必须先澄清；分不清碎片 vs 标题日志**不问**，默认 `fragment add`。
 - **碎片与日志（`fragment add` / `write`）**：
-  - `fragment add`：原话入 `text`，`expressed_at` 拿不准省略，补录历史月另传显式 `date`；更正原话先录更正碎片再 `fragment note`（见 [FRAGMENT_PLAYBOOK.md](references/FRAGMENT_PLAYBOOK.md)）。
+  - `fragment add`：原话入 `text`，`expressed_at` 拿不准省略，补录历史月另传显式 `date`；更正原话先录更正碎片再 `fragment note`。
   - `write`：补齐 title/content/date/abstract/topic/mood/tags/people/project（复合热词如 `低熵体` 顺手保留母题词如 `熵`）；跨时间线思考类日志可顺手 `search --compact` 关联强呼应旧文/日整理稿；`related_candidates` 按 `entry_kind` 解引用（`"journal"` → `journal get`，`"digest"` → `digest show`）；`journal_commit.status == "complete"` 或 `write_outcome="success_degraded"` 均绝不重写，逐项按 `side_effects[].recovery_strategy` 恢复；`write` / `edit` 返回 `warnings` 含 `topic_not_in_vocabulary` 时日志已保存，从 `valid_values` 选合适主题填入 `suggested_command` 执行，原地改正；媒体交付契约见 `life-index attachment media --help`。
 - **检索与内容身份（`entry_kind`）**：展示一律用 `display_label`（绝不写回当标题）。判断文件身份以 `entry_kind` 为准：`entry_kind == "fragment"` 走 `fragment note`，`entry_kind == "journal"` 走 `edit`；勿用旧文件名 `kind` 当判据。
 
@@ -125,6 +125,7 @@ For the exact flag behavior of an installed command, run `life-index smart-searc
   - **结构化日志（`write` 生成，无 `kind: fragment`）**（`entry_kind == "journal"`）：改地点须先 `life-index weather --location "<新地点>" --date YYYY-MM-DD` 联动更新天气；**补挂附件（仅结构化日志）**：用 `life-index edit --journal "<path>" --add-attachment "<local_path>"` 或 `--remove-attachment`，孤儿/坏附件隔离走 `maintenance audit` → `maintenance repair --ack --apply`。
   - **原始碎片（`kind: fragment`）**（`entry_kind == "fragment"`）：`edit` 仅允许 `--set-location` / `--set-date` / `--set-links`，**禁止传 `--set-weather`** 或解释性字段（报 `E0505`）；更正原话改用 `life-index fragment note`；不可改附件（报 `E0505`，用带 `reply_to` 的新碎片归档）。
   - **`E0202` fail-closed**：原因属 `unreadable` / `not_round_trippable` / `content_key_in_frontmatter` / `no_frontmatter_block` 时如实报告、绝不重试或绕过修复。
+- **删除与找回**：仅当用户本轮点名要删某篇日志或碎片。先 `life-index journal delete --path "<rel_path>" --dry-run`，说清哪篇、影响什么、能找回；用户确认后才 `--apply --expected-sha256 <file_sha256>`。找回：`journal list --deleted` → `journal restore`。
 - **实体维护速查**：先跑 `life-index health --json`（若 `data.upgrade_freshness.suggested_refresh_step` 存在，只运行该只读 `life-index upgrade --plan --json` 指针），黄/红灯再跑 `life-index entity audit --json`；**写入必须有人判**，完整访谈见 [Entity maintenance playbook](references/ENTITY_MAINTENANCE_PLAYBOOK.md)。
 - **低频运维、索引与灾备入口**：索引重建（`index` / `life-index generate-index`，月/年叙事总结由宿主基于确定性证据撰写）、Schema 迁移、安装/升级/技能同步、以及数据备份与灾难恢复（只恢复到空目标目录、校验 manifest、永不覆盖用户数据）——**执行前先读 [Ops playbook](references/OPS_PLAYBOOK.md)**（GUI 升级见 `docs/AGENT_UPDATE_PLAYBOOK.md`）。If an installed Skill cannot access repository docs, run the exact `life-index <command> --help` for that installed command and do not guess options.
 <!-- SKILL_SLICE:CONSTRAINTS_AND_WORKFLOWS:END -->

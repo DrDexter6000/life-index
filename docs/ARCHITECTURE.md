@@ -775,6 +775,12 @@ note 区损坏的文件：`fragment note` 拒绝在其后追加（E0209），原
   契约（`m16.journal.v1`）的 `id` 字段返回该存储 id（无合法 id 时为 `null`），
   `rel_path` 仍是路径。
 
+**已删除的条目**：`journal delete` 不抹掉文件，只把条目与它独用的附件移到
+`.trash/maintenance/deleted-entries/<原相对路径>`，旁边附归档 manifest。“已删除”没有另外的
+登记：该位置有文件而原位置没有，就是已删除（`tools/lib/deleted_entries.py`，唯一判定处）。
+编号分配、附件命名、碎片重试去重与关联检查都查这一处，所以删除过的编号不重用、迟到的重试
+不会写回、指向它的链接不算损坏。
+
 ### 4.8 Day digest 存储形态（digest stored form）
 
 一条 **day digest** 是 Host-Agent 为某个归属日撰写的叙事稿。形状规则只在本节描述

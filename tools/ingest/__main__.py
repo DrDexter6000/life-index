@@ -45,6 +45,7 @@ from tools.ingest.fingerprint import (
 )
 from tools.ingest.adapters.photo_timeline import scan_photo_directory
 from tools.ingest import review as review_module
+from tools.lib.deleted_entries import highest_deleted_sequence
 from tools.lib.paths import get_user_data_dir
 
 # ---------------------------------------------------------------------------
@@ -67,7 +68,7 @@ def _next_seq_for_date(
 ) -> int:
     """Return the next available sequence number for *date*.
 
-    Considers both existing files in *data_dir* and sequences already
+    Considers existing and deleted files in *data_dir* and sequences already
     allocated in the current plan (tracked via *used_seqs*).
     """
     year, month, _day = date.split("-")
@@ -79,6 +80,8 @@ def _next_seq_for_date(
             m = _JOURNAL_SEQ_RE.match(f.name)
             if m:
                 max_seq = max(max_seq, int(m.group(2)))
+
+    max_seq = max(max_seq, highest_deleted_sequence(date, data_dir))
 
     if date in used_seqs:
         max_seq = max(max_seq, used_seqs[date])

@@ -701,7 +701,7 @@ life-index maintenance proposal validate --file proposal.json --json [--data-dir
 |------|------|-----------|
 | `index_freshness` | FTS index health and freshness | `index --check --json` |
 | `entity_audit` | Entity graph quality audit (duplicates, pending candidates, incomplete relationships) | `entity --audit` |
-| `orphan_related_entries` | Fragments and day digests with broken or invalid `related_entries` target paths | Read-only shared relation audit (`audit_related_entries`) |
+| `orphan_related_entries` | Fragments and day digests with broken or invalid `related_entries` target paths; a link to an entry removed with `journal delete` is not broken | Read-only shared relation audit (`audit_related_entries`) |
 | `search_eval_smoke` | Minimal ablation eval smoke test (3 queries) | `entity-graph-eval --queries <fixture>` |
 | `backup_verification` | Backup catalog accessibility check (0 backups → `needs-user-action`; >0 backups → `pass`; restore/recovery is not verified) | `backup --list --dest <path>` |
 | `candidate_edges` | Candidate relationship edges report | `entity --candidate-edges` |
@@ -918,7 +918,9 @@ Schema: `m33.maintenance_restore.v0`
 staging temps). It trusts a sidecar manifest's `original_path` and `sha256` when
 present, infers the original path by stripping the
 `.trash/maintenance/<category>/` prefix for legacy archives, and skips entries
-whose manifest status is `restored`.
+whose manifest status is `restored`. Entries removed with `journal delete` are
+listed too; bring those back with `journal restore`, which also returns their
+attachments and refreshes the index.
 
 `maintenance restore --archive-path <rel> (--dry-run | --apply) --json` moves
 one archived file back to its original data-relative path:

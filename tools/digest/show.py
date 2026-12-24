@@ -34,12 +34,13 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from ..lib.config import DEFAULT_DAY_BOUNDARY, DayBoundaryConfigError, canonical_day_boundary
+from ..lib.deleted_entries import is_deleted
 from ..lib.entry_id import is_valid_entry_id
 from ..lib.errors import ErrorCode
 from ..lib.fragment_notes import split_fragment_notes
 from ..lib.journal_files import DIGEST_FILENAME_RE, JournalFileKind, iter_journal_files_of_kind
 from ..lib.metadata_cache import query_backlinked_by_items_readonly
-from ..lib.paths import get_journals_dir
+from ..lib.paths import get_journals_dir, get_user_data_dir
 from ..lib.quote_check import quote_in_original
 from ..lib.revisions import StoredDigestRevision, read_digest_revisions
 from .files import (
@@ -537,6 +538,11 @@ def show_digest(
                 "day_boundary": served.digest.day_boundary,
                 "inputs": [dict(item) for item in served.digest.inputs],
                 "related_entries": list(served.digest.related_entries),
+                "deleted_related_entries": [
+                    target
+                    for target in served.digest.related_entries
+                    if is_deleted(target, get_user_data_dir())
+                ],
                 "written_at": served.digest.written_at,
                 "written_by": served.digest.written_by,
                 "descriptive": dict(served.digest.descriptive),

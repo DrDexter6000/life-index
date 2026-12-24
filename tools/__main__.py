@@ -14,7 +14,7 @@ Commands:
     search    Search journals (pure dual-pipeline)
     smart-search  Deterministic evidence scaffold for host agents
     edit      Edit a journal entry
-    journal   Read journals through stable get/list contracts
+    journal   Read, delete and restore entries through stable contracts
     attachment  Read/export/stream archived attachments
     entity    Manage entity graph
     weather   Query weather information
@@ -251,7 +251,7 @@ def print_usage(show_all: bool = False) -> None:
     )
     print("  search    Search journals")
     print("  smart-search  Deterministic evidence scaffold for host agents")
-    print("  journal   Read journals through stable get/list contracts")
+    print("  journal   Read, delete and restore entries through stable contracts")
     print("  index-tree  Index Tree Evidence Navigation")
     print("  entity    Manage entity graph")
     print("  attachment  Read/export/stream archived attachments")

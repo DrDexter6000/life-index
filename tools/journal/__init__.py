@@ -1,1 +1,1 @@
-"""Read-only journal CLI contract."""
+"""Journal CLI contract: read, delete and restore entries."""

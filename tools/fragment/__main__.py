@@ -92,6 +92,8 @@ def _compact_add_payload(result: Dict[str, Any], stored_text: str) -> Dict[str, 
     attachment_exif = result.get("attachment_exif")
     if attachment_exif:
         compact["attachment_exif"] = attachment_exif
+    if result.get("deleted"):
+        compact["deleted"] = True
     return compact
 
 
@@ -239,6 +241,9 @@ _ADD_EPILOG = (
     "full diagnostic envelope with side_effects and recovery instructions.\n"
     "Batch capture can pass --compact on every call without ever hiding a\n"
     "failure or warning.\n"
+    "\n"
+    "A retry of a fragment the user has deleted writes nothing and answers\n"
+    "deleted: true; `life-index journal restore` brings the fragment back.\n"
     "\n"
     "JSON payload fields (the accepted top-level keys; unknown keys are refused\n"
     "by name):\n"

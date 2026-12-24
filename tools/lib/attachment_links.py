@@ -20,7 +20,7 @@ import re
 # and query parameters (e.g. ``?u=attachments/x``) from being read as refs.
 ATTACHMENT_REF_PATTERN = re.compile(
     r"!\[[^\]]*\]\((?P<path>(?:[^()\r\n]|\([^()\r\n]*\))+)\)"
-    r"|\[[^\]]*\]\((?P<link>(?:\.\./)*attachments/(?:[^()\r\n]|\([^()\r\n]*\))+)\)"
+    r"|\[[^\]]*\]\((?P<link><?(?:\.\./)*attachments/(?:[^()\r\n]|\([^()\r\n]*\))+)\)"
     r"|(?<![/:=?&])(?P<plain>(?:\.\./)*attachments/"
     r"(?:[^\s()<>\"'`,;]|(?:\s?\([^()\r\n]*\)))+)",
     re.IGNORECASE,
@@ -37,6 +37,12 @@ MARKDOWN_INLINE_LINK_PATTERN = re.compile(
 _EXTERNAL_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
 
 _FRAGMENT_OR_QUERY_RE = re.compile(r"[#?]")
+
+# The two other standard ways to write a target: ``<a b.png>``, needed when a
+# path has spaces, and a title after it: ``a.png "title"``.
+_BRACKETED_OR_TITLED_RE = re.compile(
+    r"(?:<(?P<bracketed>[^<>]+)>|(?P<path>[^\"]+?))(?:\s+\"[^\"]*\")?"
+)
 
 
 def is_external_link_target(target: str) -> bool:
@@ -68,7 +74,7 @@ def extract_body_attachment_refs(body: str) -> list[str]:
 
 
 def clean_markdown_link_target(target: str) -> str:
-    """The file a Markdown link target addresses, whitespace stripped.
+    """The file a Markdown link target addresses, without brackets or title.
 
     For external URLs (``http:``, ``https:``, ``mailto:``, ``ftp:``, ``data:``)
     the fragment/query part is stripped. For local ``.md`` page targets an
@@ -80,6 +86,9 @@ def clean_markdown_link_target(target: str) -> str:
     cleaned = target.strip()
     if not cleaned:
         return ""
+    written = _BRACKETED_OR_TITLED_RE.fullmatch(cleaned)
+    if written is not None:
+        cleaned = (written["bracketed"] or written["path"]).strip()
     if _EXTERNAL_SCHEME_RE.match(cleaned):
         return _FRAGMENT_OR_QUERY_RE.split(cleaned, maxsplit=1)[0]
     match = _FRAGMENT_OR_QUERY_RE.search(cleaned)

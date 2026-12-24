@@ -20,7 +20,7 @@ GUI 进程对 Life Index 数据目录只拥有**经 CLI 的间接访问**。以�
 
 | 路径 | 归属 | GUI 访问方式 |
 |---|---|---|
-| `Journals/` | 用户数据真相源 | `fragment add` / `write` / `edit`（写）、`journal get` / `digest show` / `search`（读） |
+| `Journals/` | 用户数据真相源 | `fragment add` / `write` / `edit`（写）、`journal delete` / `journal restore`（删除与恢复）、`journal get` / `digest show` / `search`（读） |
 | `attachments/` | 用户数据真相源 | `fragment add` 的 `attachments[].source_path`（入账）、`attachment media` / `--info` / `--export`（读） |
 | `entity_graph.yaml` | 用户数据真相源 | `entity` 命令族 |
 | `.index/`（SQLite 派生态） | CLI 拥有 | 由 CLI 在写入热路径自动刷新；GUI 只经 `search` / `journal get` 读取投影 |
@@ -157,7 +157,8 @@ life-index fragment add --data-file capture.json --compact --json
 
 同键同文重试返回 `success: true`、`deduplicated: true`，`id` / `rel_path` / `date` 是
 **已存碎片**的值，`side_effects` 中 `journal_commit` 为 `skipped`（未写任何内容）。
-GUI 应把它当作“已入账”确认，而不是错误。
+GUI 应把它当作“已入账”确认，而不是错误。若响应另带 `deleted: true`，说明这条碎片已被
+用户删除，重试没有把它写回；GUI 应清掉待发队列里的这一条，不再重试。
 
 ### 3.2 `unapplied_attachments_count > 0` + `unapplied_attachments[]`（零丢照片）
 
@@ -269,6 +270,26 @@ life-index digest link --date 2026-03-07 --add <rel_path> --expected-revision 2 
 `.life-index/index-b/`。GUI 永不需要触发“先建索引再读”。legacy Markdown 索引
 （`INDEX.md`、`index_YYYY-MM.md`、`by-topic/`）是 `life-index generate-index` 的
 **按需产物**，GUI 不读取、不依赖、不生成它们。
+
+### 4.6 删除与恢复一篇日志或碎片
+
+```bash
+life-index journal delete --path <rel_path> --dry-run --json
+life-index journal delete --path <rel_path> --apply --expected-sha256 <file_sha256> --json
+life-index journal restore --path <rel_path> --apply --json
+life-index journal list --deleted --limit N --offset M --json
+```
+
+- 时序：先 `--dry-run`，把标题、日期、随走与留下的附件、`referenced_by` 展示给用户；用户
+  确认后带上同一次返回的 `file_sha256` 执行。整理稿没有删除入口。
+- 删除可恢复；关联它的日志与摘要不被改写，读取时由 `deleted_related_entries` 标明，GUI 把
+  这些链接显示为“已删除”而不是坏链。
+- `JOURNAL_CONTENT_CHANGED`：重新预览再请用户确认，不得自动重试；`JOURNAL_ALREADY_DELETED`：
+  按已完成处理；`JOURNAL_FILE_BUSY` / `JOURNAL_LOCK_TIMEOUT`：条目没动，可稍后重试。
+- `index_status: "degraded"` 时条目**已经删除**，只提示索引待修复（`life-index index`）。
+- 能力判定：`life-index journal --help` 的子命令中有 `delete`；没有时不显示删除入口。
+
+字段与错误码全表见 [capture-and-archive](./api/capture-and-archive.md) 的*删除与恢复*。
 
 ---
 

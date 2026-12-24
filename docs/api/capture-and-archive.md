@@ -816,6 +816,9 @@ fragment 文件，按 channel + message_id 双相等匹配。仅当 message_id �
   种形式）：错误 `FRAGMENT_KEY_CONFLICT`（E0206），零写入，envelope 的
   `details.existing` 携带已存的 `id` 与 `rel_path`，`details.reason` 为
   `text`（正文不同，缺省）或 `reply_to`。
+- 匹配的碎片已被 `journal delete` 删除：迟到的重试不会把它写回来。正文相同时返回成功，
+  `deduplicated: true`、`deleted: true`（`--compact` 同样携带），`rel_path` 是它原来的
+  路径，不写任何文件，也不报未应用附件；正文不同仍是 E0206。未删除的匹配优先。
 - 匹配文件缺少非空 `id`：同一错误，message 点名该文件的 `rel_path` 并说明存储文件
   没有 fragment id；零写入，绝不返回空 id 的去重成功。
 - 多个匹配：同一错误，逐一列出。
@@ -1651,6 +1654,7 @@ fingerprint）、已存的历史修订清单、正文里声明的引用及其现
   描述字段时为 `{}`）：历史修订返回**它自己那一版**的元数据，旧值不因新修订覆盖而
   丢失。
 - `digest.related_entries` — 所选修订存储的结构化外链列表（无则为空数组）。
+- `digest.deleted_related_entries` — 其中已被用户删除、当前打不开的条目（见 `journal delete`）。
 - `backlinked_by` / `backlinked_by_items` / `backlinked_by_scope` / `relation_index_status` — 严格只读查询 `entry_relations` 得到的当前现役反链来源列表（`backlinked_by_scope: "current_live_sources"`，含日志与日整理稿）；`backlinked_by_items` 与 `backlinked_by` 严格同序、同基数、同三态，每项固定 4 字段 `{rel_path, display_label, date, entry_kind}`（摘要反链来源仅从文件名派生 `entry_kind: "digest"` 与 `date`、`display_label: null`，绝不入 `metadata_cache`）。当关系索引不存在或不可读时两者均为 `null` 并返回 `relation_index_status: "missing" | "unavailable"`，绝不创建目录或数据库。
 - `revisions` — 已存的历史修订（`list_digest_revisions` 的结果，按修订号排序；
   不含现役文件）。每项带自己的 `file_sha256` 与结构问题。**同一个修订号被两个文件
@@ -2876,13 +2880,18 @@ life-index journal get --path <rel-path>
 life-index journal get --id <journal-id>
 life-index journal batch-get --path <rel-path> [--path <rel-path> ...]
 life-index journal list --recent [--limit <n>] [--offset <n>]
+life-index journal list --deleted [--limit <n>] [--offset <n>]
+life-index journal delete --path <rel-path> --dry-run
+life-index journal delete --path <rel-path> --apply --expected-sha256 <hex>
+life-index journal restore --path <rel-path> (--dry-run | --apply)
 python -m tools journal get --path <rel-path>
 python -m tools journal batch-get --path <rel-path> --path <rel-path>
 python -m tools journal list --recent
 ```
 
-`journal` 是面向 GUI / 高级模块消费者的只读 journal 读取契约。它不修改
-`Journals/`、索引、附件或 entity graph。
+`journal` 是面向 GUI / 高级模块消费者的条目读取、删除与恢复契约。`get` / `batch-get` /
+`list` 以及所有 `--dry-run` 只读，不修改 `Journals/`、索引、附件或 entity graph；
+只有 `delete --apply` 与 `restore --apply` 会移动文件，见下方*删除与恢复*。
 
 ### 参数
 
@@ -2902,11 +2911,12 @@ python -m tools journal list --recent
 | `--id` | string[] | 与 `--path` 至少一项 | - | 持久 entry id，可重复；同一调用内全部 id 选择器由**一次**档案扫描解析。以 `Journals/` 开头的值按 `--path` 处理 |
 | `--json` | flag | 否 | false | 兼容参数；当前输出始终为 JSON |
 
-#### `journal list --recent`
+#### `journal list`
 
 | 名称 | 类型 | 必填 | 默认值 | 说明 |
 |------|------|------|--------|------|
-| `--recent` | flag | 是 | - | 按日期 + 序号倒序返回真实 journal 文件 |
+| `--recent` | flag | 与 `--deleted` 二选一 | - | 按日期 + 序号倒序返回真实 journal 文件 |
+| `--deleted` | flag | 与 `--recent` 二选一 | - | 返回已删除、可恢复的条目，最近删除的在前 |
 | `--limit` | int | 否 | 20 | 返回条数；`0` 表示不限制当前页大小 |
 | `--offset` | int | 否 | 0 | 分页偏移量 |
 | `--json` | flag | 否 | false | 兼容参数；当前输出始终为 JSON |
@@ -2986,6 +2996,7 @@ python -m tools journal list --recent
 | `data.content` | string | journal 正文，不含 frontmatter；带碎片更正 note 的文件这里始终是**原文**（note 区被剥离） |
 | `data.notes` | array | 碎片更正 note 列表（additive），每项 `id` / `noted_at` / `by` / `text` / `based_on`；无 note 的文件为空数组。语法见 `docs/ARCHITECTURE.md` 的*碎片更正 note 存储形态*；其 `notes_boundary` 是 note 机制的内部 frontmatter 键，只有 `fragment note` 写它，任何命令都不接受它作为输入（`write` 以 `E0001` 拒绝并点名该字段） |
 | `data.notes_malformed` | boolean | 仅在 note 区损坏时出现（additive，为 true）：`content` 仍是原文，`notes` 只含损坏点之前成功解析的 note |
+| `data.deleted_related_entries` | string[] | `related_entries` 中已被用户删除的条目（additive）；链接本身保留在文件里，条目恢复后自动离开此列表 |
 | `data.attachments` | array | 从 frontmatter `attachments` 规范化后的附件元数据 |
 | `data.word_count` | int | 基于**原文**的轻量计数：CJK 字符按字符计，非 CJK 字母数字连续片段按词计；纯非 CJK 文本保持空白分词口径 |
 | `data.lookup` | object | 仅按 id 读取且扫描不完整时出现（additive）：`{"unread_paths": <n>}`，条目已找到，但档案里有 n 个路径没读出来 |
@@ -3083,6 +3094,47 @@ digest 携带的 `id` **不能**通过它解析，`--path` 也不服务 digest�
 内容身份判据。拿不到 frontmatter 的表面（如 FTS 索引行结果）保持旧 shape
 （不带 `entry_kind`），绝不猜测。
 
+### 删除与恢复
+
+`journal delete` 一次处理一篇日志或碎片（不含整理稿）。**不抹掉任何内容**：条目和只有它
+在用的附件被移到数据目录的 `.trash/maintenance/deleted-entries/`，保持原相对路径；
+`journal restore` 把它们逐字节移回。`backup --full` 会带上这个位置。是否该删由用户决定，
+命令只报告影响并执行。
+
+- **先看后删**：`--dry-run` 零写入，返回下表字段；`--apply` 必须带它给出的
+  `file_sha256`。条目在此期间有任何改动即以 `JOURNAL_CONTENT_CHANGED` 拒绝。
+- **附件**：只有该条目在用的附件随它移走（`attachments.moves`）；留在原处的列在
+  `attachments.kept`，`reason` 为 `shared`（`used_by` 点名谁在用）、`missing`、
+  `not_a_regular_file`、`scan_incomplete`（有文件读不出，无法证明没人用）或 `busy`
+  （执行时没能移动）。恢复时按条目自己的引用取回附件。
+- **关联它的日志与整理稿**：内容一律不改，`referenced_by` 只是告知。之后读取它们时，
+  `deleted_related_entries` 标明哪些链接指向已删除的条目；`verify` 不把这类链接当作问题；
+  整理稿引用的碎片按既有规则显示为缺失。条目恢复后这些自动复原。
+- **编号不重用**：删除过的序号与附件文件名一直被占用，旧链接不会指到另一篇。
+- **索引**：删除或恢复后立即更新。更新失败不影响已完成的移动：`success` 仍为 `true`，
+  由 `index_status: "degraded"` 与 `side_effects[]` 单独报告，运行 `life-index index` 修复。
+- **重复删除**：以 `JOURNAL_ALREADY_DELETED` 告知，`details` 带 `deleted_at` 与
+  `restore_command`；对已删除的路径执行 `journal get` 仍是 `JOURNAL_NOT_FOUND`，
+  但 `details.deleted` 为 `true`。
+
+`delete` 的 `data` 字段：
+
+| 字段 | 说明 |
+|------|------|
+| `rel_path` / `id` / `title` / `display_label` / `date` / `entry_kind` | 供用户辨认是哪一篇 |
+| `file_sha256` | 传给 `--expected-sha256` |
+| `attachments.moves` / `attachments.kept` | 见上 |
+| `referenced_by` | 提到它的日志、碎片、整理稿与常设文件：`{rel_path, entry_kind}`，常设文件为 `"document"` |
+| `unreadable_paths` | 查找引用时没读出来的路径；非空表示 `referenced_by` 可能不全 |
+| `recoverable` / `restore_command` | 可恢复，以及恢复用的命令 |
+| `dry_run` / `applied` | 本次是否真的执行 |
+| `deleted_at` / `write_outcome` / `index_status` / `side_effects_status` / `side_effects` | 仅 `--apply` |
+
+`restore` 返回同样的辨认字段，外加 `attachments`（移回的附件路径）与
+`missing_attachments`（条目引用、但两处都找不到的附件）；恢复前检查全部目标，绝不覆盖
+现有文件。`list --deleted` 的条目与 `list --recent` 同形，多一个 `deleted_at`，
+`sort` 为 `"deleted_at_desc"`。
+
 ### 错误行为
 
 错误以 JSON 输出到 stdout，并以非零状态码退出：
@@ -3115,6 +3167,14 @@ digest 携带的 `id` **不能**通过它解析，`--path` 也不服务 digest�
 | `JOURNAL_ARGUMENT_INVALID` | 参数无效：负数 `--limit` / `--offset`、既不是合法 id 也不以 `Journals/` 开头的 `--id` 值等 |
 | `JOURNAL_BATCH_TOO_LARGE` | `batch-get` 请求超过单次批量读取上限 |
 | `JOURNAL_READ_FAILED` | 读取 journal 时发生 OS 错误，或文件不是合法 UTF-8 |
+| `JOURNAL_KIND_UNSUPPORTED` | `delete` / `restore` 的目标是整理稿 |
+| `JOURNAL_CONTENT_CHANGED` | 条目与预览时不同，未删除；重新 `--dry-run` |
+| `JOURNAL_ALREADY_DELETED` | 条目此前已删除；`details` 带 `deleted_at` 与 `restore_command` |
+| `JOURNAL_FILE_BUSY` | 文件被其他程序占用或不可写，条目未移动 |
+| `JOURNAL_LOCK_TIMEOUT` | 另一项写入正在进行；稍后重试 |
+| `JOURNAL_NOT_DELETED` | `restore` 的条目本来就在原处 |
+| `JOURNAL_RESTORE_TARGET_EXISTS` | 条目的附件路径上已有另一个不同的文件，未移动任何文件；`details.attachment` 点名 |
+| `JOURNAL_DELETE_FAILED` / `JOURNAL_RESTORE_FAILED` | 其他文件系统错误，或归档记录与文件不符；条目未移动 |
 
 ### schema_version Policy
 

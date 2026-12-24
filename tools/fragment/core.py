@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ..lib.config import FILE_LOCK_TIMEOUT_DEFAULT, resolve_user_data_dir
+from ..lib.deleted_entries import deleted_counterpart
 from ..lib.errors import ErrorCode, create_error_response
 from ..lib.entry_id import new_entry_id
 from ..lib.file_lock import FileLock, LockTimeoutError, get_journals_lock_path
@@ -690,6 +691,7 @@ def _shift_month(year: int, month: int, delta: int) -> Tuple[int, int]:
 
 
 def _dedupe_window_dirs(year: int, month: int) -> List[Path]:
+    """The candidate months as live folders."""
     journals_dir = get_journals_dir()
     return [
         journals_dir / str(shift_year) / f"{shift_month:02d}"
@@ -713,12 +715,20 @@ def _candidate_matches(
     prefilter. Other ids parse every readable file. Unreadable directories,
     invalid UTF-8, and unreadable frontmatter are counted without refusing the
     user's words.
+
+    Deleted fragments are looked at too (``deleted`` in the match): a retry
+    that arrives after the user deleted its fragment must not bring it back.
+    A live match always wins over a deleted one.
     """
+    data_dir = get_journals_dir().parent
+    live_dirs = _dedupe_window_dirs(year, month)
+    windows = [(month_dir, month_dir) for month_dir in live_dirs]
+    windows += [(month_dir, deleted_counterpart(month_dir, data_dir)) for month_dir in live_dirs]
     matches: List[Dict[str, Any]] = []
     unreadable = 0
     prefilter_safe = _DEDUPE_LITERAL_ID_RE.fullmatch(message_id) is not None
     quoted_id = json.dumps(message_id, ensure_ascii=False)
-    for month_dir in _dedupe_window_dirs(year, month):
+    for live_dir, month_dir in windows:
         try:
             with os.scandir(month_dir) as entries:
                 for _entry in entries:
@@ -759,8 +769,9 @@ def _candidate_matches(
             matches.append(
                 {
                     "id": str(metadata.get("id") or ""),
-                    "rel_path": _rel_path(path),
-                    "journal_path": str(path),
+                    "deleted": month_dir != live_dir,
+                    "rel_path": _rel_path(live_dir / path.name),
+                    "journal_path": str(live_dir / path.name),
                     "expressed_at": str(metadata.get("expressed_at") or ""),
                     "ingested_at": str(metadata.get("ingested_at") or ""),
                     "date": str(metadata.get("date") or ""),
@@ -770,7 +781,7 @@ def _candidate_matches(
                     "attachment_exif": _stored_attachment_exif(stored_attachments),
                 }
             )
-    return matches, unreadable
+    return [match for match in matches if not match["deleted"]] or matches, unreadable
 
 
 def _conflict_error(matches: List[Dict[str, Any]], *, different: str = "text") -> Dict[str, Any]:
@@ -1391,6 +1402,11 @@ def add_fragment(data: Dict[str, Any]) -> Dict[str, Any]:
                         return _conflict_error(matches)
                     if matches[0]["reply_to"] != normalized.get("reply_to"):
                         return _conflict_error(matches, different="reply_to")
+                    if matches[0].get("deleted"):
+                        result["deleted"] = True
+                        return _deduplicated_envelope(
+                            result, matches[0], result["dedupe_check"], timer
+                        )
                     unapplied = _unapplied_dedupe_attachments(attachments, matches[0])
                     if unapplied:
                         # Honesty first: a dedupe never mutates the stored

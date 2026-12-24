@@ -149,7 +149,7 @@ def _detect_layout(data_dir: Path) -> list[Issue]:
     ]
 
 
-def _iter_live_markdown(data_dir: Path) -> list[Path]:
+def _iter_live_markdown(data_dir: Path, unreadable: list[Path] | None = None) -> list[Path]:
     """Enumerate live Markdown content files, never dot-directories or indexes.
 
     Live content is fragments and digests under ``Journals/`` through the
@@ -162,12 +162,16 @@ def _iter_live_markdown(data_dir: Path) -> list[Path]:
     ``.index/``, ``.cache/``), the generated root index (``INDEX.md``),
     generated ``index_*.md`` files and ``by-topic/`` pages are not live
     content and are never scanned here.
+
+    ``unreadable`` (when supplied) collects the journal paths that could not
+    be listed.
     """
     paths: list[Path] = []
     paths.extend(
         iter_journal_files_of_kind(
             data_dir / "Journals",
             kinds=(JournalFileKind.FRAGMENT, JournalFileKind.DIGEST),
+            unreadable=unreadable,
         )
     )
     for spec in C8_DOCUMENTS.values():

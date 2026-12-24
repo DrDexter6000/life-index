@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only journal get/list contract for Life Index CLI consumers."""
+"""Journal get/list/delete/restore contract for Life Index CLI consumers."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from typing import Any
 
 from tools.lib.attachment import normalize_attachment_entries
 from tools.lib.chinese_tokenizer import count_cjk_words
+from tools.lib.deleted_entries import is_deleted
 from tools.lib.entry_id import is_valid_entry_id
 from tools.lib.entry_id_lookup import EntryIdLookup, resolve_entry_ids
 from tools.lib.fragment_notes import split_fragment_notes
@@ -88,7 +89,7 @@ def _print_json(payload: dict[str, Any]) -> None:
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="life-index journal",
-        description="Read Life Index journals through a stable CLI contract.",
+        description="Read, delete and restore Life Index entries through a stable CLI contract.",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -126,15 +127,48 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     batch_parser.add_argument("--json", action="store_true", help="Accepted for compatibility.")
 
     list_parser = subparsers.add_parser("list", help="List journal entries as JSON.")
-    list_parser.add_argument(
+    list_view = list_parser.add_mutually_exclusive_group(required=True)
+    list_view.add_argument(
         "--recent",
         action="store_true",
-        required=True,
         help="Return journals in deterministic recent-first order.",
+    )
+    list_view.add_argument(
+        "--deleted",
+        action="store_true",
+        help="Return deleted entries that can be restored, last deleted first.",
     )
     list_parser.add_argument("--limit", type=int, default=20, help="Maximum items to return.")
     list_parser.add_argument("--offset", type=int, default=0, help="Pagination offset.")
     list_parser.add_argument("--json", action="store_true", help="Accepted for compatibility.")
+
+    delete_parser = subparsers.add_parser(
+        "delete",
+        help="Delete one journal or fragment the user asked to delete (recoverable).",
+        description=(
+            "Take one entry out of the archive, with the attachments only it uses. Nothing is"
+            " erased: `journal restore` brings it back. Run --dry-run first, show the user what"
+            " it reports, then run --apply with the file_sha256 it returned."
+        ),
+    )
+    restore_parser = subparsers.add_parser(
+        "restore",
+        help="Bring back one deleted entry and its attachments.",
+        description="Bring back one deleted entry. `journal list --deleted` shows them.",
+    )
+    for sub in (delete_parser, restore_parser):
+        sub.add_argument(
+            "--path", required=True, metavar="REL_PATH", help="Journal path under Journals/."
+        )
+        mode = sub.add_mutually_exclusive_group(required=True)
+        mode.add_argument("--dry-run", action="store_true", help="Report only; change nothing.")
+        mode.add_argument("--apply", action="store_true", help="Do it.")
+        sub.add_argument("--json", action="store_true", help="Accepted for compatibility.")
+    delete_parser.add_argument(
+        "--expected-sha256",
+        metavar="HEX",
+        help="Required with --apply: the file_sha256 from --dry-run. Refused if it changed.",
+    )
 
     return parser.parse_args(argv)
 
@@ -192,6 +226,14 @@ def _resolve_journal_ref(raw_ref: str) -> Path:
         )
 
     if not candidate.exists() or not candidate.is_file():
+        if is_deleted("/".join(parts), data_root):
+            from tools.journal.delete import already_deleted
+
+            raise JournalContractError(
+                "JOURNAL_NOT_FOUND",
+                "This entry was deleted; it can be restored.",
+                already_deleted("/".join(parts)),
+            )
         raise JournalContractError("JOURNAL_NOT_FOUND", "Journal file was not found.")
     return candidate
 
@@ -278,6 +320,7 @@ def _journal_item_from_content(path: Path, content: str) -> dict[str, Any]:
     # The same label `journal list` shows: same normalized title, same original
     # text (notes never label an entry).
     indexable = normalize_indexable_metadata(metadata) or empty_indexable_metadata()
+    related_entries = _normalized_related_entries(metadata)
     item: dict[str, Any] = {
         "id": _stored_entry_id(metadata),
         "rel_path": rel_path,
@@ -285,7 +328,11 @@ def _journal_item_from_content(path: Path, content: str) -> dict[str, Any]:
         "entry_kind": classify_entry_kind(path, metadata),
         "display_label": display_label(indexable["title"], notes_split.original_text, path),
         "metadata": metadata,
-        "related_entries": _normalized_related_entries(metadata),
+        "related_entries": related_entries,
+        # The links the file still holds to entries the user deleted.
+        "deleted_related_entries": [
+            target for target in related_entries if is_deleted(target, get_user_data_dir())
+        ],
         "content": notes_split.original_text,
         "notes": [note.to_dict() for note in notes_split.notes],
         "attachments": normalize_attachment_entries(
@@ -585,6 +632,9 @@ def _handle_list(args: argparse.Namespace) -> dict[str, Any]:
             "Journal list limit and offset must be non-negative.",
         )
 
+    if args.deleted:
+        return _list_deleted(args)
+
     all_items: list[dict[str, Any]] = []
     unreadable_paths: list[str] = []
     for path in _journal_paths_recent():
@@ -599,25 +649,79 @@ def _handle_list(args: argparse.Namespace) -> dict[str, Any]:
                 user_data_dir=get_user_data_dir(),
             )
             unreadable_paths.append(path_fields["rel_path"])
+    return _json_success(_list_page(args, all_items, unreadable_paths, sort="date_desc"))
+
+
+def _list_deleted(args: argparse.Namespace) -> dict[str, Any]:
+    from tools.journal.delete import deleted_entries
+
+    items: list[dict[str, Any]] = []
+    unreadable_paths: list[str] = []
+    for archived, rel_path, deleted_at in deleted_entries():
+        try:
+            summary = _journal_summary(archived)
+        except (OSError, UnicodeDecodeError):
+            unreadable_paths.append(rel_path)
+            continue
+        summary["rel_path"] = rel_path
+        summary["journal_route_path"] = rel_path.removeprefix(JOURNAL_PATH_PREFIX)
+        summary["deleted_at"] = deleted_at
+        items.append(summary)
+    items.sort(key=lambda item: (item["deleted_at"], item["rel_path"]), reverse=True)
+    return _json_success(_list_page(args, items, unreadable_paths, sort="deleted_at_desc"))
+
+
+def _list_page(
+    args: argparse.Namespace,
+    all_items: list[dict[str, Any]],
+    unreadable_paths: list[str],
+    *,
+    sort: str,
+) -> dict[str, Any]:
     total_matches = len(all_items)
     window = all_items[args.offset :]
     if args.limit > 0:
         window = window[: args.limit]
     total_found = len(window)
     has_more = (args.offset + total_found) < total_matches if args.limit != 0 else False
-    return _json_success(
-        {
-            "items": window,
-            "total_matches": total_matches,
-            "total_found": total_found,
-            "limit": args.limit,
-            "offset": args.offset,
-            "has_more": has_more,
-            "sort": "date_desc",
-            "unreadable_paths": unreadable_paths,
-            "unreadable_count": len(unreadable_paths),
-        }
-    )
+    return {
+        "items": window,
+        "total_matches": total_matches,
+        "total_found": total_found,
+        "limit": args.limit,
+        "offset": args.offset,
+        "has_more": has_more,
+        "sort": sort,
+        "unreadable_paths": unreadable_paths,
+        "unreadable_count": len(unreadable_paths),
+    }
+
+
+def _handle_delete_or_restore(args: argparse.Namespace) -> dict[str, Any]:
+    from tools.journal.delete import EntryDeletionError, delete_entry, restore_entry
+
+    name = PurePosixPath(args.path.strip().replace("\\", "/")).name
+    if classify_journal_path(Path(name)) is JournalFileKind.DIGEST:
+        raise JournalContractError(
+            "JOURNAL_KIND_UNSUPPORTED",
+            "Only journals and fragments can be deleted or restored, not digests.",
+            {"path": args.path},
+        )
+    rel_path = "/".join(_normalized_ref(args.path))
+    try:
+        if args.command == "restore":
+            return _json_success(restore_entry(rel_path, apply=args.apply))
+        if args.apply and not args.expected_sha256:
+            raise JournalContractError(
+                "JOURNAL_ARGUMENT_INVALID",
+                "journal delete --apply needs --expected-sha256: run --dry-run first, show the"
+                " user what it reports, and pass its file_sha256.",
+            )
+        return _json_success(
+            delete_entry(rel_path, apply=args.apply, expected_sha256=args.expected_sha256)
+        )
+    except EntryDeletionError as exc:
+        raise JournalContractError(exc.code, exc.message, exc.details) from exc
 
 
 def _log_journal_call(args: argparse.Namespace, payload: dict[str, Any], elapsed_ms: float) -> None:
@@ -670,6 +774,8 @@ def main(argv: list[str] | None = None) -> None:
             payload = _handle_batch_get(args)
         elif args.command == "list":
             payload = _handle_list(args)
+        elif args.command in {"delete", "restore"}:
+            payload = _handle_delete_or_restore(args)
         else:
             payload = _json_error("JOURNAL_ARGUMENT_INVALID", "Unsupported journal command.")
             _log_journal_call(args, payload, (time.perf_counter() - started) * 1000.0)

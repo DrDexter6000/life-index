@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from tools.lib.deleted_entries import is_deleted
 from tools.lib.frontmatter import parse_frontmatter
 from tools.lib.journal_files import (
     JournalFileKind,
@@ -46,7 +47,8 @@ from tools.lib.schema import validate_canonical_relation_target
 #   resolution escapes the user data directory (a symlink out of the archive).
 # - ``self_link``: the target equals the source's own canonical rel_path.
 # - ``missing_target``: a canonical, contained path whose file does not exist
-#   on disk (or is not a regular file).
+#   on disk (or is not a regular file). An entry removed with ``journal
+#   delete`` is not missing: its links are kept and are no issue.
 # - ``invalid_shape``: the whole ``related_entries`` value is not a list (a
 #   malformed scalar), so its items cannot be audited individually.
 REASON_INVALID_TARGET = "invalid_target"
@@ -155,6 +157,10 @@ def _audit_target(
             reason=REASON_INVALID_TARGET,
         )
     if not candidate.is_file():
+        if is_deleted(target, user_data_dir):
+            # The user deleted that entry; the link is kept so that restoring
+            # the entry restores the link.
+            return None
         return RelationAuditIssue(
             source_path=source_path,
             source_kind=source_kind,
