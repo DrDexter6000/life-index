@@ -8,6 +8,7 @@ topic, and an edit that does not touch topic add no ``warnings`` key.
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -57,6 +58,19 @@ def _write(cli, *flags, **fields):
     return cli("write", "--data", json.dumps(payload), *flags)
 
 
+def _run_suggested(cli, warning, topics):
+    """Execute the command the program handed out, exactly as an agent would.
+
+    Renaming the command or its flag is allowed; handing out a command that no
+    longer works is not.
+    """
+    placeholder = "<topic>[,<topic>]"
+    assert placeholder in warning["suggested_command"]
+    program, *args = shlex.split(warning["suggested_command"].replace(placeholder, topics))
+    assert program == "life-index"
+    return cli(*args)
+
+
 def _stored_topic(path):
     return parse_frontmatter(Path(path).read_text(encoding="utf-8"))[0].get("topic")
 
@@ -75,8 +89,11 @@ def test_write_saves_and_warns(cli, topic, invalid):
     assert warning["field"] == "topic"
     assert warning["invalid_values"] == invalid
     assert warning["valid_values"] == sorted(VALID_TOPICS)
-    assert result["journal_path"] in warning["suggested_command"]
-    assert "--set-topic" in warning["suggested_command"]
+
+    rc, fixed = _run_suggested(cli, warning, "work,learn")
+    assert (rc, fixed["success"]) == (0, True)
+    assert "warnings" not in fixed
+    assert _stored_topic(result["journal_path"]) == ["work", "learn"]
 
 
 @pytest.mark.parametrize("fields", [{"topic": ["work", "life"]}, {"topic": "work"}, {}])
@@ -108,11 +125,11 @@ def test_edit_saves_and_warns_then_the_correction_clears_it(cli):
     assert (rc, bad["success"]) == (0, True)
     assert _stored_topic(path) == ["nonsense"]
     assert bad["warnings"][0]["invalid_values"] == ["nonsense"]
-    assert path in bad["warnings"][0]["suggested_command"]
 
     _, untouched = cli("edit", "--journal", path, "--set-title", "new")
     assert "warnings" not in untouched
 
-    _, fixed = cli("edit", "--journal", path, "--set-topic", "learn")
+    rc, fixed = _run_suggested(cli, bad["warnings"][0], "learn")
+    assert (rc, fixed["success"]) == (0, True)
     assert "warnings" not in fixed
     assert _stored_topic(path) == ["learn"]
