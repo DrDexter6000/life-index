@@ -29,6 +29,7 @@ from ..lib.entity_schema import EntityGraphValidationError
 from ..lib.errors import ErrorCode, LifeIndexError
 from ..lib.fts_search import bound_fts_query
 from ..lib.search_constants import (
+    MAX_QUERY_NESTING,
     SEMANTIC_TOP_K_DEFAULT,
     SEMANTIC_MIN_SIMILARITY,
     RRF_MIN_SCORE,
@@ -43,6 +44,7 @@ from .l2_metadata import search_l2_metadata
 from .ranking import merge_and_rank_results
 from .keyword_pipeline import (
     _has_explicit_fts_operator,
+    _lex_fts_query,
     _quote_fts_literal,
     run_keyword_pipeline,
 )
@@ -119,16 +121,17 @@ def normalize_entry_kind_filter(entry_kind: Any) -> list[str] | None:
     return normalized or None
 
 
-def _parse_journal_date(filename: str) -> str | None:
-    """Extract the date portion (YYYY-MM-DD) from a journal filename.
-
-    Filenames follow the pattern: life-index_YYYY-MM-DD_NNN.md
-    Returns None if the filename doesn't match the expected pattern.
-    """
-    import re as _re
-
-    m = _re.match(r"life-index_(\d{4}-\d{2}-\d{2})_\d+\.md", filename)
-    return m.group(1) if m else None
+def _date_range(
+    date_from: str | None, date_to: str | None, year: int | None, month: int | None
+) -> tuple[str | None, str | None]:
+    """The one date range that ``year``/``month`` and the given dates leave."""
+    if year is None:
+        return date_from, date_to
+    first, last = (month, month) if month is not None else (1, 12)
+    return (
+        max(date_from or "", f"{year:04d}-{first:02d}-01"),
+        min(date_to or "9999", f"{year:04d}-{last:02d}-31"),
+    )
 
 
 def build_l0_candidate_set(
@@ -147,26 +150,19 @@ def build_l0_candidate_set(
     use_metadata_cache: bool = True,
     entry_kind: list[str] | None = None,
 ) -> set[str] | None:
-    from ..lib.journal_files import (
-        iter_journal_files,
-        iter_month_journal_files,
-        iter_year_journal_files,
-    )
-    from ..lib.paths import get_journals_dir
-
-    _journals_dir = get_journals_dir()
-
     candidate_sets: list[set[str]] = []
 
-    # The candidate sets enumerate live fragments with the one journals-tree
-    # walker: a dot-directory copy (``.revisions/``) or a non-fragment file can
-    # never become a candidate and then be opened by an explicit-path scan.
-    if year is not None:
-        if month is not None:
-            journal_paths = iter_month_journal_files(_journals_dir / str(year) / f"{month:02d}")
-        else:
-            journal_paths = iter_year_journal_files(_journals_dir / str(year))
-        candidate_sets.append({_normalize_candidate_path(path) for path in journal_paths})
+    # Every date filter reads the entry's own date (the one date rule of the
+    # index), not its folder or file name: an entry whose date was corrected
+    # later still sits in its first folder.
+    date_from, date_to = _date_range(date_from, date_to, year, month)
+    if date_from is not None or date_to is not None:
+        dated = search_l2_metadata(
+            date_from=date_from, date_to=date_to, use_cache=use_metadata_cache
+        )
+        candidate_sets.append(
+            {_normalize_candidate_path(Path(row["path"])) for row in dated["results"]}
+        )
 
     # Metadata filters narrow the candidate set from the entries' own
     # frontmatter fields (the same L2 filter the metadata layer applies), never
@@ -194,20 +190,6 @@ def build_l0_candidate_set(
                 if item.get("path")
             }
         )
-
-    # Phase 4 T4.1: date_from/date_to filtering via filename date extraction
-    if date_from is not None or date_to is not None:
-        date_filtered: set[str] = set()
-        for journal_path in iter_journal_files(_journals_dir):
-            journal_date = _parse_journal_date(journal_path.name)
-            if journal_date is None:
-                continue
-            if date_from is not None and journal_date < date_from:
-                continue
-            if date_to is not None and journal_date > date_to:
-                continue
-            date_filtered.add(_normalize_candidate_path(journal_path))
-        candidate_sets.append(date_filtered)
 
     if not candidate_sets:
         return None
@@ -279,11 +261,11 @@ def _join_entity_expanded_tokens_for_fts(expanded_tokens: list[str]) -> str:
         is_operator = token_str in operators
         if not joined:
             joined.append(token_str)
-        elif is_operator or prev_was_operator:
+        elif is_operator or prev_was_operator or token_str == ")":
             joined.append(" " + token_str)
         else:
             joined.append(" AND " + token_str)
-        prev_was_operator = is_operator
+        prev_was_operator = is_operator or token_str == "("
     return "".join(joined).strip()
 
 
@@ -429,8 +411,14 @@ def expand_query_with_entity_graph(query: str) -> str:
     view = build_runtime_view(graph)
     serving_graph = view.entities
 
-    def _expand_entity_names(entity: dict[str, Any]) -> str:
-        return _format_entity_or_group(_entity_expansion_terms(entity, min_alias_length=2))
+    def _asked_or(token: str, names: list[str]) -> str:
+        """The names of an entity next to the user's own spelling, never instead of it."""
+        asked = token.strip('"')
+        known = {name.casefold() for name in names}
+        return _format_entity_or_group(names if asked.casefold() in known else [*names, asked])
+
+    def _expand_entity_names(token: str, entity: dict[str, Any]) -> str:
+        return _asked_or(token, _entity_expansion_terms(entity, min_alias_length=2))
 
     def _iter_subject_candidates(token: str, suffix: str) -> list[str]:
         subjects: list[str] = []
@@ -449,10 +437,14 @@ def expand_query_with_entity_graph(query: str) -> str:
     # 1. Whole-query exact match (unchanged behavior)
     whole_match = resolve_via_runtime(query, view)
     if whole_match:
-        return bound_fts_query(_expand_entity_names(whole_match))
+        return bound_fts_query(_expand_entity_names(query, whole_match))
 
     # 2. Token-level expansion
-    raw_tokens = [token for token in query.split() if token.strip()]
+    # In an expression, operators, parentheses and quoted parts stay as written.
+    lexed = _lex_fts_query(query)
+    as_written = {token.text for token in lexed if token.kind != "TERM"}
+    is_expression = any(token.kind in ("OP", "PHRASE") for token in lexed)
+    raw_tokens = [token.text for token in lexed] if is_expression else query.split()
 
     tokens = _merge_multi_word_entity_tokens(raw_tokens, view)
     expanded_tokens: list[str] = []
@@ -488,10 +480,14 @@ def expand_query_with_entity_graph(query: str) -> str:
                             deduped_names.append(label)
 
             if deduped_names:
-                return _format_entity_or_group(deduped_names)
+                return _asked_or(token, deduped_names)
         return None
 
     for token in tokens:
+        if is_expression and token in as_written:
+            expanded_tokens.append(token)
+            continue
+
         # Try phrase pattern expansion first (e.g., 晴岚的奶奶)
         phrase_expansion = _expand_phrase_pattern(token)
         if phrase_expansion:
@@ -501,7 +497,7 @@ def expand_query_with_entity_graph(query: str) -> str:
         # Try direct entity match (e.g., 老婆 as alias)
         matched_entity = resolve_via_runtime(token, view)
         if matched_entity:
-            expanded_tokens.append(_expand_entity_names(matched_entity))
+            expanded_tokens.append(_expand_entity_names(token, matched_entity))
         else:
             relation_entities = _relation_token_entities(token, view)
             if relation_entities:
@@ -510,7 +506,7 @@ def expand_query_with_entity_graph(query: str) -> str:
                     for term in _entity_expansion_terms(entity, min_alias_length=2):
                         if term not in relation_terms:
                             relation_terms.append(term)
-                expanded_tokens.append(_format_entity_or_group(relation_terms))
+                expanded_tokens.append(_asked_or(token, relation_terms))
                 continue
 
             expanded_tokens.append(
@@ -1034,20 +1030,6 @@ def _index_update_failure_reason(build_result: dict[str, Any]) -> str:
     return "unknown index update failure"
 
 
-def _classify_query_advisory(query: str) -> str | None:
-    """Return a fail-open classification warning without exposing query text."""
-    try:
-        from .noise_gate import is_noise_query
-
-        is_advisory, advisory_reason = is_noise_query(query)
-    except Exception as exc:
-        return f"query_classification_error: {type(exc).__name__}; " "retrieval_not_bypassed"
-
-    if is_advisory:
-        return f"query_classification: {advisory_reason}; retrieval_not_bypassed"
-    return None
-
-
 def _semantic_noop_requested(
     semantic: bool,
     semantic_policy: Literal["hybrid", "fallback"],
@@ -1092,6 +1074,39 @@ def _build_entity_expansion_attribution(entity_hints: list[dict[str, Any]]) -> d
             }
         )
     return {"applied": bool(expansions), "expansions": expansions}
+
+
+def _checked_expression(query: str) -> str:
+    """The query with ``AND NOT`` in the one form the index knows (``NOT``).
+
+    An expression that cannot be applied as written is refused: dropping its
+    ``NOT`` would return exactly the entries it excludes.
+    """
+    depth = deepest = 0
+    for char in query:
+        depth += (char == "(") - (char == ")")
+        deepest = max(deepest, depth)
+    if deepest > MAX_QUERY_NESTING:
+        raise LifeIndexError(
+            ErrorCode.INVALID_INPUT,
+            f"Query has {deepest} nested parentheses; at most {MAX_QUERY_NESTING} are supported",
+            details={"field": "query", "nesting": deepest, "bound": MAX_QUERY_NESTING},
+        )
+    tokens = _lex_fts_query(query)
+    kept: list[str] = []
+    for token in tokens:
+        if token.kind == "OP" and token.text == "NOT":
+            if kept and kept[-1] == "AND":
+                kept.pop()
+            if not kept or kept[-1] in ("(", "OR", "NOT"):
+                raise LifeIndexError(
+                    ErrorCode.INVALID_INPUT,
+                    "NOT excludes entries from what stands before it: write 'A NOT B', "
+                    "or put the word in double quotes to search for it",
+                    details={"field": "query", "operator": "NOT"},
+                )
+        kept.append(token.text)
+    return query if len(kept) == len(tokens) else " ".join(kept)
 
 
 def _finalize_fail_closed(
@@ -1177,6 +1192,7 @@ def hierarchical_search(  # noqa: C901 - unified orchestrator over pipeline bran
         query, also = also[0], also[1:]
     try:
         entry_kind = normalize_entry_kind_filter(entry_kind)
+        expression = _checked_expression(query or "")
     except LifeIndexError as exc:
         return {
             "success": False,
@@ -1269,6 +1285,8 @@ def hierarchical_search(  # noqa: C901 - unified orchestrator over pipeline bran
     # Resolve a single anchor date for all time-dependent subsystems.
     _now = _eval_anchor() or date.today()
 
+    query = expression if query else query
+    date_from, date_to = _date_range(date_from, date_to, year, month)
     _user_query = query
 
     # Round 7 Phase 1: Resolve entity hints before expansion
@@ -1539,13 +1557,6 @@ def hierarchical_search(  # noqa: C901 - unified orchestrator over pipeline bran
     )
 
     # ── Level 3: 全文检索（keyword/entity only） ──
-    # Query classification is advisory only.  Recall-first retrieval must still
-    # execute for every query so a label cannot hide a real token match.
-    if query:
-        classification_warning = _classify_query_advisory(query)
-        if classification_warning:
-            result["warnings"].append(classification_warning)
-
     # Phase 1 (#6): a high-cardinality / resource-bound failure inside the
     # retrieval pipeline raises a structured LifeIndexError. Fail CLOSED — surface
     # it via the standard error envelope (success=false, E0301) instead of

@@ -64,7 +64,6 @@ def _run_search(data_dir: Path, query: str, *extra_args: str) -> dict:
     env = {
         **os.environ,
         "LIFE_INDEX_DATA_DIR": str(data_dir),
-        "LIFE_INDEX_NOISE_GATE": "1",
     }
     proc = subprocess.run(
         [
@@ -99,19 +98,8 @@ def _run_search(data_dir: Path, query: str, *extra_args: str) -> dict:
         ) from exc
 
 
-@pytest.mark.parametrize(
-    ("query", "reason"),
-    [
-        pytest.param("菜谱推荐", "ood_topic", id="ood-topic"),
-        pytest.param("不存在的合成记录", "negation_intent", id="negation-intent"),
-        pytest.param("life indxxx", "typo_near_noise", id="typo-near-noise"),
-    ],
-)
-def test_default_search_keeps_all_synthetic_token_matches_despite_noise_label(
-    tmp_path: Path,
-    query: str,
-    reason: str,
-) -> None:
+@pytest.mark.parametrize("query", ["过年", "猫", "7", "ok", "菜谱推荐", "不存在的合成记录"])
+def test_an_ordinary_word_is_searched_without_being_judged(tmp_path: Path, query: str) -> None:
     data_dir = _make_synthetic_data_dir(tmp_path)
     expected_path = _write_journal(
         data_dir,
@@ -125,7 +113,7 @@ def test_default_search_keeps_all_synthetic_token_matches_despite_noise_label(
     assert result["total_matches"] == 1
     returned_path = Path(result["merged_results"][0]["path"]).as_posix()
     assert returned_path.endswith(expected_path)
-    assert f"query_classification: {reason}; retrieval_not_bypassed" in result["warnings"]
+    assert not [text for text in result["warnings"] if "classification" in text]
 
 
 def test_public_blocker_executes_synthetic_core_assertion(tmp_path: Path) -> None:
@@ -143,43 +131,6 @@ def test_public_blocker_executes_synthetic_core_assertion(tmp_path: Path) -> Non
     assert result["total_matches"] == 1
     assert len(result["merged_results"]) == 1
     assert Path(result["merged_results"][0]["path"]).as_posix().endswith(expected_path)
-
-
-def test_classifier_failure_is_advisory_and_does_not_suppress_token_match(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    data_dir = _make_synthetic_data_dir(tmp_path)
-    expected_path = _write_journal(
-        data_dir,
-        sequence=1,
-        title="Synthetic classifierfailtoken note",
-        content="A neutral fixture containing classifierfailtoken.",
-    )
-    _assert_synthetic_data_dir(data_dir)
-    monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(data_dir))
-
-    def raise_classifier_error(_query: str | None) -> tuple[bool, str | None]:
-        raise RuntimeError("synthetic classifier failure")
-
-    monkeypatch.setattr(
-        "tools.search_journals.noise_gate.is_noise_query",
-        raise_classifier_error,
-    )
-
-    from tools.search_journals.core import hierarchical_search
-
-    result = hierarchical_search(
-        query="classifierfailtoken",
-        level=3,
-        use_index=False,
-        semantic=False,
-    )
-
-    assert result["total_matches"] == 1
-    returned_path = Path(result["merged_results"][0]["path"]).as_posix()
-    assert returned_path.endswith(expected_path)
-    assert "query_classification_error: RuntimeError; retrieval_not_bypassed" in result["warnings"]
 
 
 def test_invalid_json_diagnostic_bounds_stdout_and_stderr(

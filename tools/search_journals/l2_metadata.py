@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 # 导入配置 (relative imports from tools/lib)
+from ..lib.search_constants import MAX_QUERY_TERMS
 from ..lib.paths import get_user_data_dir, get_journals_dir
 from ..lib.frontmatter import (
     empty_indexable_metadata,
@@ -243,7 +244,7 @@ def _matches_filters(
         )
 
         # Multi-token query: OR semantics for metadata matching (C1-b alias support)
-        query_tokens = query.split()
+        query_tokens = list(dict.fromkeys(query.split()))
         if len(query_tokens) > 1:
             matched = any(
                 _query_matches_text(title, token)
@@ -362,9 +363,12 @@ def _sql_prefilter(
         kind_clauses.append("entry_kind IS NULL")
         clauses.append("(" + " OR ".join(kind_clauses) + ")")
 
-    if query:
+    query_tokens = list(dict.fromkeys(query.split())) if query else []
+    # SQLite limits how deep a condition may be; a longer question is left to the
+    # Python rule, which decides anyway.
+    if query and len(query_tokens) <= MAX_QUERY_TERMS:
         token_clauses: List[str] = []
-        for token in query.split():
+        for token in query_tokens:
             lowered = token.lower()
             column_clauses = [
                 f"instr(l2_lower({column}), ?) > 0" for column in ("title", "abstract", "location")

@@ -179,7 +179,7 @@ def _run_production_fts_query(query: str) -> list[dict[str, object]]:
     from tools.lib.search_index import search_fts
     from tools.search_journals.query_terms import build_plain_query
 
-    return search_fts(build_plain_query(normalize_query(query))[0], limit=0, min_relevance=0)
+    return search_fts(build_plain_query([normalize_query(query)])[0], limit=0, min_relevance=0)
 
 
 class TestSearchPerformanceRegression:

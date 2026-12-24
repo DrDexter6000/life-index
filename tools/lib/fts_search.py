@@ -34,6 +34,7 @@ from .snippet import make_snippet
 from .search_constants import (
     FTS_LIMIT,
     FTS_MIN_RELEVANCE,
+    FTS_SECOND_FORM,
     FTS_WORD_BOUNDARY,
     BM25_RELEVANCE_MIDPOINT,
     FTS_LABEL_WEIGHT,
@@ -363,8 +364,8 @@ def _literal(token: _FtsToken) -> str:
 def _render_expression(tokens: list[_FtsToken], vocabulary: Vocabulary | None) -> str:
     """Write every literal of an expression the way the index stores it.
 
-    Words after ``NOT`` never match inside other words: excluding "art" must not
-    exclude "start".
+    Words after ``NOT`` match as whole words only: excluding "art" must exclude
+    neither "start" nor "artist".
     """
     parts: list[str] = []
     excluded_at: int | None = None
@@ -383,23 +384,21 @@ def _render_expression(tokens: list[_FtsToken], vocabulary: Vocabulary | None) -
             if token.text == "NOT":
                 excluded_at = depth
         if token.kind in ("TERM", "PHRASE"):
-            inside_words = vocabulary if excluded_at is None else None
-            parts.append(render_literal(_literal(token), inside_words))
+            literal = _literal(token)
+            match = (
+                render_literal(literal, vocabulary)
+                if excluded_at is None
+                else render_literal(literal, whole_words=True)
+            )
+            # Every path holds "Journals", "life" and "index": only an entry's
+            # id is looked for in it.
+            parts.append(match if _ENTRY_ID_RE.search(literal) else f"(- path : ({match}))")
         else:
             parts.append(token.text)
         if token.kind == "LPAREN":
             depth += 1
         previous = token.kind
     return " ".join(parts)
-
-
-def _searched_columns(expression: str, match: str) -> str:
-    """Leave the file path out, unless the query is about an entry's id.
-
-    Every path holds "Journals", "life" and "index"; matching it would return
-    the whole archive for those words.
-    """
-    return f"({match})" if _ENTRY_ID_RE.search(expression) else f"- path : ({match})"
 
 
 def search_fts(
@@ -472,7 +471,7 @@ def search_fts(
         if inside_words != words:
             passes.append((f"({inside_words}) NOT ({words})", FTS_MIDWORD_SCORE_FACTOR))
         for match, factor in passes:
-            params = [_searched_columns(expression, match), *date_params]
+            params = [match, *date_params]
             for row in conn.execute(sql, params):
                 bm25_score = (row[10] or 0.0) * factor
                 strength = max(0.0, -bm25_score)
@@ -482,6 +481,7 @@ def search_fts(
                 plain = [(value or "").replace(FTS_WORD_BOUNDARY, "") for value in row[3:10]]
                 location, weather, topic, project, tags, mood, people = plain
                 content = row[11] or ""
+                shown = content.partition(FTS_SECOND_FORM)[0].replace(FTS_WORD_BOUNDARY, "")
                 results.append(
                     {
                         "path": row[0],
@@ -494,7 +494,7 @@ def search_fts(
                         "tags": _parse_json_field(tags) if tags else [],
                         "mood": _parse_json_field(mood) if mood else [],
                         "people": _parse_json_field(people) if people else [],
-                        "snippet": make_snippet(content.replace(FTS_WORD_BOUNDARY, ""), literals),
+                        "snippet": make_snippet(shown, literals),
                         "bm25_score": bm25_score,
                         "relevance": relevance,
                         "source": "fts",

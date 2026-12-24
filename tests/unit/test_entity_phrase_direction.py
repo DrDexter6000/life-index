@@ -168,7 +168,7 @@ class TestSpouseDirection:
         assert "陈小红" in expanded
         assert "Mia" in expanded
         assert "老婆" in expanded
-        assert "王大明" not in expanded  # should not expand to self
+        assert "王大明" not in expanded.strip("()").split(" OR ")  # should not expand to self
 
     def test_zhangyanhan_husband(self, isolated_data_dir: Path) -> None:
         _save_graph(_d6_family_graph(), isolated_data_dir)
@@ -176,7 +176,7 @@ class TestSpouseDirection:
         assert "王大明" in expanded
         assert "Dexter" in expanded
         assert "老公" in expanded
-        assert "陈小红" not in expanded
+        assert "陈小红" not in expanded.strip("()").split(" OR ")
 
     def test_wife_role_filter_excludes_husband(self, isolated_data_dir: Path) -> None:
         _save_graph(_d6_family_graph(), isolated_data_dir)

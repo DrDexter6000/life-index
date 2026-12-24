@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 
 _REBUILD_MARKER_NAME = ".rebuilding"
 
-from .chinese_tokenizer import segment_for_fts_lossless
+from .chinese_tokenizer import segment_for_fts_lossless, standard_width_lines
 from .fragment_notes import original_and_note_texts
 from .frontmatter import (
     empty_indexable_metadata,
@@ -40,6 +40,7 @@ from .journal_files import (
     scan_journal_files,
 )
 from .path_contract import build_journal_path_fields, safe_relative_path
+from .search_constants import FTS_SECOND_FORM
 
 FileSignature = tuple[float, int]
 
@@ -131,6 +132,12 @@ def _parse_content(
         raw_title = indexable["title"]
         segmented_title = segment_for_fts_lossless(raw_title)
         segmented_content = segment_for_fts_lossless(index_text)
+        labels = [
+            ", ".join(value) if isinstance(value, list) else str(value or "")
+            for value in indexable.values()
+        ]
+        if standard := standard_width_lines("\n".join([index_text, *labels])):
+            segmented_content += FTS_SECOND_FORM + segment_for_fts_lossless(standard)
 
         return {
             "path": path_fields["rel_path"],

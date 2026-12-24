@@ -18,7 +18,8 @@ from .chinese_tokenizer import is_cjk
 def fold(text: str) -> str:
     """Fold case and diacritics the way the index's ``unicode61`` tokenizer does."""
     decomposed = unicodedata.normalize("NFKD", text.lower())
-    return "".join(char for char in decomposed if not unicodedata.combining(char))
+    bare = "".join(char for char in decomposed if not unicodedata.combining(char))
+    return unicodedata.normalize("NFC", bare)  # Korean letters back into syllables
 
 
 def index_tokens(text: str) -> list[str]:
@@ -49,13 +50,13 @@ def _is_word(token: str) -> bool:
 
 
 class Vocabulary:
-    """Words the index holds, for finding a piece from inside a word."""
+    """Words the index holds and their folded form, to find a piece inside a word."""
 
     def __init__(self, conn: sqlite3.Connection) -> None:
         self._conn = conn
-        self._words: list[str] | None = None
+        self._words: list[tuple[str, str]] | None = None
 
-    def words(self) -> list[str]:
+    def words(self) -> list[tuple[str, str]]:
         if self._words is None:
             self._conn.execute(
                 "CREATE VIRTUAL TABLE IF NOT EXISTS temp.journal_words "
@@ -63,7 +64,7 @@ class Vocabulary:
             )
             # Two ranges skip the Chinese characters, by far the longest entries.
             self._words = [
-                row[0]
+                (row[0], row[0] if row[0].isascii() else fold(row[0]))
                 for low, high in (("", "\u3400"), ("\ua000", "\uf900"))
                 for row in self._conn.execute(
                     "SELECT term FROM temp.journal_words WHERE term >= ? AND term < ?", (low, high)
@@ -76,11 +77,18 @@ def _phrase(tokens: list[str], *, prefix: bool = False) -> str:
     return quote(" ".join(tokens)) + ("*" if prefix else "")
 
 
-def render_literal(literal: str, vocabulary: Vocabulary | None = None) -> str:
+def _is_single_letter(text: str) -> bool:
+    """A lone letter of an alphabet; one Korean or Japanese syllable is a word."""
+    return len(text) == 1 and unicodedata.category(text) != "Lo"
+
+
+def render_literal(
+    literal: str, vocabulary: Vocabulary | None = None, *, whole_words: bool = False
+) -> str:
     """The FTS expression for one literal.
 
-    A word also matches the longer words it starts ("run" -> "running"). With a
-    ``vocabulary`` it matches inside words too.
+    A word also matches the longer words it starts ("run" -> "running"), unless
+    ``whole_words`` is asked for. With a ``vocabulary`` it matches inside words too.
     """
     tokens = index_tokens(literal)
     if not tokens:
@@ -93,16 +101,16 @@ def render_literal(literal: str, vocabulary: Vocabulary | None = None) -> str:
     options = [_phrase(tokens)]
     ends_in_word = _is_word(tokens[-1])
     # A lone letter would match every word starting with it.
-    if ends_in_word and len("".join(tokens)) > 1:
+    if ends_in_word and not whole_words and not _is_single_letter("".join(tokens)):
         options.append(_phrase(tokens, prefix=True))
-    if vocabulary is not None and _is_word(tokens[0]) and len(tokens[0]) > 1:
+    if vocabulary is not None and _is_word(tokens[0]) and not _is_single_letter(tokens[0]):
         piece = fold(tokens[0])
         if len(tokens) == 1:
-            options += [_phrase([w]) for w in vocabulary.words() if piece in w[1:]]
+            options += [_phrase([word]) for word, form in vocabulary.words() if piece in form[1:]]
         else:
             options += [
                 _phrase([word, *tokens[1:]], prefix=ends_in_word)
-                for word in vocabulary.words()
-                if word != piece and word.endswith(piece)
+                for word, form in vocabulary.words()
+                if form != piece and form.endswith(piece)
             ]
     return options[0] if len(options) == 1 else "(" + " OR ".join(options) + ")"

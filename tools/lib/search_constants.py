@@ -144,6 +144,10 @@ SNIPPET_MAX_HITS_PER_TERM: int = 50
 # ADR-013: distinct terms one plain query may search for
 MAX_QUERY_TERMS: int = 256
 
+# Parentheses inside parentheses a query may hold; SQLite's own parser gives up
+# not far beyond.
+MAX_QUERY_NESTING: int = 50
+
 
 # =============================================================================
 # Ranking Constants
@@ -194,6 +198,11 @@ TOKENIZER_VERSION: int = 4
 # character as a token separator; removing it restores the original text.
 FTS_WORD_BOUNDARY: str = "\x1f"
 
+# In the body column, what follows this control character repeats lines of the
+# entry with full- and half-width letters in standard form. It is searched, never
+# shown.
+FTS_SECOND_FORM: str = "\x1e"
+
 
 # =============================================================================
 # Confidence label
@@ -222,28 +231,6 @@ L3_MIN_FALLBACK_RELEVANCE: int = 15
 # Maximum deterministic candidates returned in the host-agent evidence scaffold.
 # The bound limits payload size while preserving the observed-availability metadata.
 ORCHESTRATOR_MAX_CANDIDATES: int = 15
-
-
-# =============================================================================
-# Fuzzy Typo Correction Constants (Round 19 Phase 1-D C1-fuzzy)
-# =============================================================================
-
-# Canonical strings for fuzzy typo correction fallback.
-# Only "life index" is in scope per plan §3.C1a.1; expansion is R1+ territory.
-FUZZY_TYPO_CANONICALS: tuple[str, ...] = ("life index",)
-
-# Standard Levenshtein normalized similarity threshold for fuzzy correction.
-# Queries with similarity >= this value are auto-corrected to the canonical.
-# Per plan §3.C1a.1 and Mode A Option B (exchange no.11 audit).
-FUZZY_TYPO_RATIO_THRESHOLD: float = 0.85
-
-# Maximum allowed length difference between query and canonical.
-# Prevents false corrections on extended phrases (e.g. "Life Index 2.0").
-FUZZY_TYPO_LEN_DIFF_MAX: int = 2
-
-# Lower bound for Rule 8 typo_near_noise gate.
-# Mid-similarity queries in [LOW, THRESHOLD) are blocked as near-typo noise.
-NOISE_GATE_TYPO_NEAR_LOW: float = 0.65
 
 
 # =============================================================================
@@ -502,6 +489,7 @@ __all__ = [
     "SNIPPET_CHARS",
     "SNIPPET_MAX_HITS_PER_TERM",
     "MAX_QUERY_TERMS",
+    "MAX_QUERY_NESTING",
     # Ranking
     "TIME_MATCH_WEIGHT",
     "STRUCTURED_RETRIEVAL_ENABLED",
@@ -514,6 +502,7 @@ __all__ = [
     # Tokenizer
     "TOKENIZER_VERSION",
     "FTS_WORD_BOUNDARY",
+    "FTS_SECOND_FORM",
     # Confidence label
     "CONFIDENCE_MIN_TERM_SHARE",
     # L3 Fallback Scoring
@@ -523,11 +512,6 @@ __all__ = [
     "L3_MIN_FALLBACK_RELEVANCE",
     # Orchestrator
     "ORCHESTRATOR_MAX_CANDIDATES",
-    # Fuzzy Typo Correction
-    "FUZZY_TYPO_CANONICALS",
-    "FUZZY_TYPO_RATIO_THRESHOLD",
-    "FUZZY_TYPO_LEN_DIFF_MAX",
-    "NOISE_GATE_TYPO_NEAR_LOW",
     # Source-tier ranking boost (gbrain absorption Phase B)
     "SOURCE_TIER_WEIGHTS",
     # Related-entry candidate scoring (Slice 2, day-digest logical links)

@@ -436,6 +436,24 @@ def segment_for_fts_lossless(text: str) -> str:
     return "".join(pieces)
 
 
+def standard_width_lines(text: str) -> str:
+    """The lines of ``text`` holding letters in another width, in standard form.
+
+    A question is normalized (NFKC) before it is searched, while the index keeps
+    the text as written. Half-width kana, full-width letters and compatibility
+    ideographs would then never meet their own spelling, so the index holds
+    these lines a second time.
+    """
+    odd = {char for char in set(text) if char.isalnum() and _standard_width(char) != char}
+    if not odd:
+        return ""
+    return "\n".join(_standard_width(line) for line in text.splitlines() if odd & set(line))
+
+
+def _standard_width(text: str) -> str:
+    return unicodedata.normalize("NFKC", text)
+
+
 def reset_tokenizer_state() -> None:
     """Reset internal state for testing purposes."""
     global _jieba_initialized, _jieba_module, _entity_dict_loaded

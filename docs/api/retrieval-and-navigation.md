@@ -47,9 +47,9 @@
 
 - `success`: retrieval execution success, not "Agent has answered the user". Empty results (`E0303`) are still `success: true`.
 - `merged_results`: primary result list consumers should use; items have `path`, `rel_path`, `title`, `kind`, `display_label`, `date`, `rrf_score`. `title` is exactly what the file says (empty for an untitled fragment); show `display_label` then (rule: `docs/ARCHITECTURE.md`, *条目标签规则*) and read `kind` (e.g. `"fragment"`). `snippet` is a passage of the original text holding the most different query words, marked with `<mark>`. Metadata filters (`people`, `mood`, `location`, `weather`, `topic`, `project`, `tags`, and `--entry-kind journal|fragment`) build an immutable L0 candidate set applied strictly as AND intersection across L2/L3 (including `--no-index` and temporal queries) before pagination (`total_matches`/`has_more`/`limit`/`offset`). Within a single multi-value filter (`--people`, `--entry-kind`, etc.), repeated or comma-separated values use OR semantics; `--people` uses the shared `FacetCanonicalizer` (Entity Graph alias canonicalization with ambiguous-alias protection) across both SQL prefilter and Python matching so counts match `index-tree discover`. `--entry-kind` accepts only `journal` and/or `fragment` (valid even without `--query`/`--date`) and rejects `digest` or unknown values with `E0001` (`CHARTER.md §1.10` C3; use `life-index digest list` for paginated digest browsing). A file with a notes region adds `matched_in` (`"original"`/`"note"`/`"both"`); `"note"` means the matching words are an annotation, not the user's own words. No notes region → no field; the snippet text is unchanged. Results are capped by `--limit` (default 20) at the presentation layer. The retrieval core always returns the complete ranked candidate set; use `--limit 0` to bypass truncation.
-- **What a plain query finds**: every entry that contains any word of the query, or any two neighbouring Chinese characters of it, in its body, title, abstract, tags, topic, project, people, mood, or location. Matching works on characters, so how a sentence is cut into words never hides an entry. More words only improve the order; they never exclude an entry. A query consisting only of stop words is searched as typed. Upper-case `AND` / `OR` / `NOT` make a query an expression that is applied exactly, and a quoted part is searched as one phrase.
+- **What a plain query finds**: every entry that contains any word of the query, or any two neighbouring Chinese characters of it, in its body, title, abstract, tags, topic, project, people, mood, or location. Matching works on characters, so how a sentence is cut into words never hides an entry. More words only improve the order; they never exclude an entry. A query consisting only of stop words is searched as typed. Letter case, full and half width, and accents make no difference. A query of symbols only (an emoji) is looked up in the files themselves. The command adds no synonyms and corrects no spelling; confirmed Entity Graph names are added next to the words as typed. Upper-case `AND` / `OR` / `NOT` make a query an expression that is applied exactly: neighbouring words mean `AND`, `AND NOT` means `NOT`, `NOT` excludes whole words only, and a quoted part is searched as one phrase. A `NOT` with nothing before it, or more than 50 nested parentheses, is refused with `E0001`. With `--also`, the other wordings stand beside the expression, so its `NOT` does not apply to them.
 - **Order**: entries that contain more of the query come first (`match_level`), then BM25 relevance with title, tags and names weighted above the body. When the question names a time ("去年夏天"), entries of that time rank higher; nothing outside it is hidden. Use list order or `search_rank`; do not re-sort by `final_score`.
-- `time_parsed`: the time recognised in the question, with `"applied_as": "ranking"`. Only `--date-from` / `--date-to` / `--year` / `--month` filter.
+- `time_parsed`: the time recognised in the question, with `"applied_as": "ranking"`. Only `--date-from` / `--date-to` / `--year` / `--month` filter, by the date in the entry itself, not by its folder or file name.
 - `merged_results[].match_level` (also in `--compact`): how much of a query of several words the entry contains. `literal` = the whole query, ignoring whitespace and punctuation; `all_terms` = every word that is not a stop word, not necessarily adjacent; `partial` = only some. It never removes a result. The field is absent for one-word queries and for queries with operators or quotes.
 - `merged_results[].confidence`: a label derived from `match_level`: `high` when the entry contains everything asked for, `medium` for at least half of the words, `low` below that or when the entry matched only by its metadata.
 - `merged_results[].search_rank`: 1-based position in the full ranked list, before `--limit` / `--offset`.
@@ -207,9 +207,9 @@ learns how many entries match and how to get the rest.
 | `next_offset` | Offset of the next page of the same search; `null` when nothing follows |
 | `hint` | The same in one sentence, including what lies outside the filters or could not be searched |
 | `result_set` | Name of this exact ranked list. A different value on a later page means entries were added or moved in between: start again from the first page |
-| `outside_filters` | Entries that match the words but were excluded by the given filters. Present only when filters were given and the index answered |
+| `outside_filters` | Entries that match the words but were excluded by the given filters. Present only when filters were given and the index answered; otherwise `hint` says that they were not counted |
 | `by_match_level` | Entries per `match_level`; `other` counts entries found only by their metadata |
-| `by_wording` | With `also`: how many entries answer the question, and each other wording, in full |
+| `by_wording` | With `also`: how many entries answer the question, and each other wording, in full. Absent, like `by_match_level`, when the query has operators or quotes |
 | `by_year` | Entries per year |
 
 The counts in `by_match_level` and `by_year` add up to `total_matches`. `partial`
@@ -435,7 +435,7 @@ L3 Invocation-Time Hints，提供与本次调用相关的局部提示。**不变
 | `answer` | object | no | 当前产品 CLI 不输出；语言合成属于 Host Agent + Life Index Skill |
 | `evidence_pack` | object | no | Additive: retrieval evidence (requires `--include-evidence`) |
 | `aggregate_result` | object | no | Additive: deterministic aggregate output when aggregate intent detected |
-| `retrieval_coverage` | object | yes (`deterministic_scaffold` path) | Additive: `retrieval_coverage.v1` completeness authority scoped to THIS response window; absent on the `deterministic_aggregate` short-circuit |
+| `retrieval_coverage` | object | yes | Additive: `retrieval_coverage.v1` completeness authority scoped to THIS response window |
 | `events` | array | no | Piggyback event notifications |
 
 #### Field Semantics
@@ -577,7 +577,7 @@ python -m tools.smart_search --query "..." [options]
 | `agent_instructions` | object | 给调用 Agent 的消费规则：只基于返回证据回答，不得外部补证 |
 | `answer_scaffold` | object | 给调用 Agent 的答案结构建议与引用政策 |
 | `query_plan` | object | 查询分解、检索策略与 fallback 判定 |
-| `retrieval_coverage` | object | Additive：本响应窗口的 `retrieval_coverage.v1` 完整性权威；`deterministic_aggregate` 短路路径不携带 |
+| `retrieval_coverage` | object | Additive：本响应窗口的 `retrieval_coverage.v1` 完整性权威 |
 | `performance` | object | 性能指标（详见下方 `performance` 子字段表） |
 
 #### `--explain` 输出变化
@@ -599,7 +599,7 @@ python -m tools.smart_search --query "..." [options]
   - 工具不持有 snapshot/cursor/session 状态：语料在页间变化时每页按当前 admitted set 重算并保持诚实。offset 传给声明了显式 `offset` 参数的检索后端；生产后端（`hierarchical_search`）返回全量 admitted set，窗口由 smart-search 层本地应用。
   - 窗口顺序就是 `search` 的顺序（`search_rank`），页边界可重复执行。
 - **兼容投影同源（Revision 4）**：`total_matches` / `total_available` / `total_found` / `has_more`（含 `evidence_pack.has_more` 与内部 raw envelope）全部由 `project_legacy_from_coverage(retrieval_coverage)` 投影：`total_matches = total_available = observed_total`，`total_found = returned`，**`has_more` 仅表示存在机械下一页（`next_offset is not None`）**，不表示 partial 状态。不可续页的 `partial`（如 `child_failed`、权威缺失）诚实地 `has_more=false`；完整性只由 `retrieval_coverage.status` / `partial_reasons` 判定，`has_more=false` 与 `status=partial` 并存不矛盾。
-- `deterministic_aggregate` 短路路径不执行检索、不携带 `retrieval_coverage`；其完整性契约由 `aggregate` 自身负责。
+- `deterministic_aggregate` 同样执行检索并携带 `overview` 与 `retrieval_coverage`；`aggregate_result` 只是附加，其完整性由 `aggregate` 自身负责。
 
 #### `performance` 子字段
 
@@ -645,7 +645,7 @@ python -m tools.smart_search --query "..." [options]
 ### 说明
 
 - `smart-search` 产品 CLI 不启用工具内嵌 LLM；宿主 agent / Skills 负责 query 改写、多轮检索策略、判断与总结。当前显式 `--synthesize` 是 accepted deterministic no-op/no-answer 兼容路径，见下方 transition block
-- Clear aggregate/count/bucketed-frequency intents may short-circuit into deterministic `aggregate` and add top-level `aggregate_result`; existing smart-search fields remain present.
+- Clear aggregate/count/bucketed-frequency intents add a top-level `aggregate_result` computed by deterministic `aggregate`, next to the normal search result.
 - `aggregate_result` is computed by `tools.aggregate.core.run_aggregate`; LLM must not compute the count.
 - 默认模式下 `agent_unavailable: true`，表示工具只提供确定性检索 scaffold
 - Data Minimization：工具返回 bounded evidence；后续读取由宿主 agent 显式调用
@@ -673,7 +673,7 @@ python -m tools.smart_search --query "..." [options]
 - `aggregate_result` 是**纯增量的**：不存在时不影响现有字段
 - 所有现有 smart-search 必需字段（`success`、`query`、`filtered_results` 等）始终保留
 - 非 aggregate 意图的查询**不会**包含 `aggregate_result`
-- `aggregate_result` 出现时，smart-search 短路到 deterministic aggregate；normal search 不执行，但既有输出字段仍以空列表/空字符串形式保留
+- `aggregate_result` 出现时检索照常执行，其余字段与普通响应相同
 - `aggregate_result.claim_envelope` 与 `aggregate_result.evidence_pack` 是 additive 子字段；它们不表示完整 Index Tree API 或 batch/cursor 平台已经实现
 
 ### Evidence Pack（`--include-evidence`）
@@ -867,7 +867,7 @@ metadata may vary between separate invocations; the domain payload is equivalent
 
 ### Aggregate Delegation（自动聚合路由）
 
-当 smart-search 检测到明确的聚合/计数/趋势意图时，会自动委派给确定性 `aggregate` 原语计算，而非通过 LLM 自由计数。路由为纯确定性模式匹配（无 LLM），发生在正常检索管线之前。
+当 smart-search 检测到明确的聚合/计数/趋势意图时，会在检索结果之外附加确定性 `aggregate` 的计算结果。识别为纯确定性模式匹配（无 LLM）。
 
 **触发条件（确定性，无 LLM）**：
 

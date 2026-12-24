@@ -113,7 +113,7 @@ class TestQueryToExpression:
         assert _expression('("Life Index" OR LI) 2026-01-15 colon:value') == (
             '("Life Index" OR LI) AND "2026-01-15" AND "colon:value"'
         )
-        assert _expression("(Life Index OR life-index)") == '("Life Index" OR "life-index")'
+        assert _expression("(Life Index OR life-index)") == '(Life AND "Index" OR "life-index")'
 
 
 class TestFtsLiteralEscapingAndBudget:

@@ -421,7 +421,10 @@ class SmartSearchOrchestrator:
         """Return a deterministic aggregate result or fall back to search."""
         from .aggregate_router import try_route_aggregate
 
-        aggregate_route = try_route_aggregate(query)
+        try:
+            aggregate_route = try_route_aggregate(query)
+        except OverflowError:  # a number of days beyond the calendar
+            return None
         if aggregate_route is None:
             return None
         try:
@@ -436,37 +439,6 @@ class SmartSearchOrchestrator:
         except Exception as exc:
             logger.warning("[Orchestrator] Aggregate delegation failed: %s", exc)
             return None
-
-    @staticmethod
-    def _build_aggregate_envelope(
-        query: str,
-        aggregate_result: dict[str, Any],
-        start_time: float,
-    ) -> dict[str, Any]:
-        """Build the stable smart-search envelope for aggregate delegation."""
-        result = SmartSearchResult(
-            query=query,
-            rewritten_query=query,
-            performance={
-                "total_time_ms": round((time.time() - start_time) * 1000, 2),
-                "rewrite_time_ms": 0,
-                "filter_time_ms": 0,
-                "search_time_ms": 0,
-                "total_available": 0,
-            },
-        ).to_dict()
-        result["smart_search_mode"] = "deterministic_aggregate"
-        result["agent_instructions"] = _build_agent_instructions(result["smart_search_mode"])
-        result["answer_scaffold"] = _build_answer_scaffold(query, [])
-        result["query_plan"] = QueryPlan(
-            raw_query=query,
-            expanded_query=query,
-            sub_queries=[query],
-            strategy="deterministic_aggregate",
-            fallback_decision=False,
-        ).to_dict()
-        result["aggregate_result"] = aggregate_result
-        return result
 
     @staticmethod
     def _build_evidence(
@@ -511,6 +483,7 @@ class SmartSearchOrchestrator:
         *,
         include_evidence: bool,
         start_time: float,
+        aggregate_result: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Assemble planner provenance, performance, evidence, and stable fields."""
         candidates = search_result["candidates"]
@@ -544,7 +517,11 @@ class SmartSearchOrchestrator:
         raw_fallback = search_result["raw_results"].get("semantic_fallback_used")
         if raw_fallback is not None:
             result["semantic_fallback_used"] = bool(raw_fallback)
-        result["smart_search_mode"] = "deterministic_scaffold"
+        result["smart_search_mode"] = (
+            "deterministic_scaffold" if aggregate_result is None else "deterministic_aggregate"
+        )
+        if aggregate_result is not None:
+            result["aggregate_result"] = aggregate_result
         result["agent_instructions"] = _build_agent_instructions(result["smart_search_mode"])
         result["answer_scaffold"] = _build_answer_scaffold(query, candidates)
         result["query_plan"] = QueryPlan(
@@ -590,9 +567,8 @@ class SmartSearchOrchestrator:
         if offset < 0:
             raise ValueError("smart-search continuation offset must be non-negative")
         start_time = time.time()
+        # A recognised count is added to the search result, never in its place.
         aggregate_result = self._try_aggregate(query)
-        if aggregate_result is not None:
-            return self._build_aggregate_envelope(query, aggregate_result, start_time)
 
         rewritten = self.rewrite_query(query, also)
         planner_stages = [
@@ -646,4 +622,5 @@ class SmartSearchOrchestrator:
             evidence,
             include_evidence=include_evidence,
             start_time=start_time,
+            aggregate_result=aggregate_result,
         )

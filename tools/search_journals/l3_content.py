@@ -5,6 +5,8 @@ Life Index - Search Journals Tool - L3 Content
 """
 
 import os
+import re
+import unicodedata
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional
 
@@ -166,7 +168,7 @@ class _L3BooleanParser:
 def _evaluate_l3_boolean(node: tuple, text_lower: str) -> bool:
     kind = node[0]
     if kind == "term":
-        literal = str(node[1]).lower()
+        literal = _comparable(str(node[1]))
         return bool(literal) and literal in text_lower
     if kind == "or":
         return _evaluate_l3_boolean(node[1], text_lower) or _evaluate_l3_boolean(
@@ -181,6 +183,23 @@ def _evaluate_l3_boolean(node: tuple, text_lower: str) -> bool:
     return False
 
 
+def _comparable(text: str) -> str:
+    """Letter case and full/half width never decide a match."""
+    return unicodedata.normalize("NFKC", text).lower()
+
+
+def _wanted_literals(query: str) -> list[str]:
+    """The words an expression asks for, without the ones it excludes."""
+    wanted: list[str] = []
+    previous = ""
+    for token in _lex_l3_query(query):
+        if token.kind in ("TERM", "PHRASE") and previous != "NOT":
+            literal = token.text.strip('"') if token.kind == "PHRASE" else token.text
+            wanted.append(_comparable(literal))
+        previous = token.text
+    return [literal for literal in wanted if literal]
+
+
 def _build_l3_matcher(query: str) -> Callable[[str], bool]:
     """Return a case-insensitive matcher for literal or FTS-boolean queries.
 
@@ -189,9 +208,9 @@ def _build_l3_matcher(query: str) -> Callable[[str], bool]:
     ``(A OR B) AND kw`` queries) are parsed and evaluated structurally so the
     fallback scan does not search for the operator string as one substring.
     """
-    query_lower = query.lower()
+    query_lower = _comparable(query)
     tokens = _lex_l3_query(query)
-    has_boolean_structure = any(token.kind in ("OP", "LPAREN", "RPAREN") for token in tokens)
+    has_boolean_structure = any(token.kind != "TERM" for token in tokens)
     parsed: tuple | None = None
     if has_boolean_structure:
         try:
@@ -202,12 +221,12 @@ def _build_l3_matcher(query: str) -> Callable[[str], bool]:
     if parsed is None:
 
         def _literal_match(text: str) -> bool:
-            return query_lower in text.lower()
+            return query_lower in _comparable(text)
 
         return _literal_match
 
     def _boolean_match(text: str) -> bool:
-        return _evaluate_l3_boolean(parsed, text.lower())
+        return _evaluate_l3_boolean(parsed, _comparable(text))
 
     return _boolean_match
 
@@ -255,6 +274,15 @@ def search_l3_content(
         if query_matches(text):
             return True
         return alternate_matches(text) if alternate_matches is not None else False
+
+    wanted = _wanted_literals(f"{query} {alternate_query or ''}")
+    # This scan compares characters, and every date holds a 0, a 1 and a 2: the
+    # date of an entry is looked at only when a year or a date is asked for.
+    unread = set() if any(re.match(r"\d{4}", literal) for literal in wanted) else {"date"}
+
+    def shows_match(text: str) -> bool:
+        comparable = _comparable(text)
+        return any(literal in comparable for literal in wanted)
 
     journals_dir = Path(os.path.normpath(get_journals_dir()))
     if paths:
@@ -314,24 +342,30 @@ def search_l3_content(
 
             date = indexable_date(indexable, journal_file)
 
-            # 在标题中搜索
-            title_match = False
+            # The entry matches as a whole, metadata included, exactly like its
+            # index row; its lines only show where.
             title = indexable["title"]
-            if matches_text(title):
-                title_match = True
+            labels = [
+                ", ".join(value) if isinstance(value, list) else str(value or "")
+                for name, value in indexable.items()
+                if name not in unread
+            ]
+            if not matches_text("\n".join([body, *labels])):
+                continue
+            title_match = shows_match(title)
 
-            # 在正文中搜索
             body_matches = []
             lines = body.split("\n")
             for i, line in enumerate(lines, 1):
-                if matches_text(line):
+                if shows_match(line):
                     # 提取上下文
                     start = max(0, i - 2)
                     end = min(len(lines), i + 1)
                     context = "\n".join(lines[start:end])
                     body_matches.append({"line": i, "context": context.strip()})
 
-            relevance = _compute_fallback_relevance(title_match, len(body_matches))
+            # A match in the metadata alone is still a match.
+            relevance = _compute_fallback_relevance(title_match, len(body_matches) or 1)
 
             if relevance >= L3_MIN_FALLBACK_RELEVANCE:
                 path_fields = build_journal_path_fields(

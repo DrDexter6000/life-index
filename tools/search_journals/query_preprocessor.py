@@ -10,18 +10,11 @@ and by callers (Agent, Web, test harness).
 from __future__ import annotations
 
 import contextlib
-import importlib
 import re
 import sys
 from datetime import date, timedelta
-from typing import Any
 
 from .query_types import DateRange, IntentType, QueryMode, SearchPlan
-from tools.lib.search_constants import (
-    FUZZY_TYPO_CANONICALS,
-    FUZZY_TYPO_LEN_DIFF_MAX,
-    FUZZY_TYPO_RATIO_THRESHOLD,
-)
 from .chinese_time_units import chinese_numeral_to_int
 
 # Chinese numerals for month parsing
@@ -132,49 +125,6 @@ _PRONOUNS = {
     "呀",
     "么",
 }
-
-# ── Typo corrections (exact-match) ────────────────────────────────────
-
-_TYPO_CORRECTIONS: dict[str, str] = {
-    "life indx": "life index",
-}
-
-
-def _levenshtein() -> Any:
-    return importlib.import_module("rapidfuzz.distance").Levenshtein
-
-
-def _fuzzy_correct_typo(query: str) -> str | None:
-    """Fuzzy typo correction fallback using standard Levenshtein similarity.
-
-    Only activates for ASCII queries against the canonical list.
-    Requires normalized Levenshtein similarity >= threshold and len-diff <= max.
-    Exact canonical match returns None (fast-path dict handles it).
-    Returns the canonical string if matched, else None.
-    """
-    if not query or not query.isascii():
-        return None
-    q = query.lower().strip()
-    for canonical in FUZZY_TYPO_CANONICALS:
-        if q == canonical:
-            return None
-        if abs(len(q) - len(canonical)) > FUZZY_TYPO_LEN_DIFF_MAX:
-            continue
-
-        Levenshtein = _levenshtein()
-        sim = Levenshtein.normalized_similarity(q, canonical)
-        if sim is not None and sim >= FUZZY_TYPO_RATIO_THRESHOLD:
-            return canonical
-    return None
-
-
-# ── Bilingual alias map ───────────────────────────────────────────────
-
-_ALIAS_MAP: dict[str, str] = {
-    "birthday": "生日",
-    "生日": "birthday",
-}
-
 
 # ── Topic keyword mapping ─────────────────────────────────────────────
 
@@ -1016,28 +966,15 @@ def build_search_plan(query: str, *, reference_date: date | None = None) -> Sear
         )
 
     normalized = normalize_query(query)
-    # C1-a: typo correction (exact-match fast path)
-    _corrected = _TYPO_CORRECTIONS.get(normalized.lower().strip())
-    if _corrected:
-        normalized = _corrected
-    else:
-        # C1-a fuzzy fallback
-        _fuzzy_corrected = _fuzzy_correct_typo(normalized)
-        if _fuzzy_corrected:
-            normalized = _fuzzy_corrected
     time_expr = extract_time_expression(normalized)
-    date_range = parse_time_range(time_expr, reference_date=reference_date) if time_expr else None
+    try:
+        date_range = (
+            parse_time_range(time_expr, reference_date=reference_date) if time_expr else None
+        )
+    except (OverflowError, ValueError):  # "过去999999999天" is before the calendar
+        date_range = None
     intent = classify_intent(normalized)
     keywords = extract_keywords(normalized, time_expr=time_expr if date_range else None)
-    # C1-b: bilingual alias expansion (keywords + normalized for L2 matching)
-    _alias_tokens = [
-        _ALIAS_MAP[t.lower()]
-        for t in normalized.split()
-        if t.lower() in _ALIAS_MAP and _ALIAS_MAP[t.lower()] not in normalized
-    ]
-    if _alias_tokens:
-        normalized = normalized + " " + " ".join(_alias_tokens)
-    keywords = list(dict.fromkeys(keywords + _alias_tokens))  # de-dupe, preserve order
     topic_hints = extract_topic_hints(normalized)
 
     # Phase 2-B: For topic-only queries like "work相关的日志", drop generic nouns

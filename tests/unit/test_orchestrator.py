@@ -219,12 +219,18 @@ def test_aggregate_delegation_preserves_public_scaffold(
         "predicate": {"type": "entry_time_after"},
         "result": {"count": 0},
     }
-    with patch("tools.aggregate.core.run_aggregate", return_value=aggregate):
+    with (
+        patch("tools.aggregate.core.run_aggregate", return_value=aggregate),
+        patch(
+            "tools.search_journals.orchestrator._get_search_fn",
+            return_value=lambda **kwargs: _search_result(1),
+        ),
+    ):
         result = SmartSearchOrchestrator().search("过去60天我有多少天晚睡")
 
     assert result["aggregate_result"] == aggregate
     assert result["smart_search_mode"] == "deterministic_aggregate"
-    assert result["filtered_results"] == []
+    assert result["filtered_results"][0]["title"] == "Test Entry 1"
     assert result["agent_unavailable"] is True
     assert "answer" not in result
 

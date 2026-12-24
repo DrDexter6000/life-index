@@ -23,7 +23,7 @@ from typing import Any, Literal
 
 from .core import hierarchical_search, normalize_entry_kind_filter
 from ..lib.config import ensure_dirs
-from ..lib.errors import LifeIndexError
+from ..lib.errors import ErrorCode, LifeIndexError
 from ..lib.json_output import add_json_compat_flag
 from ..lib.observability import build_provenance_envelope
 from ..lib.paths import get_journals_dir, get_user_data_dir
@@ -443,6 +443,12 @@ def run_search(
     started = time.perf_counter()
     try:
         normalized_entry_kind = normalize_entry_kind_filter(entry_kind)
+        if offset < 0:
+            raise LifeIndexError(
+                ErrorCode.INVALID_INPUT,
+                f"offset must be >= 0, got {offset}",
+                details={"field": "offset", "input": offset},
+            )
     except LifeIndexError as exc:
         return exc.to_json()
     if not source_safe:

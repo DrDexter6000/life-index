@@ -10,10 +10,13 @@ from typing import Iterable
 
 from ..lib.chinese_tokenizer import CHINESE_STOP_WORDS, is_cjk, suggest_words
 from ..lib.fts_query import fold, index_tokens, quote
+from ..lib.fts_search import MAX_FTS_MATCH_QUERY_CHARS, MAX_FTS_MATCH_QUERY_TOKENS
 from ..lib.search_constants import MAX_QUERY_TERMS
 from .stopwords import load_stopwords
 
 _QUOTED = re.compile(r'"([^"]*)"')
+_ONE_NUMBER = re.compile(r"\d+([-/.:]\d+)+")
+_DATE = re.compile(r"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})")
 
 
 def _split_scripts(text: str) -> list[tuple[bool, str]]:
@@ -46,9 +49,10 @@ def query_words(text: str) -> list[str]:
             run = run.strip("".join({c for c in run if not c.isalnum()}))
             found = [run] if run else []
             # "wao-orchestrator" is asked for as a whole, and also by its words.
+            # "2026-12-24" or "3.14" is one thing; its pieces mean something else.
             parts = index_tokens(run)
-            if len(parts) > 1:
-                found += [part for part in parts if len(part) > 1 and part.isalpha()]
+            if len(parts) > 1 and not _ONE_NUMBER.fullmatch(run):
+                found += parts
             content += [word for word in found if word.lower() not in english_stop_words]
         words += found
     return list(dict.fromkeys(content or words))
@@ -78,19 +82,38 @@ def _character_pairs(text: str) -> list[str]:
     ]
 
 
-def build_plain_query(query: str, also: Iterable[str] = ()) -> tuple[str, int]:
-    """FTS expression for a query without operators, and how many terms it dropped.
+def _terms(text: str) -> list[str]:
+    quoted = [part.strip() for part in _QUOTED.findall(text)]
+    free = _QUOTED.sub(" ", text)
+    # Entries are dated 2026-03-01, however the date is typed.
+    dates = ["-".join((y, m.zfill(2), d.zfill(2))) for y, m, d in _DATE.findall(free)]
+    return [*quoted, *dates, *query_words(free), *_character_pairs(free)]
+
+
+def build_plain_query(
+    texts: Iterable[str], also: Iterable[str] = (), *, after: str = ""
+) -> tuple[str, int]:
+    """FTS expression for wordings without operators, and how many terms it dropped.
 
     Every term is alternative evidence (``OR``): more words rank entries, they
-    never exclude one. Quoted parts and ``also`` (names of a recognised person
-    or place, other wordings from the host agent) are searched as written.
+    never exclude one. Each wording is read on its own, so none can change what
+    another one finds. Quoted parts and ``also`` (names of a recognised person or
+    place) are searched as written. ``after`` is an expression the result is
+    added to; it takes its share of the size limit first, then the earlier terms.
     """
-    quoted = [part.strip() for part in _QUOTED.findall(query)]
-    free = _QUOTED.sub(" ", query)
-    terms = [*quoted, *query_words(free), *_character_pairs(free), *(str(term) for term in also)]
     distinct: dict[str, str] = {}
-    for term in terms:
+    for term in [*(term for text in texts for term in _terms(text)), *map(str, also)]:
         if key := " ".join(index_tokens(fold(term))):
-            distinct.setdefault(key, term)
-    kept = list(distinct.values())[:MAX_QUERY_TERMS]
-    return " OR ".join(quote(term) for term in kept), len(distinct) - len(kept)
+            distinct.setdefault(key, quote(term))
+    kept: list[str] = []
+    chars, tokens = len(after), len(after.split())
+    for term in distinct.values():
+        size, count = len(term) + 4, len(term.split()) + 1
+        if (
+            len(kept) < MAX_QUERY_TERMS
+            and chars + size <= MAX_FTS_MATCH_QUERY_CHARS
+            and tokens + count <= MAX_FTS_MATCH_QUERY_TOKENS
+        ):
+            kept.append(term)
+            chars, tokens = chars + size, tokens + count
+    return " OR ".join(kept), len(distinct) - len(kept)

@@ -1671,7 +1671,7 @@ smart-search 架构：
 
 `tools/lib/search_constants.py` 作为搜索子系统所有阈值的唯一来源（CHARTER §4.3 合规）：
 
-- 导出常量以 `tools/lib/search_constants.py` 的 `__all__` 为准，涵盖 legacy 兼容、FTS、评分、置信度、L3 回退、编排器、fuzzy typo correction、structured metadata retrieval 等全部参数
+- 导出常量以 `tools/lib/search_constants.py` 的 `__all__` 为准，涵盖 legacy 兼容、FTS、评分、置信度、L3 回退、编排器、structured metadata retrieval 等全部参数
 - 每个常量带 ADR 编号和决策 rationale
 
 ### 5.10 搜索增强
@@ -1679,8 +1679,7 @@ smart-search 架构：
 搜索子系统包含以下确定性增强能力：
 
 - **Eval Anchor 确定性注入**（F1）：显式时间锚使 operator eval 在任意日期产出可复现测量，解决相对时间漂移；私有 baseline 路径与 corpus facts 不进入公开权威。
-- **Fuzzy Typo Correction**（C1-a）：`FUZZY_TYPO_*` 常量组在 `query_preprocessor.py` 中做确定性 Levenshtein 模糊匹配；公开契约不引用私有 query ID 或语料样本。
-- **Bilingual Alias Expansion**（C1-b）：`query_preprocessor.py` 内置确定性中英别名映射；公开契约不引用私有 query ID、标题或语料样本。
+- **不替调用方改词**：检索不内置纠错、翻译或按词分类的名单；其他说法由调用方用 `--also` 给出，稳定的别名登记在 Entity Graph。
 - **召回**：普通问句的词与相邻两字一律作为 `OR` 证据送入 FTS5（`query_terms.py` → `fts_query.py`），多一个词只会多一份证据，不会排除任何条目；已识别人物或地点的其他名称同样作为证据加入。不设最低命中数，不先 `AND` 再放宽（CHARTER §1.11）。
 - **排序**：先按包含问句的多少（`match_level`），同级按 FTS5 原生 BM25（标题、标签、人物等列权重高于正文）。不叠加针对个别情形的手工加分。
 - **先给全貌**：每个检索入口的响应都以 `overview`（总数、下一页、按命中程度/年份的分布、范围外命中数）开头，由 `overview.py` 唯一生成；页大小只限制展示，不隐藏“还有更多”。

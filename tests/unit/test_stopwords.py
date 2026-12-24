@@ -127,4 +127,4 @@ class TestStopwordsInQueries:
     def test_quoted_text_is_searched_as_written(self) -> None:
         from tools.search_journals.query_terms import build_plain_query
 
-        assert build_plain_query('"my daughter"') == ('"my daughter"', 0)
+        assert build_plain_query(['"my daughter"']) == ('"my daughter"', 0)

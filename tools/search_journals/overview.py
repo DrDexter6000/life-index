@@ -14,7 +14,9 @@ from typing import Any, Sequence
 _LEVELS = ("literal", "all_terms", "partial")
 
 
-def _hint(coverage: dict[str, Any], offset: int, outside_filters: int) -> str:
+def _hint(
+    coverage: dict[str, Any], offset: int, outside_filters: int, uncounted: bool = False
+) -> str:
     total, returned = coverage["observed_total"], coverage["returned"]
     if not total:
         said = "No entry matches."
@@ -31,6 +33,8 @@ def _hint(coverage: dict[str, Any], offset: int, outside_filters: int) -> str:
         said = f"Offset {offset} is past the last of {total} entries."
     if outside_filters:
         said += f" {outside_filters} more match the words but lie outside the given filters."
+    elif uncounted:
+        said += " Entries outside the given filters were not counted."
     missing = [reason for reason in coverage["partial_reasons"] if reason != "unread_page"]
     if missing:
         said += f" Entries may be missing from the total ({', '.join(missing)})."
@@ -58,7 +62,7 @@ def build_overview(
         "returned": coverage["returned"],
         "offset": offset,
         "next_offset": coverage["next_offset"],
-        "hint": _hint(coverage, offset, outside_filters),
+        "hint": _hint(coverage, offset, outside_filters, "outside_filters_unknown" in performance),
         "result_set": hashlib.sha256(paths.encode("utf-8")).hexdigest()[:12],
     }
     if "matches_outside_filters" in performance:
@@ -68,8 +72,10 @@ def build_overview(
         overview["by_match_level"] = {
             level: levels[level] for level in (*_LEVELS, "other") if levels[level]
         }
-    if wordings and all("matched_wordings" in item for item in matches if "match_level" in item):
-        answered = Counter(text for item in matches for text in item.get("matched_wordings", ()))
+    judged = [item for item in matches if "matched_wordings" in item]
+    # Without a verdict on the entries, a zero would be a false statement.
+    if wordings and (judged or not matches):
+        answered = Counter(text for item in judged for text in item["matched_wordings"])
         overview["by_wording"] = {text: answered[text] for text in wordings}
     years = Counter(str(item.get("date") or "")[:4] or "unknown" for item in matches)
     overview["by_year"] = dict(sorted(years.items(), reverse=True))

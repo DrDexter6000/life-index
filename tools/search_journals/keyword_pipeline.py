@@ -18,6 +18,7 @@ from typing import Any, Iterable, Sequence
 
 from ..lib import chinese_tokenizer
 from ..lib.chinese_tokenizer import is_cjk
+from ..lib.fts_query import index_tokens
 from ..lib.fts_search import (
     MAX_FTS_MATCH_QUERY_CHARS,
     MAX_FTS_MATCH_QUERY_TOKENS,
@@ -262,61 +263,17 @@ def _is_op_item(item: Any) -> bool:
     return isinstance(item, _FtsToken) and item.kind == "OP"
 
 
-def _collapse_or_operand(segment: list[Any]) -> list[Any]:
-    """Collapse whitespace-separated words in an OR operand into one phrase."""
-    if not segment:
-        return []
-    if not all(isinstance(item, _FtsToken) and item.kind in ("TERM", "PHRASE") for item in segment):
-        return segment
-    if len(segment) == 1:
-        return segment
-    raw_parts = [
-        _unquote_fts_phrase(item.text) if item.kind == "PHRASE" else item.text for item in segment
-    ]
-    combined = " ".join(raw_parts)
-    quoted = _quote_fts_literal(combined)
-    kind = "PHRASE" if _is_quoted_phrase(quoted) else "TERM"
-    return [_FtsToken(kind, quoted)]
-
-
-def _process_group_items(group: _FtsGroupNode) -> None:
-    """Quote literals and preserve multi-word alias phrases inside a group."""
-    processed: list[Any] = []
-    for item in group.items:
+def _quote_literals(items: list[Any]) -> list[Any]:
+    """Quote the literals of an expression, at every depth."""
+    quoted: list[Any] = []
+    for item in items:
         if isinstance(item, _FtsGroupNode):
-            _process_group_items(item)
-            processed.append(item)
-        elif item.kind in ("OP", "PHRASE"):
-            processed.append(item)
-        else:
-            quoted = _quote_fts_token(item.text)
-            kind = "PHRASE" if _is_quoted_phrase(quoted) else "TERM"
-            processed.append(_FtsToken(kind, quoted))
-
-    has_or = any(
-        isinstance(item, _FtsToken) and item.kind == "OP" and item.text == "OR"
-        for item in processed
-    )
-    has_and_or_not = any(
-        isinstance(item, _FtsToken) and item.kind == "OP" and item.text in ("AND", "NOT")
-        for item in processed
-    )
-    if not has_or or has_and_or_not:
-        group.items = processed
-        return
-
-    segments: list[list[Any]] = [[]]
-    for item in processed:
-        if isinstance(item, _FtsToken) and item.kind == "OP" and item.text == "OR":
-            segments.append([])
-        else:
-            segments[-1].append(item)
-    reassembled: list[Any] = []
-    for index, segment in enumerate(segments):
-        if index > 0:
-            reassembled.append(_FtsToken("OP", "OR"))
-        reassembled.extend(_collapse_or_operand(segment))
-    group.items = reassembled
+            item.items = _quote_literals(item.items)
+        elif item.kind == "TERM":
+            text = _quote_fts_token(item.text)
+            item = _FtsToken("PHRASE" if _is_quoted_phrase(text) else "TERM", text)
+        quoted.append(item)
+    return quoted
 
 
 def _clean_tree_items(items: list[Any]) -> list[Any]:
@@ -384,16 +341,9 @@ def _sanitize_fts_expression(query: str) -> str:
 def _structured_query(query: str) -> str:
     """An expression with explicit operators, its literals quoted.
 
-    Adjacent operands mean AND. Entity names stay whole inside their OR group.
+    Adjacent operands mean AND, inside parentheses too.
     """
-    tree: list[Any] = []
-    for item in _parse_fts_token_tree(_lex_fts_query(query)):
-        if isinstance(item, _FtsGroupNode):
-            _process_group_items(item)
-        elif item.kind == "TERM":
-            quoted = _quote_fts_token(item.text)
-            item = _FtsToken("PHRASE" if _is_quoted_phrase(quoted) else "TERM", quoted)
-        tree.append(item)
+    tree = _quote_literals(_parse_fts_token_tree(_lex_fts_query(query)))
     tokens = _insert_explicit_and(_flatten_fts_tree(_clean_tree_items(tree)))
     return _serialize_fts_tokens(tokens)
 
@@ -457,7 +407,10 @@ def _match_level_text(item: dict[str, Any], body: str | None) -> str:
     """Everything the caller can see the query words in: text plus metadata."""
     metadata = item.get("metadata")
     fields = {**(metadata if isinstance(metadata, dict) else {}), **item}
-    parts = [item.get("snippet", "") if body is None else body]
+    if body is None:
+        found = [str(match.get("context", "")) for match in item.get("body_matches") or ()]
+        body = "\n".join([str(item.get("snippet") or ""), *found])
+    parts: list[Any] = [body]
     for name in ("title", "abstract", "tags", "topic", "project", "people", "location"):
         value = fields.get(name)
         parts.extend(value if isinstance(value, list) else [value])
@@ -691,16 +644,19 @@ def run_keyword_pipeline(
             fts_query = _enforce_fts_budget(wanted)
             dropped_terms = len(_lex_fts_query(wanted)) - len(_lex_fts_query(fts_query))
             if wordings:
-                other, dropped_too = build_plain_query(" ".join(wordings))
-                fts_query, dropped_terms = f"({fts_query}) OR {other}", dropped_terms + dropped_too
+                other, dropped_too = build_plain_query(wordings, after=f"({fts_query})")
+                dropped_terms += dropped_too
+                fts_query = " OR ".join(part for part in (f"({fts_query})", other) if part)
         else:
-            asked = " ".join(
-                q for q in (normalized_fallback_query, normalized_query, *wordings) if q
-            )
+            asked = [q for q in (normalized_fallback_query, normalized_query, *wordings) if q]
             fts_query, dropped_terms = build_plain_query(asked, also_terms)
         l3_alternate_scan_query = fts_query or None
         if dropped_terms:
             perf["query_terms_dropped"] = float(dropped_terms)
+
+        # The index holds letters, digits and Chinese characters. A question of
+        # nothing else (an emoji) is looked up in the files themselves.
+        use_index = use_index and bool(index_tokens(" ".join([normalized_query, *wordings])))
 
         # 尝试使用 FTS 索引（如果可用且启用）
         if use_index:
@@ -803,13 +759,8 @@ def run_keyword_pipeline(
         l3_results = _filter_candidate_items(l3_results)
         if candidate_paths is not None and use_index and not perf.get("fts_error"):
             perf["matches_outside_filters"] = matched_anywhere - len(l3_results)
-
-        # The index covers every metadata field too, so once it is known to be
-        # current a metadata row it did not return is no match (the L2 filter
-        # knows neither operators nor stop words).
-        if use_index and (structured or index_signature_current) and not perf.get("fts_error"):
-            matched = {_l3_item_identity(item) for item in l3_results}
-            l2_results = [r for r in l2_results if _l3_item_identity(r) in matched]
+        elif candidate_paths is not None:
+            perf["outside_filters_unknown"] = 1.0
 
         # FTS rows carry no body: kind comes from the file name and the label
         # from the metadata cache by path (file-name fallback). Items whose
@@ -825,6 +776,14 @@ def run_keyword_pipeline(
             # (e.g. names appearing only in content) to be lost before L3 sees them.
             l3_results = _scan_l3_content()
             logger.debug(f"File scan found {len(l3_results)} results")
+
+        # Index and file scan both cover every metadata field, so a metadata row
+        # they did not return is no match (the L2 filter knows neither operators
+        # nor stop words). For a plain question this needs a current index: a scan
+        # looks for the words as they stand.
+        if structured or (use_index and index_signature_current and not perf.get("fts_error")):
+            matched = {_l3_item_identity(item) for item in l3_results}
+            l2_results = [r for r in l2_results if _l3_item_identity(r) in matched]
 
         if not structured:
             _annotate_match_levels(
