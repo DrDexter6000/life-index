@@ -39,7 +39,7 @@ _CN_NUMERALS: dict[str, int] = {
 _TIME_PATTERNS: list[re.Pattern[str]] = [
     # Absolute dates (more specific first)
     re.compile(r"(?<![A-Za-z0-9_-])(\d{4})年(\d{1,2})月(\d{1,2})(?>[日号]?)(?![A-Za-z0-9_-])"),
-    re.compile(r"(?<![A-Za-z0-9_-])(\d{4})-(\d{2})-(\d{2})(?![A-Za-z0-9_-])"),
+    re.compile(r"(?<![A-Za-z0-9_-])(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?![A-Za-z0-9_-])"),
     re.compile(r"(?<![A-Za-z0-9_-])(\d{4})年(\d{1,2})月(?![A-Za-z0-9_-])"),
     re.compile(r"(?<![A-Za-z0-9_-])(\d{4})-(\d{2})(?![A-Za-z0-9_-])"),
     # 今年X月 (e.g. "今年一月")
@@ -95,7 +95,7 @@ _TIME_PATTERNS: list[re.Pattern[str]] = [
 _ABSOLUTE_TIME_PATTERN_COUNT = 4
 _ABSOLUTE_TIME_CANDIDATE_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"(\d{4})年(\d{1,2})月(\d{1,2})[日号]?"),
-    re.compile(r"(\d{4})-(\d{2})-(\d{2})"),
+    re.compile(r"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})"),
     re.compile(r"(\d{4})年(\d{1,2})月"),
     re.compile(r"(\d{4})-(\d{2})"),
 ]
@@ -266,8 +266,8 @@ def parse_time_range(  # noqa: C901
             since=since.isoformat(), until=since.isoformat(), source="absolute_date_parse"
         )
 
-    # YYYY-MM-DD
-    m = re.match(r"(\d{4})-(\d{2})-(\d{2})$", expr)
+    # YYYY-MM-DD, also written with "/" or "."
+    m = re.match(r"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$", expr)
     if m:
         year, month, day = int(m.group(1)), int(m.group(2)), int(m.group(3))
         try:

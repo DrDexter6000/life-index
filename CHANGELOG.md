@@ -8,6 +8,7 @@ Versioning follows [`docs/VERSIONING.md`](docs/VERSIONING.md). Earlier explorato
 
 ### Added
 
+- **A question that is only a day shows that day first:** For "12月21日", `2026/12/21` and other spellings of one calendar day, entries of that day come before entries that merely mention it.
 - **Search finds everything it contains:** Search used to depend on how a Chinese sentence was cut into words, required several words to match at once, and dropped the rest, so an entry could stay invisible even when its exact words were typed. The index now holds single characters, and every word of a question is evidence that ranks entries instead of a condition that excludes them. Results are ordered by how much of the query they contain (`match_level`: `literal`, `all_terms`, `partial`) and by standard BM25 relevance within each level; `search_rank` always equals the listed position. The index is rebuilt automatically once.
 - **A time in a question ranks, it no longer filters:** "第一天上学" was read as a date and hid every other entry. Entries of a named time now come first and the others follow. Explicit date options still filter.
 - **Every search response opens with an `overview`:** The number of matching entries, how to get the next page, how they spread over match levels and years, and how many matches lie outside the given filters now come before any result, so a page of 20 can no longer pass for the whole answer. `result_set` shows when the archive changed between two pages.

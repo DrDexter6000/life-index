@@ -887,6 +887,19 @@ def _is_pure_temporal_query(plan: Any | None) -> bool:
     return all(extract_time_expression(kw) == kw for kw in keywords)
 
 
+def _asks_for_one_day(plan: Any | None) -> bool:
+    """Whether the question is one calendar day and nothing else ("12月21日").
+
+    Whoever types only a day wants that day; entries that merely mention it
+    follow.
+    """
+    return (
+        _is_pure_temporal_query(plan)
+        and plan.date_range.source == "absolute_date_parse"  # type: ignore[union-attr]
+        and plan.date_range.since == plan.date_range.until  # type: ignore[union-attr]
+    )
+
+
 def _augment_with_structured_metadata(
     l2_results: list[dict[str, Any]],
     candidate_paths: set[str] | None,
@@ -1627,6 +1640,7 @@ def hierarchical_search(  # noqa: C901 - unified orchestrator over pipeline bran
             min_score=fts_min_relevance,
             explain=explain,
             date_range=_time_range,
+            date_range_first=_asks_for_one_day(_plan),
             enable_source_tier=enable_source_tier,
             relation_context="cache" if use_metadata_cache else "source",
         )

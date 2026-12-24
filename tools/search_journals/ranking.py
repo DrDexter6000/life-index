@@ -190,6 +190,7 @@ def merge_and_rank_results(
     min_score: float = FTS_MIN_RELEVANCE,
     explain: bool = False,
     date_range: Optional[Dict[str, str]] = None,
+    date_range_first: bool = False,
     enable_source_tier: bool = False,
     relation_context: Literal["cache", "source"] = "cache",
 ) -> List[Dict]:
@@ -197,8 +198,9 @@ def merge_and_rank_results(
     合并各层结果并排序
 
     排序只有一个依据：文本匹配的 BM25 强度（``relevance``，见 ADR-009）。问句里带有
-    时间说法时，处在那段时间里的日志再加一份固定证据（ADR-016）。同分时按路径，
-    保证翻页稳定。没有文本匹配的条目（仅元数据或仅时间命中）排在后面；
+    时间说法时，处在那段时间里的日志再加一份固定证据（ADR-016）；整句就是某一天时
+    （``date_range_first``），那一天的日志排在最前。同分时新的在前，再按路径，保证翻页
+    稳定。没有文本匹配的条目（仅元数据或仅时间命中）排在后面；
     任何条目都不会因为分数低而被丢弃，除非调用方显式给了 ``min_score``。
     """
     entries: Dict[str, Dict[str, Any]] = {}
@@ -245,6 +247,7 @@ def merge_and_rank_results(
     )
     ranked.sort(
         key=lambda e: (
+            date_range_first and _in_time_range(e["data"], date_range or {}),
             _FULLNESS.get(e["data"].get("match_level", ""), 0) if e["tier"] == 3 else 0,
             e["strength"],
             e["tier"],

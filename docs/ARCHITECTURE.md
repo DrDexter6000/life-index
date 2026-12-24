@@ -1684,7 +1684,7 @@ smart-search 架构：
 - **排序**：先按包含问句的多少（`match_level`），同级按 FTS5 原生 BM25（标题、标签、人物等列权重高于正文）。不叠加针对个别情形的手工加分。
 - **先给全貌**：每个检索入口的响应都以 `overview`（总数、下一页、按命中程度/年份的分布、范围外命中数）开头，由 `overview.py` 唯一生成；页大小只限制展示，不隐藏“还有更多”。
 - **宿主给出的其他说法（`also`）**：只作为补充证据带来条目，命中程度仍按用户原话判断，避免猜测的同义词排到原话之前。
-- **时间说法只影响排序**：问句中的时间（如“第一天上学”里的“第一天”）是对意图的猜测，只提高该时段条目的名次；只有显式日期参数才过滤。问句除时间外没有别的内容时，该时段的条目全部列出。
+- **时间说法只影响排序**：问句中的时间（如“第一天上学”里的“第一天”）是对意图的猜测，只提高该时段条目的名次；只有显式日期参数才过滤。问句除时间外没有别的内容时，该时段的条目全部列出；若这个时间就是某一天，那一天的条目排在最前。
 - **Broad/private eval advisory**：Broad/private quality metrics remain observable and advisory; weak or errored broad metrics do not enter blocking failures or override exact Core results. 私有查询数、阈值、指标与语料事实仅存于公开制品之外的 operator evidence。
 
 ### 5.11 Import review queue authority（M7 历史照片冷启动）
