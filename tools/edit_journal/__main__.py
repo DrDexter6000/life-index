@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 from . import edit_journal
+from ..lib.cli_args import parse_args
 from ..lib.paths import get_user_data_dir
 from ..lib.config import ensure_dirs
 from ..lib.logger import get_logger
@@ -175,7 +176,7 @@ Examples:
 
     add_json_compat_flag(parser)
 
-    args = parser.parse_args()
+    args = parse_args(parser)
     ensure_dirs()
 
     if args.verbose:

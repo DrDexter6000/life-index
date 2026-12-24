@@ -22,6 +22,7 @@ from importlib import import_module
 from typing import Any, Literal
 
 from .core import hierarchical_search, normalize_entry_kind_filter
+from ..lib.cli_args import parse_args
 from ..lib.config import ensure_dirs
 from ..lib.errors import ErrorCode, LifeIndexError
 from ..lib.json_output import add_json_compat_flag
@@ -690,7 +691,7 @@ Examples:
     )
     add_json_compat_flag(parser)
 
-    args = parser.parse_args()
+    args = parse_args(parser)
 
     if args.diagnose:
         ensure_dirs()

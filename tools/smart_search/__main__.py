@@ -15,6 +15,7 @@ import sys
 import time
 from typing import Any
 
+from tools.lib.cli_args import parse_args
 from tools.lib.tool_call_log import emit_tool_call_log
 
 SCHEMA_VERSION = "m16.smart_search.v0"
@@ -105,7 +106,7 @@ def main() -> None:
     from ..lib.json_output import add_json_compat_flag
 
     add_json_compat_flag(parser)
-    args = parser.parse_args()
+    args = parse_args(parser)
 
     if args.synthesize:
         print(SYNTHESIZE_DEPRECATION_WARNING, file=sys.stderr)
