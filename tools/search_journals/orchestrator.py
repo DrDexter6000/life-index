@@ -23,6 +23,7 @@ from __future__ import annotations
 import calendar
 import inspect
 import logging
+import math
 import re
 import time
 from dataclasses import dataclass, field
@@ -240,6 +241,12 @@ def _build_answer_scaffold(query: str, results: list[dict[str, Any]]) -> dict[st
             "limitations": "explicitly name missing evidence or low recall",
         },
     }
+
+
+def _child_rank(item: dict[str, Any]) -> float:
+    """Position the search child gave this candidate; last when it gave none."""
+    rank = item.get("search_rank")
+    return float(rank) if rank else math.inf
 
 
 def _result_identity(item: dict[str, Any]) -> str:
@@ -583,6 +590,8 @@ class SmartSearchOrchestrator:
                 existing["source_queries"] = sorted(
                     set(existing.get("source_queries", []) + [sub_query])
                 )
+                if _child_rank(candidate) < _child_rank(existing):
+                    existing["search_rank"] = candidate["search_rank"]
                 existing_score = float(existing.get("rrf_score", 0) or 0)
                 candidate_score = float(candidate.get("rrf_score", 0) or 0)
                 if candidate_score > existing_score:
@@ -612,13 +621,16 @@ class SmartSearchOrchestrator:
             )
 
         observed_unique = len(fused_by_key)
-        # Deterministic ordering: rrf_score descending with the stable journal
-        # identity as the secondary key, so equal-score candidates never depend
-        # on child iteration order and page boundaries stay repeatable.
+        # Deterministic ordering: rrf_score descending, then the best rank any
+        # search child gave the candidate (keyword search reports no rrf_score,
+        # so this is what carries its relevance order into the window), then
+        # the stable journal identity. None of them depends on child iteration
+        # order, so page boundaries stay repeatable.
         ranked = sorted(
             fused_by_key.values(),
             key=lambda item: (
                 -float(item.get("rrf_score", 0) or 0),
+                _child_rank(item),
                 _result_identity(item),
             ),
         )

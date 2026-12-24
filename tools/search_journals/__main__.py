@@ -287,6 +287,7 @@ _COMPACT_ITEM_OPTIONAL_FIELDS = (
     "entry_kind",
     "snippet",
     "matched_in",
+    "match_level",
     "search_rank",
     "final_score",
     "confidence",

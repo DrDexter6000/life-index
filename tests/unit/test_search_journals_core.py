@@ -561,7 +561,7 @@ class TestHierarchicalSearch:
         assert result["semantic_results"] == []
         assert result["semantic_available"] is False
         assert result["merged_results"] == [
-            {"path": "keyword.md", "score": 0.88, "title_promoted": False}
+            {"path": "keyword.md", "score": 0.88, "title_promoted": False, "search_rank": 1}
         ]
         assert "disabled" in result["semantic_note"]
         assert "semantic_degraded" not in result["performance"]
@@ -766,7 +766,7 @@ class TestHierarchicalSearch:
         assert result["success"] is True
         assert result["l3_results"] == []
         assert result["merged_results"] == [
-            {"path": "meta.md", "score": 1.0, "title_promoted": False}
+            {"path": "meta.md", "score": 1.0, "title_promoted": False, "search_rank": 1}
         ]
 
     def test_search_level3_project_and_tags_filter_through_the_metadata_layer(self):

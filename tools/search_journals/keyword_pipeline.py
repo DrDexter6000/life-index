@@ -669,11 +669,13 @@ def _compact_literal_text(text: str) -> str:
     """
     for tag in _FTS_MARK_TAGS:
         text = text.replace(tag, "")
-    return "".join(
-        char
-        for char in text.lower()
-        if not (char.isspace() or unicodedata.category(char).startswith("P"))
-    )
+    text = text.lower()
+    # Per distinct character: a body repeats few of them, and this runs for
+    # every candidate of a query.
+    for char in set(text):
+        if char.isspace() or unicodedata.category(char).startswith("P"):
+            text = text.replace(char, "")
+    return text
 
 
 def _item_match_text(item: dict[str, Any]) -> str:
@@ -692,15 +694,77 @@ def _contains_literal_query(item: dict[str, Any], forms: list[str]) -> bool:
     """Whether the result's title or indexed text literally contains the query."""
     haystack = _item_match_text(item)
     text = haystack.lower()
+    if any(form in text for form in forms):
+        return True
+    # A punctuation-only form compacts to "", which every text contains.
+    # Compacting only removes characters, so a character missing from the text
+    # rules a form out without the per-character pass over the whole body.
+    compact_forms = [
+        form for form in map(_compact_literal_text, forms) if form and all(c in text for c in form)
+    ]
+    if not compact_forms:
+        return False
     compact_text = _compact_literal_text(haystack)
-    for form in forms:
-        if form in text:
-            return True
-        compact_form = _compact_literal_text(form)
-        # A punctuation-only form compacts to "", which every text contains.
-        if compact_form and compact_form in compact_text:
-            return True
-    return False
+    return any(form in compact_text for form in compact_forms)
+
+
+def _match_level_text(item: dict[str, Any], body: str | None) -> str:
+    """Everything the caller can see the query words in: text plus metadata."""
+    metadata = item.get("metadata")
+    fields = {**(metadata if isinstance(metadata, dict) else {}), **item}
+    parts = [item.get("snippet", "") if body is None else body]
+    for name in ("title", "abstract", "tags", "topic", "project", "people", "location"):
+        value = fields.get(name)
+        parts.extend(value if isinstance(value, list) else [value])
+    # NUL survives compaction, so neighbouring fields never form a "literal" hit.
+    return "\0".join(str(part) for part in parts if part)
+
+
+def _annotate_match_levels(
+    query: str,
+    l2_results: list[dict[str, Any]],
+    l3_results: list[dict[str, Any]],
+    bodies: dict[str, str],
+    *,
+    entity_expanded: bool,
+) -> None:
+    """Attach ``match_level`` to every candidate of a multi-word Chinese query.
+
+    ``literal`` contains the whole query, ``all_terms`` contains every
+    non-stopword term, ``partial`` contains only some. This is an ordering
+    signal: it never removes a candidate (CHARTER §1.11). Queries with explicit
+    operators or quotes, including entity-expanded ones, state their own
+    matching rule and are left alone.
+    """
+    if entity_expanded or '"' in query or _has_explicit_fts_operator(query):
+        return
+    if not any(map(chinese_tokenizer.is_cjk, query)):
+        return
+    segmented_query, _ = _segment_query_for_fts(query)
+    _, terms = _compute_min_required_hits(segmented_query.split())
+    distinct_terms = {term.lower() for term in terms}
+    if len(distinct_terms) < 2:
+        return
+    forms = _literal_query_forms(query, segmented_query)
+
+    # An entry can surface through both layers, and only L2 carries the
+    # abstract: judge it once, by everything known about it.
+    texts: dict[str, str] = {}
+    for item in [*l2_results, *l3_results]:
+        key = _l3_item_identity(item)
+        text = _match_level_text(item, bodies.get(key))
+        texts[key] = f"{texts[key]}\0{text}" if key in texts else text
+
+    levels: dict[str, str] = {}
+    for key, text in texts.items():
+        if _contains_literal_query({"_indexed_content": text}, forms):
+            levels[key] = "literal"
+        elif _count_distinct_token_hits(text, list(distinct_terms)) == len(distinct_terms):
+            levels[key] = "all_terms"
+        else:
+            levels[key] = "partial"
+    for item in [*l2_results, *l3_results]:
+        item["match_level"] = levels[_l3_item_identity(item)]
 
 
 def run_keyword_pipeline(
@@ -869,6 +933,7 @@ def run_keyword_pipeline(
     # tracked so the coverage layer can report the ones no fallback recovered.
     min_hits_excluded: list[dict[str, Any]] = []
     min_hits_required = 0
+    indexed_bodies: dict[str, str] = {}
 
     if has_effective_query and normalized_query:
         # Segment Chinese text in query before FTS matching (T1.3)
@@ -952,6 +1017,11 @@ def run_keyword_pipeline(
                         }
                         for r in fts_results
                     ]
+                    indexed_bodies = {
+                        _l3_item_identity(item): row["_indexed_content"]
+                        for item, row in zip(l3_results, fts_results)
+                        if "_indexed_content" in row
+                    }
 
                     # T3.1 (D8): FTS min-hits post-filter for segmented queries.
                     # Require results to hit ≥ max(2, ceil(non_stopword_tokens ×
@@ -1072,6 +1142,14 @@ def run_keyword_pipeline(
             if still_excluded:
                 perf["fts_min_hits_excluded"] = float(len(still_excluded))
                 perf["fts_min_hits_required"] = float(min_hits_required)
+
+        _annotate_match_levels(
+            normalized_query,
+            l2_results,
+            l3_results,
+            indexed_bodies,
+            entity_expanded=entity_expanded,
+        )
 
     # Phase 1: high-cardinality fail-closed backstop. With full materialization
     # FTS_LIMIT no longer caps retrieval; a pathologically large observed set

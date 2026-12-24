@@ -41,7 +41,7 @@ from ..lib.search_constants import (
 # 导入子模块
 from .l1_index import scan_all_indices, search_l1_index
 from .l2_metadata import search_l2_metadata
-from .ranking import merge_and_rank_results
+from .ranking import merge_and_rank_results, order_by_match_level
 from .keyword_pipeline import _quote_fts_literal, run_keyword_pipeline
 
 # 导入 logger
@@ -1000,7 +1000,9 @@ def _finalize_level3_results(
 
     from .title_promotion import apply_title_promotion
 
-    result["merged_results"] = apply_title_promotion(result["merged_results"], query or "")
+    result["merged_results"] = order_by_match_level(
+        apply_title_promotion(result["merged_results"], query or "")
+    )
 
     if explain:
         from .ranking_reason import compose as compose_reason

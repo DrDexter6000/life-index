@@ -1683,6 +1683,7 @@ smart-search 架构：
 - **Fuzzy Typo Correction**（C1-a）：`FUZZY_TYPO_*` 常量组在 `query_preprocessor.py` 中做确定性 Levenshtein 模糊匹配；公开契约不引用私有 query ID 或语料样本。
 - **Bilingual Alias Expansion**（C1-b）：`query_preprocessor.py` 内置确定性中英别名映射；公开契约不引用私有 query ID、标题或语料样本。
 - **Structured Intent Match Bonus**（R1 safe）：`STRUCTURED_*` 常量组在 keyword-only 路径上对同时命中 date_range + topic_hints 的候选结果加分（+50 keyword path），安全实现不做全局排序补丁。
+- **查询命中程度分层**：多词中文查询在分数之上先按 `match_level`（`literal` → `all_terms` → `partial`）稳定排序，层内保持原分数顺序。原因是分词后的 `OR` 召回会带回只共享泛词的条目，而标题加权按单字计算重合度，会把它们抬到完整命中之前。只调整顺序，不减少候选（CHARTER §1.11）；字段契约见 `docs/api/retrieval-and-navigation.md`。
 - **Broad/private eval advisory**：Broad/private quality metrics remain observable and advisory; weak or errored broad metrics do not enter blocking failures or override exact Core results. 私有查询数、阈值、指标与语料事实仅存于公开制品之外的 operator evidence。
 
 ### 5.11 Import review queue authority（M7 历史照片冷启动）

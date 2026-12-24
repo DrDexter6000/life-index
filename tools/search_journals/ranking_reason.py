@@ -8,11 +8,17 @@ from __future__ import annotations
 
 _MAX_LENGTH: int = 120
 
+_MATCH_LEVEL_LABELS = {
+    "literal": "原文完整命中",
+    "all_terms": "查询词全部命中",
+    "partial": "查询词部分命中",
+}
+
 
 def compose(result: dict) -> str:
     """Compose a natural-language ranking reason for a single result.
 
-    Priority order: title_promoted → fts_hit → semantic_hit.
+    Priority order: match_level → title_promoted → fts_hit → semantic_hit.
     Returns a string of at most 120 characters.
     """
     segments: list[str] = []
@@ -20,6 +26,10 @@ def compose(result: dict) -> str:
     title_promoted = result.get("title_promoted", False)
     fts_score = float(result.get("fts_score", 0))
     semantic_score = float(result.get("semantic_score", 0))
+
+    match_level = _MATCH_LEVEL_LABELS.get(str(result.get("match_level", "")))
+    if match_level:
+        segments.append(match_level)
 
     if title_promoted:
         segments.append("标题命中查询词（+1.5x 置顶）")

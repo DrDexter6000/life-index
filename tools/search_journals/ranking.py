@@ -388,6 +388,21 @@ def _classify_confidence(**kwargs: Any) -> str:
     return result
 
 
+_MATCH_LEVEL_ORDER = {"literal": 0, "all_terms": 1, "partial": 2}
+
+
+def order_by_match_level(results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Put fuller query matches first and renumber ``search_rank``.
+
+    The sort is stable, so score order is kept inside each level, and results
+    without a ``match_level`` keep their order entirely. Nothing is dropped.
+    """
+    ordered = sorted(results, key=lambda r: _MATCH_LEVEL_ORDER.get(r.get("match_level", ""), 0))
+    for rank, result in enumerate(ordered, 1):
+        result["search_rank"] = rank
+    return ordered
+
+
 def merge_and_rank_results(
     l1_results: List[Dict],
     l2_results: List[Dict],
