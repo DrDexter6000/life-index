@@ -26,7 +26,7 @@ python -m tools.write_journal --data '<json>'
 | weather | string | ❌ | 自动查询/手动兜底 | 结构化天气；trim 后非空即为权威值，仅空白或缺失且地点非空时按已解析地点自动查询（空地点跳过查询） |
 | mood | array | ❌ | [] | 心情标签 |
 | people | array | ❌ | [] | 相关人物 |
-| topic | array | ❌ | 调用方补齐 | 主题分类（7类之一）；LLM 提炼需显式 opt-in |
+| topic | array | ❌ | 调用方补齐 | 主题分类，取值见 [Topic 分类定义](ops-and-platform.md#topic-分类定义)；词表外的值照常保存并返回警告，见*主题词表警告*一节；LLM 提炼需显式 opt-in |
 | project | string | ❌ | "" | 关联项目 |
 | tags | array | ❌ | [] | 标签 |
 | summary | string | ❌ | 调用方补齐 | 摘要（≤100字，**Agent生成**）；`abstract` 为向后兼容别名 |
@@ -192,6 +192,31 @@ day digest）。会成为 frontmatter 键的 payload 键（除 `content` 与 `_`
 - `entity_candidates`：write-time candidate layer 输出。来自 frontmatter + 正文中的实体候选匹配；只作为候选，不直接写回 `entity_graph.yaml`
 - `entity_candidates[].matched_primary_name`：当 `matched_entity_id` 非空时提供确定性显示名；未匹配时为空字符串，调用方不得从 ID 猜测人名
 - `new_entities_detected`：向后兼容字段；语义比 `entity_candidates` 更粗糙，后续调用方应优先消费 `entity_candidates`
+
+### 主题词表警告（`warnings`，`write` 与 `edit` 共用）
+
+`topic` 含词表外的值（大小写不同也算，如 `Work`）时，日志照常按原样保存，返回值附加
+`warnings`。没有此类值、或 `edit` 没有修改 `topic` 时，不出现 `warnings` 键；归档里
+已有的词表外主题不受影响。
+
+```json
+"warnings": [
+  {
+    "code": "topic_not_in_vocabulary",
+    "field": "topic",
+    "invalid_values": ["nonsense"],
+    "valid_values": ["create", "health", "learn", "life", "relation", "think", "work"],
+    "message": "topic values outside the vocabulary: nonsense; ...",
+    "suggested_command": "life-index edit --journal \"<journal_path>\" --set-topic \"<topic>[,<topic>]\""
+  }
+]
+```
+
+- 调用方从 `valid_values` 选定主题，替换 `suggested_command` 里的占位符后执行，即原地改正；
+  **不要重新 `write`**。`--set-topic` 会整体替换，需要保留的主题要一并写上
+- `--dry-run` 没有可改的文件，`suggested_command` 为 `null`；直接改 payload 即可
+- `write --compact` 保持精简，但保留 `warnings`
+- `write_outcome` 与 `needs_confirmation` 不因此改变
 
 ### 当前源码校验语义
 
@@ -442,7 +467,7 @@ python -m tools.edit_journal --journal "<path>" [options]
 | set-people | string | ❌ | - | 设置人物（逗号分隔） |
 | set-tags | string | ❌ | - | 设置标签（逗号分隔） |
 | set-project | string | ❌ | - | 设置项目 |
-| set-topic | string | ❌ | - | 设置主题（逗号分隔） |
+| set-topic | string | ❌ | - | 设置主题（逗号分隔，整体替换）；词表外的值见*主题词表警告*一节 |
 | set-abstract | string | ❌ | - | 设置摘要 |
 | set-links | string | ❌ | - | 设置外部链接（逗号分隔） |
 | set-related-entries | string | ❌ | - | 设置关联日志相对路径（逗号分隔） |

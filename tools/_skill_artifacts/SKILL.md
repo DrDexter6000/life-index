@@ -103,7 +103,7 @@ triggers:
 - **意图澄清（强制）**：分不清新建 vs 编辑、目标文件不清、或修改范围不清时必须先澄清；分不清碎片 vs 标题日志**不问**，默认 `fragment add`。
 - **碎片与日志（`fragment add` / `write`）**：
   - `fragment add`：原话入 `text`，`expressed_at` 拿不准省略，补录历史月另传显式 `date`；更正原话先录更正碎片再 `fragment note`（见 [FRAGMENT_PLAYBOOK.md](references/FRAGMENT_PLAYBOOK.md)）。
-  - `write`：补齐 title/content/date/abstract/topic/mood/tags/people/project（复合热词如 `低熵体` 顺手保留母题词如 `熵`）；跨时间线思考类日志可顺手 `search --compact` 关联强呼应旧文/日整理稿；`related_candidates` 按 `entry_kind` 解引用（`"journal"` → `journal get`，`"digest"` → `digest show`）；`journal_commit.status == "complete"` 或 `write_outcome="success_degraded"` 均绝不重写，逐项按 `side_effects[].recovery_strategy` 恢复；媒体交付契约见 `life-index attachment media --help`。
+  - `write`：补齐 title/content/date/abstract/topic/mood/tags/people/project（复合热词如 `低熵体` 顺手保留母题词如 `熵`）；跨时间线思考类日志可顺手 `search --compact` 关联强呼应旧文/日整理稿；`related_candidates` 按 `entry_kind` 解引用（`"journal"` → `journal get`，`"digest"` → `digest show`）；`journal_commit.status == "complete"` 或 `write_outcome="success_degraded"` 均绝不重写，逐项按 `side_effects[].recovery_strategy` 恢复；`write` / `edit` 返回 `warnings` 含 `topic_not_in_vocabulary` 时日志已保存，从 `valid_values` 选合适主题填入 `suggested_command` 执行，原地改正；媒体交付契约见 `life-index attachment media --help`。
 - **检索与内容身份（`entry_kind`）**：展示一律用 `display_label`（绝不写回当标题）。判断文件身份以 `entry_kind` 为准：`entry_kind == "fragment"` 走 `fragment note`，`entry_kind == "journal"` 走 `edit`；勿用旧文件名 `kind` 当判据。
 
 <!-- PLATFORM-SSOT:SYNTHESIZE-TRANSITION:START -->

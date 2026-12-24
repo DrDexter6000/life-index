@@ -43,6 +43,7 @@ from ..lib.path_contract import build_journal_path_fields
 from ..lib.related_candidates import suggest_related_entries
 from ..lib import content_analysis
 from ..lib.timing import Timer
+from ..lib.topics import topic_warnings
 from ..lib.logger import get_logger
 from .utils import (
     current_local_date_iso,
@@ -1497,6 +1498,7 @@ def write_journal(data: Dict[str, Any], dry_run: bool = False) -> Dict[str, Any]
                     )
 
                 if dry_run:
+                    result.update(topic_warnings(stored_metadata.get("topic"), None))
                     return _handle_dry_run(
                         result, journal_path, location, weather, full_content, timer
                     )
@@ -1514,6 +1516,7 @@ def write_journal(data: Dict[str, Any], dry_run: bool = False) -> Dict[str, Any]
                     timer=timer,
                     attachment_staging=attachment_staging,
                 )
+                result.update(topic_warnings(stored_metadata.get("topic"), str(journal_path)))
                 try:
                     result["entity_candidate_pool"] = capture_write_time_candidates(
                         metadata=data,

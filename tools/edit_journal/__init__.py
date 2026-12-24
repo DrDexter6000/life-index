@@ -70,6 +70,7 @@ from ..lib.revisions import save_revision_bytes
 from ..lib.pending_writes import mark_pending
 from ..lib.schema import fragment_date_problem
 from ..lib.text_normalize import normalize_text_list
+from ..lib.topics import topic_warnings
 from ..write_journal.attachments import (
     AttachmentStaging,
     compensate_published_attachments,
@@ -1605,6 +1606,13 @@ def edit_journal(  # noqa: C901 - flat commit + post-commit ladder
                         )
                     )
                     result.update(computed_result)
+                    if "topic" in frontmatter_updates:
+                        result.update(
+                            topic_warnings(
+                                new_frontmatter.get("topic"),
+                                None if dry_run else str(journal_path),
+                            )
+                        )
 
                     # 正文编辑（legacy journal）写出的正文不含任何 CR：携带
                     # 旧正文的文本与调用方提供的文本都经同一个 LF 归一器。

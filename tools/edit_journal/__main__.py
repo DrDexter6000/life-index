@@ -13,6 +13,7 @@ from . import edit_journal
 from ..lib.paths import get_user_data_dir
 from ..lib.config import ensure_dirs
 from ..lib.logger import get_logger
+from ..lib.topics import VALID_TOPICS
 from ..lib.trace import Trace
 
 logger = get_logger(__name__)
@@ -114,7 +115,14 @@ Examples:
     parser.add_argument("--set-people", help="设置人物（逗号分隔多个）")
     parser.add_argument("--set-tags", help="设置标签（逗号分隔多个）")
     parser.add_argument("--set-project", help="设置项目")
-    parser.add_argument("--set-topic", help="设置主题（逗号分隔多个）")
+    parser.add_argument(
+        "--set-topic",
+        help=(
+            "设置主题（逗号分隔多个，整体替换）；取值："
+            + ", ".join(sorted(VALID_TOPICS))
+            + "；其他值照常保存，并在 warnings[] 中提示"
+        ),
+    )
     parser.add_argument("--set-abstract", help="设置摘要")
     parser.add_argument("--set-links", help="设置外部链接（逗号分隔多个）")
     parser.add_argument(

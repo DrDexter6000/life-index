@@ -1804,9 +1804,10 @@ abstract: "100字内摘要"
 正文内容...
 ```
 
-#### Topic 分类（必填）
+#### Topic 分类（由调用方补齐，非硬必填）
 
 > **SSOT**：`tools/lib/topics.py` `VALID_TOPICS`。此处不重复枚举，以代码为准。
+> `write` / `edit` 遇到词表外的值照常保存并返回警告，契约见 `docs/api/capture-and-archive.md` 的*主题词表警告*一节。
 
 ### 6.4 静态模块边界不变量（static module boundary invariants）
 

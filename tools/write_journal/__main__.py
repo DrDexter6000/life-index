@@ -40,7 +40,11 @@ _WRITE_EPILOG = (
     "    date                 YYYY-MM-DD; defaults to today\n"
     "    abstract             short summary (<=100 chars); required by the host\n"
     "                         titled-write workflow\n"
-    "    topic                one of the valid topics: " + ", ".join(sorted(VALID_TOPICS)) + "\n"
+    "    topic                one or more of the valid topics: "
+    + ", ".join(sorted(VALID_TOPICS))
+    + "\n"
+    "                         (any other value is saved as given and reported\n"
+    "                         in warnings[])\n"
     "    tags / mood / people lists (strings); project a single project name\n"
     "    location             optional; omitted falls back to the configured default\n"
     "    weather              optional; auto-queried when omitted\n"
@@ -88,6 +92,9 @@ _WRITE_EPILOG = (
     "    side_effects_status  side-effect outcome (attachments, abstracts, ...):\n"
     "                         complete / degraded / not_started\n"
     "    related_candidates   candidate links to approve/reject via confirm\n"
+    "    warnings[]           present only when a topic is outside the vocabulary:\n"
+    "                         the entry IS saved; fix it in place with the item's\n"
+    "                         suggested_command, never write the entry again\n"
     "    side_effects[]       journal_commit, fts_row, mark_pending,\n"
     "                         recovery_strategy (per side effect); when\n"
     "                         journal_commit is complete the journal is durably\n"
@@ -295,6 +302,9 @@ def _project_compact_write_result(result: dict, *, dry_run: bool) -> dict:
         compact["id"] = None
     elif result.get("id") is not None:
         compact["id"] = result.get("id")
+
+    if result.get("warnings"):
+        compact["warnings"] = result["warnings"]
 
     compact["attachments_processed"] = [
         _slim_fields(item, ("filename", "rel_path", "auto_detected"))
