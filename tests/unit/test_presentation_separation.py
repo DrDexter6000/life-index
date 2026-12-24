@@ -15,37 +15,6 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
 
 
-def test_non_hybrid_ranking_returns_full_set():
-    """merge_and_rank_results should return ALL results, not truncated."""
-    from tools.search_journals.ranking import merge_and_rank_results
-
-    # Create 30 L3 results — more than MAX_RESULTS_DEFAULT (20)
-    l3 = [
-        {
-            "path": f"journal_{i:03d}.md",
-            "relevance": 100 - i,
-            "title_match": False,
-            "source": "content_search",
-            "title": f"Test {i}",
-            "date": "2026-01-01",
-        }
-        for i in range(30)
-    ]
-    result = merge_and_rank_results(
-        l1_results=[],
-        l2_results=[],
-        l3_results=l3,
-        query="test",
-        max_results=20,
-    )
-    # After refactor: should return 30 (no internal truncation)
-    # Before refactor: returns 20 (truncated internally)
-    assert len(result) == 30, (
-        f"ranking should return all 30 results, got {len(result)}. "
-        "Internal truncation violates R/P separation."
-    )
-
-
 def test_no_truncation_in_ranking():
     """grep check: ranking.py must not contain [:max_results] truncation."""
     ranking_file = REPO_ROOT / "tools" / "search_journals" / "ranking.py"

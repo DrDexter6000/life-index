@@ -9,45 +9,20 @@ from __future__ import annotations
 
 from typing import Literal
 
-from ..lib.search_constants import (
-    CONFIDENCE_HIGH_FTS,
-    CONFIDENCE_HIGH_SEMANTIC,
-    CONFIDENCE_HIGH_RRF,
-    CONFIDENCE_MEDIUM_FTS,
-    CONFIDENCE_MEDIUM_SEMANTIC,
-    CONFIDENCE_MEDIUM_RRF,
-)
+from ..lib.search_constants import CONFIDENCE_MIN_TERM_SHARE
 
 ConfidenceLevel = Literal["high", "medium", "low"]
 
 
-def classify_confidence(
-    *,
-    fts_score: float,
-    semantic_score: float,
-    rrf_score: float,
-) -> ConfidenceLevel:
-    """Classify a single result's confidence using D10 absolute rules.
+def classify_confidence(match_level: str, matched_share: float) -> ConfidenceLevel:
+    """How much of a multi-word question an entry answers. A label, never a filter.
 
-    Args:
-        fts_score: FTS/BM25 relevance score (0-100 scale)
-        semantic_score: Semantic similarity score (0-100 scale, cosine*100)
-        rrf_score: RRF fusion score (typically 0.01-0.05)
-
-    Returns:
-        "high", "medium", or "low"
+    ``high``: the entry contains everything asked for. ``medium``: at least half
+    of the words. ``low``: fewer.
     """
-    if (
-        fts_score >= CONFIDENCE_HIGH_FTS and semantic_score >= CONFIDENCE_HIGH_SEMANTIC
-    ) or rrf_score >= CONFIDENCE_HIGH_RRF:
+    if match_level != "partial":
         return "high"
-    if (
-        fts_score >= CONFIDENCE_MEDIUM_FTS
-        or semantic_score >= CONFIDENCE_MEDIUM_SEMANTIC
-        or rrf_score >= CONFIDENCE_MEDIUM_RRF
-    ):
-        return "medium"
-    return "low"
+    return "medium" if matched_share >= CONFIDENCE_MIN_TERM_SHARE else "low"
 
 
 def compute_no_confident_match(results: list[dict]) -> bool:

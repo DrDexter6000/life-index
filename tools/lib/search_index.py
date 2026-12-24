@@ -21,13 +21,12 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from .paths import get_index_dir, get_fts_db_path, get_journals_dir, get_user_data_dir
-from .chinese_tokenizer import get_dict_hash
 from .search_constants import FTS_LIMIT, FTS_MIN_RELEVANCE, TOKENIZER_VERSION
 from .sqlite_wal import WAL_OPEN_MAX_WAIT_SECONDS, _is_busy_error, connect_wal
 
 # Bump this whenever the FTS table schema changes (columns added/removed).
 # Ensures incremental updates auto-trigger a full rebuild when needed.
-FTS_SCHEMA_VERSION: int = 3
+FTS_SCHEMA_VERSION: int = 4
 # v3: adds the fts_file_stats side table ((mtime, size) signatures) so the
 # incremental scan decides "unchanged" from stat instead of hashing every
 # file. Existing v2 installations rebuild once automatically on the version
@@ -144,6 +143,7 @@ def _ensure_fts_tables(conn: sqlite3.Connection, *, force_recreate: bool) -> Non
             tags,
             mood,
             people,
+            abstract,
             file_hash UNINDEXED,
             modified_time UNINDEXED
         )
@@ -268,21 +268,16 @@ def ensure_fts_schema() -> Dict[str, Any]:
 
 
 def write_index_meta(conn: sqlite3.Connection) -> None:
-    """Write tokenizer_version, dict_hash, schema_version, and last_updated.
+    """Write tokenizer_version, schema_version, and last_updated.
 
     These values are written into the index_meta table.
     """
     from datetime import datetime, timezone
 
     cursor = conn.cursor()
-    dict_hash = get_dict_hash()
     cursor.execute(
         "INSERT OR REPLACE INTO index_meta (key, value) VALUES (?, ?)",
         ("tokenizer_version", str(TOKENIZER_VERSION)),
-    )
-    cursor.execute(
-        "INSERT OR REPLACE INTO index_meta (key, value) VALUES (?, ?)",
-        ("dict_hash", dict_hash),
     )
     cursor.execute(
         "INSERT OR REPLACE INTO index_meta (key, value) VALUES (?, ?)",
@@ -406,13 +401,7 @@ def check_index_freshness() -> Dict[str, Any]:
                     if row is None or int(row[0]) != FTS_SCHEMA_VERSION:
                         result["reason"] = "schema_mismatch"
                     else:
-                        cursor.execute("SELECT value FROM index_meta WHERE key = 'dict_hash'")
-                        row = cursor.fetchone()
-                        current_hash = get_dict_hash()
-                        if row is None or row[0] != current_hash:
-                            result["reason"] = "dict_hash_mismatch"
-                        else:
-                            result["reason"] = "unknown"
+                        result["reason"] = "unknown"
         finally:
             conn.close()
     except sqlite3.Error:
@@ -423,13 +412,14 @@ def check_index_freshness() -> Dict[str, Any]:
 
 
 def check_needs_rebuild(conn: sqlite3.Connection) -> bool:
-    """Check if the FTS index needs rebuilding due to schema/tokenizer/dict changes.
+    """Check if the FTS index needs rebuilding due to schema/tokenizer changes.
 
     Returns True if:
     - No tokenizer_version in index_meta (pre-v2 index)
     - tokenizer_version doesn't match current TOKENIZER_VERSION
     - schema_version doesn't match current FTS_SCHEMA_VERSION
-    - dict_hash doesn't match current entity dictionary hash
+
+    Entity names do not matter: the index holds characters, not a dictionary's words.
     """
     try:
         cursor = conn.cursor()
@@ -444,15 +434,6 @@ def check_needs_rebuild(conn: sqlite3.Connection) -> bool:
         row = cursor.fetchone()
         if row is None or int(row[0]) != FTS_SCHEMA_VERSION:
             return True  # Schema changed (new/removed columns)
-
-        cursor.execute("SELECT value FROM index_meta WHERE key = 'dict_hash'")
-        row = cursor.fetchone()
-        if row is None:
-            return True  # No dict hash recorded
-
-        current_hash = get_dict_hash()
-        if row[0] != current_hash:
-            return True  # Entity dictionary changed since last index
 
         return False
     except sqlite3.Error:

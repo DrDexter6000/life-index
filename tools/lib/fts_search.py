@@ -16,10 +16,12 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-MAX_FTS_MATCH_QUERY_CHARS = 1024
-MAX_FTS_MATCH_QUERY_TOKENS = 32
+# Guards against pathological input only; ``MAX_QUERY_TERMS`` terms fit easily.
+MAX_FTS_MATCH_QUERY_CHARS = 32_768
+MAX_FTS_MATCH_QUERY_TOKENS = 1024
 
 _FTS_BOOLEAN_OPERATORS = {"AND", "OR", "NOT"}
+_ENTRY_ID_RE = re.compile(r"life-index_\d{4}-\d{2}-\d{2}", re.IGNORECASE)
 
 # Last FTS error for the current process/thread.  ``search_fts`` keeps its
 # historical list return type, so callers that need to distinguish "no hits"
@@ -27,16 +29,15 @@ _FTS_BOOLEAN_OPERATORS = {"AND", "OR", "NOT"}
 # silently treating a syntax/SQL error as an empty result set.
 _last_fts_error: str | None = None
 
+from .fts_query import Vocabulary, render_literal
+from .snippet import make_snippet
 from .search_constants import (
     FTS_LIMIT,
-    FTS_LOSSLESS_TOKENIZER_VERSION,
     FTS_MIN_RELEVANCE,
-    FTS_SNIPPET_TOKENS,
     FTS_WORD_BOUNDARY,
-    HIGH_FREQUENCY_MIN_RELEVANCE,
-    HIGH_FREQUENCY_TERMS,
-    BM25_RELEVANCE_BASE,
-    BM25_RELEVANCE_MULTIPLIER,
+    BM25_RELEVANCE_MIDPOINT,
+    FTS_LABEL_WEIGHT,
+    FTS_MIDWORD_SCORE_FACTOR,
 )
 
 
@@ -49,81 +50,6 @@ def clear_last_fts_error() -> None:
     """Reset the last-error status before a new FTS call."""
     global _last_fts_error
     _last_fts_error = None
-
-
-_CJK_OR_PUNCT_RE = re.compile(
-    r"[\u3400-\u9fff\uf900-\ufaff，。！？；：、（）《》【】“”‘’—…·「」『』]"
-)
-_DIGIT_RE = re.compile(r"[0-9]")
-_SNIPPET_TOKEN_RE = re.compile(r"</?mark>|[ \t]+|.", re.DOTALL)
-_HSPACE_ONLY_RE = re.compile(r"^[ \t]+$")
-
-
-def _clean_fts_snippet(snippet: str | None) -> str:
-    """Restore the user's text from a snippet of the indexed body column.
-
-    A snippet carrying ``FTS_WORD_BOUNDARY`` comes from the lossless column:
-    removing the boundaries restores it exactly. Otherwise it is treated as the
-    old space-joined form and jieba-inserted horizontal spaces between CJK
-    tokens are stripped. Tags (``<mark>``/``</mark>``) are transparent when
-    checking the characters flanking a whitespace run. Spaces between CJK
-    characters (and between CJK and adjacent ASCII digits such as ``2026年`` or
-    ``协议2026启动``) are collapsed, while Latin/Latin, CJK/Latin, and
-    Latin/digit spacing and newlines are preserved.
-    """
-    if not snippet:
-        return ""
-    if FTS_WORD_BOUNDARY in snippet:
-        return snippet.replace(FTS_WORD_BOUNDARY, "")
-    tokens = _SNIPPET_TOKEN_RE.findall(snippet)
-    n = len(tokens)
-    out: list[str] = []
-    for i, tok in enumerate(tokens):
-        if not _HSPACE_ONLY_RE.match(tok):
-            out.append(tok)
-            continue
-        left_idx = i - 1
-        while left_idx >= 0 and tokens[left_idx] in ("<mark>", "</mark>"):
-            left_idx -= 1
-        right_idx = i + 1
-        while right_idx < n and tokens[right_idx] in ("<mark>", "</mark>"):
-            right_idx += 1
-        left_cjk = left_idx >= 0 and bool(_CJK_OR_PUNCT_RE.match(tokens[left_idx]))
-        right_cjk = right_idx < n and bool(_CJK_OR_PUNCT_RE.match(tokens[right_idx]))
-        left_digit = left_idx >= 0 and bool(_DIGIT_RE.match(tokens[left_idx]))
-        right_digit = right_idx < n and bool(_DIGIT_RE.match(tokens[right_idx]))
-        if not (
-            (left_cjk and right_cjk) or (left_cjk and right_digit) or (left_digit and right_cjk)
-        ):
-            out.append(tok)
-    return "".join(out)
-
-
-def _present_snippet(
-    snippet: str | None, indexed_content: str | None, *, lossless_index: bool = False
-) -> str:
-    """Render one row's snippet, deciding by the whole row, not just the window.
-
-    A window of a lossless row may hold no boundary at all, yet every space in
-    it is the user's; the space-stripping compatibility path must not touch it.
-    """
-    if lossless_index or FTS_WORD_BOUNDARY in (indexed_content or ""):
-        return (snippet or "").replace(FTS_WORD_BOUNDARY, "")
-    return _clean_fts_snippet(snippet)
-
-
-def _index_is_lossless(conn: sqlite3.Connection) -> bool:
-    """Whether the whole index was built with the lossless body column.
-
-    Covers rows that needed no boundary mark at all. An unknown version reads
-    as False; such rows are then judged one by one.
-    """
-    try:
-        sql = "SELECT value FROM index_meta WHERE key = 'tokenizer_version'"
-        row = conn.execute(sql).fetchone()
-        return row is not None and int(row[0]) >= FTS_LOSSLESS_TOKENIZER_VERSION
-    except (sqlite3.Error, TypeError, ValueError):
-        return False
 
 
 @dataclass
@@ -412,23 +338,6 @@ def _bounded_match_query(query: str) -> str:
     return bound_fts_query(query)
 
 
-def _effective_min_relevance(query: str, min_relevance: int) -> int:
-    """Return the effective FTS threshold for a query.
-
-    High-frequency project terms use a stricter default threshold, but explicit
-    caller overrides still take precedence.
-
-    B-5: Uses substring containment instead of exact match, so queries like
-    "Life Index 2026" or "OpenClaw cron" also trigger the stricter threshold.
-    """
-    normalized_query = " ".join(str(query).lower().split())
-    if min_relevance != FTS_MIN_RELEVANCE:
-        return min_relevance
-    if any(term in normalized_query for term in HIGH_FREQUENCY_TERMS):
-        return HIGH_FREQUENCY_MIN_RELEVANCE
-    return min_relevance
-
-
 def _parse_json_field(value: Any) -> list[str]:
     """解析 JSON 字段（可能是 JSON 字符串或已经是列表）"""
     if isinstance(value, list):
@@ -444,9 +353,53 @@ def _parse_json_field(value: Any) -> list[str]:
     return []
 
 
-def _is_legacy_schema_error(error: sqlite3.OperationalError) -> bool:
-    """Whether an OperationalError indicates missing old-schema columns."""
-    return "no such column" in str(error).lower()
+def _literal(token: _FtsToken) -> str:
+    """The text a TERM or PHRASE token asks for."""
+    if token.kind == "PHRASE":
+        return token.text[1:-1].replace('""', '"')
+    return token.text.rstrip("*")
+
+
+def _render_expression(tokens: list[_FtsToken], vocabulary: Vocabulary | None) -> str:
+    """Write every literal of an expression the way the index stores it.
+
+    Words after ``NOT`` never match inside other words: excluding "art" must not
+    exclude "start".
+    """
+    parts: list[str] = []
+    excluded_at: int | None = None
+    depth = 0
+    previous = ""
+    for token in tokens:
+        if token.kind == "RPAREN":
+            depth -= 1
+        if token.kind in ("LPAREN", "TERM", "PHRASE"):
+            if previous in ("RPAREN", "TERM", "PHRASE"):
+                parts.append("AND")
+                excluded_at = None
+        if token.kind == "OP":
+            if excluded_at is not None and depth <= excluded_at:
+                excluded_at = None
+            if token.text == "NOT":
+                excluded_at = depth
+        if token.kind in ("TERM", "PHRASE"):
+            inside_words = vocabulary if excluded_at is None else None
+            parts.append(render_literal(_literal(token), inside_words))
+        else:
+            parts.append(token.text)
+        if token.kind == "LPAREN":
+            depth += 1
+        previous = token.kind
+    return " ".join(parts)
+
+
+def _searched_columns(expression: str, match: str) -> str:
+    """Leave the file path out, unless the query is about an entry's id.
+
+    Every path holds "Journals", "life" and "index"; matching it would return
+    the whole archive for those words.
+    """
+    return f"({match})" if _ENTRY_ID_RE.search(expression) else f"- path : ({match})"
 
 
 def search_fts(
@@ -458,202 +411,102 @@ def search_fts(
     min_relevance: int = FTS_MIN_RELEVANCE,
 ) -> list[dict[str, Any]]:
     """
-    使用 FTS5 搜索日志（带 BM25 相关性排序）
+    使用 FTS5 搜索日志（BM25 排序）
 
     Args:
         fts_db_path: FTS 数据库路径
-        query: 搜索关键词（支持 FTS5 语法：AND, OR, NOT, * 通配符）
+        query: FTS5 表达式（AND / OR / NOT、括号、引号短语）；其中的词按原文写，
+            由本函数翻译成索引里的写法（汉字逐字、其他文字整词 + 前缀 + 词中片段）
         date_from: 起始日期 YYYY-MM-DD
         date_to: 结束日期 YYYY-MM-DD
-        limit: 最大返回结果数
+        limit: 最大返回结果数；<= 0 表示全部
         min_relevance: 最低相关性阈值（0-100）
 
     Returns:
-        搜索结果列表（按 BM25 相关性排序，分数越高越相关）
+        搜索结果列表（按 BM25 排序，``relevance`` 越高越相关）
     """
     global _last_fts_error
     _last_fts_error = None
     results: list[dict[str, Any]] = []
-    effective_min_relevance = _effective_min_relevance(query, min_relevance)
-    match_query = _bounded_match_query(query)
+    expression = _bounded_match_query(query)
 
     if not fts_db_path.exists():
         # 索引不存在，返回空结果（调用方应回退到文件系统扫描）
         return results
-    if not match_query.strip():
+    if not expression.strip():
         logger.warning("FTS query is empty after bounding; skipping MATCH")
         return results
+
+    # Weights are positional over every column of the table, unindexed ones too:
+    # path, title, title_segmented, content, date, location, weather, topic,
+    # project, tags, mood, people, abstract, file_hash, modified_time.
+    label = FTS_LABEL_WEIGHT
+    weights = (1, 0, label, 1, 1, label, 1, 1, label, label, 1, label, 1, 0, 0)
+    sql = f"""
+        SELECT path, title, date, location, weather, topic, project, tags, mood, people,
+               bm25(journals, {", ".join(map(str, weights))}) AS score,
+               content
+        FROM journals
+        WHERE journals MATCH ?
+    """
+    date_params: list[Any] = []
+    if date_from:
+        sql += " AND date >= ?"
+        date_params.append(date_from)
+    if date_to:
+        sql += " AND date <= ?"
+        date_params.append(date_to)
+    # limit <= 0 materializes the full admitted set (CHARTER §1.11); a
+    # fail-closed bound in the keyword pipeline guards memory.
+    sql += " ORDER BY score ASC, path ASC"
 
     conn: sqlite3.Connection | None = None
     try:
         conn = sqlite3.connect(str(fts_db_path))
-        cursor = conn.cursor()
+        tokens = _lex_fts_query(expression)
+        literals = [_literal(token) for token in tokens if token.kind in ("TERM", "PHRASE")]
+        words = _render_expression(tokens, None)
+        inside_words = _render_expression(tokens, Vocabulary(conn))
 
-        # 尝试使用新版本的完整查询（包含 mood/people 列）
-        # 如果旧索引缺少这些列，会抛出 sqlite3.OperationalError
-        try:
-            # Column layout (v2 schema): path(0), title(1/UNINDEXED),
-            # title_segmented(2), content(3), date(4), location(5),
-            # weather(6), topic(7), project(8), tags(9), mood(10), people(11)
-            # BM25 weights: path=1.0, title_segmented=1.0, content=1.0,
-            #   date=0.5, location=0.5, weather=0.5, topic=0.5,
-            #   project=0.5, tags=0.5, mood=0.5, people=0.5
-            # Note: UNINDEXED columns (title, file_hash, modified_time)
-            #   are excluded from BM25 weight list.
-            sql = """
-                SELECT path, title, date, location, weather, topic, project, tags, mood, people,
-                       snippet(journals, 3, '<mark>', '</mark>', '...', ?) as snippet,
-                       bm25(journals, 1.0, 1.0, 1.0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5) as rank
-                       , content
-                FROM journals
-                WHERE journals MATCH ?
-            """
-            params = [FTS_SNIPPET_TOKENS, match_query]
-
-            # 添加日期过滤
-            if date_from:
-                sql += " AND date >= ?"
-                params.append(date_from)
-            if date_to:
-                sql += " AND date <= ?"
-                params.append(date_to)
-
-            # 按 BM25 分数排序（分数越低表示越相关）
-            sql += " ORDER BY rank ASC"
-            # limit <= 0 means "materialize the full admitted set" (Phase 1
-            # CHARTER §1.11): no SQL LIMIT cap, so retrieval is not silently
-            # truncated before pagination. A Python-level fail-closed bound
-            # (FTS_MAX_RETRIEVAL_BOUND) in the keyword pipeline guards memory.
-            if limit and limit > 0:
-                sql += f" LIMIT {limit}"
-
-            cursor.execute(sql, params)
-            rows = cursor.fetchall()
-            lossless_index = bool(rows) and _index_is_lossless(conn)
-
-            for row in rows:
-                # BM25 分数转换为匹配度百分比（分数越低越相关）
-                # 典型 BM25 分数范围：-10 到 10，负数表示高度相关
-                indexed_content = (row[12] or "") if len(row) > 12 else ""
-                bm25_score = row[11] if row[11] is not None else 0
-                # 转换公式：将 BM25 分数映射到 0-100 的匹配度
-                # 见 search_constants.py ADR-009
-                relevance = max(
-                    0,
-                    min(
-                        100,
-                        int(BM25_RELEVANCE_BASE - bm25_score * BM25_RELEVANCE_MULTIPLIER),
-                    ),
-                )
-                if relevance < effective_min_relevance:
+        passes = [(words, 1.0)]
+        if inside_words != words:
+            passes.append((f"({inside_words}) NOT ({words})", FTS_MIDWORD_SCORE_FACTOR))
+        for match, factor in passes:
+            params = [_searched_columns(expression, match), *date_params]
+            for row in conn.execute(sql, params):
+                bm25_score = (row[10] or 0.0) * factor
+                strength = max(0.0, -bm25_score)
+                relevance = 100 * strength / (strength + BM25_RELEVANCE_MIDPOINT)
+                if relevance < min_relevance:
                     continue
-
+                plain = [(value or "").replace(FTS_WORD_BOUNDARY, "") for value in row[3:10]]
+                location, weather, topic, project, tags, mood, people = plain
+                content = row[11] or ""
                 results.append(
                     {
                         "path": row[0],
                         "title": row[1],
                         "date": row[2],
-                        "location": row[3] or "",
-                        "weather": row[4] or "",
-                        "topic": _parse_json_field(row[5]) if row[5] else [],
-                        "project": row[6] or "",
-                        "tags": _parse_json_field(row[7]) if row[7] else [],
-                        "mood": _parse_json_field(row[8]) if row[8] else [],
-                        "people": _parse_json_field(row[9]) if row[9] else [],
-                        "snippet": _present_snippet(
-                            row[10], indexed_content, lossless_index=lossless_index
-                        ),
+                        "location": location,
+                        "weather": weather,
+                        "topic": _parse_json_field(topic) if topic else [],
+                        "project": project,
+                        "tags": _parse_json_field(tags) if tags else [],
+                        "mood": _parse_json_field(mood) if mood else [],
+                        "people": _parse_json_field(people) if people else [],
+                        "snippet": make_snippet(content.replace(FTS_WORD_BOUNDARY, ""), literals),
                         "bm25_score": bm25_score,
                         "relevance": relevance,
                         "source": "fts",
                         # Internal: full indexed body for match accounting.
                         # Callers must never put it into user-facing output.
-                        **({"_indexed_content": indexed_content} if indexed_content else {}),
+                        **({"_indexed_content": content} if content else {}),
                     }
                 )
-
-        except sqlite3.OperationalError as e:
-            if not _is_legacy_schema_error(e):
-                _last_fts_error = str(e)
-                logger.error(
-                    "FTS query failed with SQLite error (not retrying legacy schema): %s",
-                    e,
-                )
-                return results
-
-            # 旧索引缺少 mood/people 列，使用简化查询
-            logger.warning("FTS primary query failed (old schema?), falling back: %s", e)
-            results = []
-            sql = """
-                SELECT path, title, date, location, weather, topic, project, tags,
-                       snippet(journals, 3, '<mark>', '</mark>', '...', ?) as snippet,
-                       bm25(journals, 1.0, 1.0, 1.0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5) as rank,
-                       content
-                FROM journals
-                WHERE journals MATCH ?
-            """
-            params = [FTS_SNIPPET_TOKENS, match_query]
-
-            if date_from:
-                sql += " AND date >= ?"
-                params.append(date_from)
-            if date_to:
-                sql += " AND date <= ?"
-                params.append(date_to)
-
-            sql += " ORDER BY rank ASC"
-            if limit and limit > 0:
-                sql += f" LIMIT {limit}"
-
-            try:
-                cursor.execute(sql, params)
-                rows = cursor.fetchall()
-            except sqlite3.Error as fallback_error:
-                _last_fts_error = str(fallback_error)
-                logger.error("FTS legacy fallback query failed: %s", fallback_error)
-                return results
-
-            for row in rows:
-                bm25_score = row[9] if row[9] is not None else 0
-                relevance = max(
-                    0,
-                    min(
-                        100,
-                        int(BM25_RELEVANCE_BASE - bm25_score * BM25_RELEVANCE_MULTIPLIER),
-                    ),
-                )
-                if relevance < effective_min_relevance:
-                    continue
-
-                indexed_content = (row[10] or "") if len(row) > 10 else ""
-                item = {
-                    "path": row[0],
-                    "title": row[1],
-                    "date": row[2],
-                    "location": row[3] or "",
-                    "weather": row[4] or "",
-                    "topic": _parse_json_field(row[5]) if row[5] else [],
-                    "project": row[6] or "",
-                    "tags": _parse_json_field(row[7]) if row[7] else [],
-                    "mood": [],
-                    "people": [],
-                    "snippet": _present_snippet(row[8], indexed_content),
-                    "bm25_score": bm25_score,
-                    "relevance": relevance,
-                    "source": "fts",
-                }
-                if indexed_content:
-                    item["_indexed_content"] = indexed_content
-                results.append(item)
-        except sqlite3.Error as e:
-            _last_fts_error = str(e)
-            logger.error("FTS primary query failed: %s", e)
-            return results
-
     except (sqlite3.Error, OSError) as e:
         _last_fts_error = str(e)
         logger.error("FTS search error: %s", e)
-        results = []
+        return []
     finally:
         if conn is not None:
             try:
@@ -661,4 +514,5 @@ def search_fts(
             except sqlite3.Error:
                 pass
 
-    return results
+    results.sort(key=lambda row: row["bm25_score"])
+    return results[:limit] if limit and limit > 0 else results

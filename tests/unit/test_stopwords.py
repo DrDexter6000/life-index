@@ -109,28 +109,22 @@ class TestEnglishStopwords:
         assert filter_stopwords([], lang="en") == []
 
 
-class TestEnglishStopwordsInFTS:
-    """T3.3: Verify English stopword integration in FTS query building."""
+class TestStopwordsInQueries:
+    """Stop words are ignored next to other words, and searched when alone."""
 
-    def test_build_fts_queries_filters_english_stopwords(self) -> None:
-        from tools.search_journals.keyword_pipeline import _build_fts_queries
+    def test_english(self) -> None:
+        from tools.search_journals.query_terms import query_words
 
-        primary, fallback = _build_fts_queries("missing my daughter")
-        assert "my" not in primary
-        assert "missing" in primary
-        assert "daughter" in primary
+        assert query_words("missing my daughter") == ["missing", "daughter"]
+        assert query_words("the") == ["the"]
 
-    def test_build_fts_queries_preserves_quoted_phrases(self) -> None:
-        from tools.search_journals.keyword_pipeline import _build_fts_queries
+    def test_chinese(self) -> None:
+        from tools.search_journals.query_terms import query_words
 
-        primary, fallback = _build_fts_queries('"my daughter"')
-        # Quoted queries pass through unchanged
-        assert primary == '"my daughter"'
-        assert fallback is None
+        assert query_words("因为下雨") == ["下雨"]
+        assert query_words("因为") == ["因为"]
 
-    def test_build_fts_queries_chinese_not_affected(self) -> None:
-        from tools.search_journals.keyword_pipeline import _build_fts_queries
+    def test_quoted_text_is_searched_as_written(self) -> None:
+        from tools.search_journals.query_terms import build_plain_query
 
-        # Chinese queries should not have English stopword filtering applied
-        primary, fallback = _build_fts_queries("晴岚", was_segmented=True)
-        assert "晴岚" in primary
+        assert build_plain_query('"my daughter"') == ('"my daughter"', 0)

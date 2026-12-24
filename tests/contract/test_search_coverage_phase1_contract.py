@@ -989,120 +989,6 @@ def test_n_level2_paginates_l2_results_with_required_coverage(
     assert final_page["total_matches"] == covf["observed_total"]
 
 
-# ── (o) FTS min-hits exclusion is an honest partial; recovery is not ───────────
-
-
-def _min_hits_fts_items() -> list[dict[str, Any]]:
-    """Two FTS hits for the segmented query ``苹果香蕉`` (required hits = 2).
-
-    The first hits both non-stopword tokens; the second hits only ``苹果`` and is
-    the candidate the min-hits post-filter drops.
-    """
-    return [
-        {
-            "path": "Journals/2026/03/both.md",
-            "date": "2026-03-01",
-            "title": "苹果 香蕉 沙拉",
-            "snippet": "同时包含 苹果 和 香蕉",
-            "relevance": 60,
-        },
-        {
-            "path": "Journals/2026/03/one.md",
-            "date": "2026-03-02",
-            "title": "苹果派记录",
-            "snippet": "只提到 苹果",
-            "relevance": 40,
-        },
-    ]
-
-
-def test_o_min_hits_exclusion_marks_partial_with_stable_signal(
-    isolated_data_dir: Path,
-) -> None:
-    """A candidate still excluded by the FTS min-hits filter must not be complete.
-
-    The min-hits post-filter keeps its filtering semantics, but a candidate it
-    dropped — and that no fallback recovered — must surface through a stable
-    coverage signal instead of a silent ``complete``.
-    """
-    from tools.search_journals.core import hierarchical_search
-
-    fresh_pending, fresh_report = _fresh_index_patches()
-    with (
-        fresh_pending,
-        fresh_report,
-        patch(
-            "tools.search_journals.keyword_pipeline.search_l2_metadata",
-            return_value={"results": [], "truncated": False, "total_available": 0},
-        ),
-        patch("tools.lib.search_index.search_fts", return_value=_min_hits_fts_items()),
-        patch("tools.search_journals.keyword_pipeline.search_l3_content", return_value=[]),
-    ):
-        result = hierarchical_search(query="苹果香蕉", use_index=True, emit_metrics=False)
-
-    coverage = find_coverage(result)
-    assert coverage is not None
-    assert coverage["status"] == "partial", (
-        "a retrieval that dropped a candidate via the FTS min-hits filter must not "
-        "claim complete"
-    )
-    assert "threshold_excluded" in coverage["partial_reasons"]
-    assert any(
-        str(entry).startswith("fts_min_hits:") for entry in coverage["limits_applied"]
-    ), "the min-hits exclusion must carry a stable closed-set limit entry"
-    assert len(result["merged_results"]) == 1, "the surviving both-token match is returned"
-
-
-def test_o_min_hits_recovery_by_fallback_reports_no_gap(
-    isolated_data_dir: Path,
-) -> None:
-    """A min-hits exclusion fully recovered by the fallback is not a gap.
-
-    When the full-corpus fallback re-admits the excluded candidate, reporting a
-    min-hits gap anyway would double-report a defect that no longer exists; the
-    retrieval stays ``complete``.
-    """
-    from tools.search_journals.core import hierarchical_search
-
-    recovered = [
-        {
-            "path": "Journals/2026/03/one.md",
-            "journal_route_path": "2026/03/one.md",
-            "date": "2026-03-02",
-            "title": "苹果派记录",
-            "snippet": "只提到 苹果",
-            "match_count": 1,
-            "source": "content_search",
-            "relevance": 20,
-        }
-    ]
-    fresh_pending, fresh_report = _fresh_index_patches()
-    with (
-        fresh_pending,
-        fresh_report,
-        patch(
-            "tools.search_journals.keyword_pipeline.search_l2_metadata",
-            return_value={"results": [], "truncated": False, "total_available": 0},
-        ),
-        patch("tools.lib.search_index.search_fts", return_value=_min_hits_fts_items()),
-        patch(
-            "tools.search_journals.keyword_pipeline.search_l3_content",
-            return_value=recovered,
-        ) as mock_scan,
-    ):
-        result = hierarchical_search(query="苹果香蕉", use_index=True, emit_metrics=False)
-
-    assert mock_scan.called, "the recall fallback must run when FTS recall is low"
-    coverage = find_coverage(result)
-    assert coverage is not None
-    assert (
-        coverage["status"] == "complete"
-    ), "a min-hits exclusion recovered by the fallback must not be reported as a gap"
-    assert "threshold_excluded" not in coverage["partial_reasons"]
-    assert not any(str(entry).startswith("fts_min_hits:") for entry in coverage["limits_applied"])
-    assert len(result["merged_results"]) == 2
-
-
 # ── (p) candidate_paths filtering must not erase the L2 source-cap fact ────────
 
 
@@ -1212,6 +1098,7 @@ def test_q_child_failed_is_a_closed_vocabulary_reason_with_real_path() -> None:
         "threshold_excluded",
         "child_failed",
         "index_not_fresh",
+        "query_too_long",
     }
 
     api_text = read_api_docs()

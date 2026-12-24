@@ -75,7 +75,7 @@ class TestUpsertFtsRow:
         assert doc["title"] == "想念伙伴"
         assert doc["date"] == "2026-03-04"
         assert doc["location"] == "Lagos, Nigeria"
-        assert doc["weather"] == "晴天 28C"
+        assert doc["weather"].replace("\x1f", "") == "晴天 28C"
 
         conn = sqlite3.connect(str(fts_db_path))
         try:
@@ -131,12 +131,12 @@ class TestUpsertFtsRow:
             assert cursor.fetchone()[0] == 1
             cursor.execute("SELECT content FROM journals")
             stored = cursor.fetchone()[0]
-            assert "第二版追加正文" in stored or "追加" in stored
+            assert "第二版追加正文" in stored.replace("\x1f", "")
         finally:
             conn.close()
 
     def test_chinese_segmentation_applied(self, tmp_path: Path):
-        """Chinese title/body go through the same jieba segmentation as rebuild."""
+        """Chinese title/body are stored exactly as a rebuild stores them."""
         from tools.lib.search_index import upsert_fts_row
 
         user_data_dir, journals_dir, index_dir, fts_db_path = self._setup_fts_env(tmp_path)
@@ -157,9 +157,10 @@ class TestUpsertFtsRow:
         doc = upsert_fts_row(journal_path)
 
         assert doc["topic"] == "think"
-        assert "亲子" in doc["tags"]
-        assert doc["mood"] == "思念"
-        assert doc["people"] == "晴岚"
+        plain = {name: doc[name].replace("\x1f", "") for name in ("tags", "mood", "people")}
+        assert "亲子" in plain["tags"]
+        assert plain["mood"] == "思念"
+        assert plain["people"] == "晴岚"
 
     def test_write_through_does_not_touch_last_updated(self, tmp_path: Path):
         """Only a completed archive scan may advance index_meta.last_updated.

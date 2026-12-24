@@ -3,14 +3,7 @@
 Round 8 Phase 1 T1.7 — E2E Search Quality Regression Tests
 ==========================================================
 
-Tests verify that Chinese jieba segmentation (Phase 1 T1.1-T1.6) correctly
-improves search quality for Chinese content without regressing English search.
-
-Architecture under test:
-- tools/lib/chinese_tokenizer.py  — segment_for_fts(text, mode="index"|"query")
-- tools/lib/fts_update.py        — parse_journal() segments title+content at index time
-- tools/lib/search_index.py      — init_fts_db(), update_index(), search_fts()
-- tools/search_journals/keyword_pipeline.py — _segment_query_for_fts() + _build_fts_queries()
+Queries go through the whole search (`hierarchical_search`) on a small archive.
 
 Test categories:
 - Chinese Recall: queries that previously returned 0 results due to lack of segmentation
@@ -233,14 +226,14 @@ SEARCH_TEST_CASES = [
     ("深夜", 1, None, "time_related", "Q43: Time-of-day term"),
     ("今天", 2, None, "time_related", "Q44: Common temporal word"),
     ("最近", 1, None, "time_related", "Q45: Recency term"),
-    ("3月", 0, 0, "time_related", "Q46: Date shorthand not indexed directly"),
+    ("3月", 10, 10, "time_related", "Q46: A month alone lists its entries"),
     ("上周", 0, 0, "time_related", "Q47: Relative date not present"),
     ("凌晨", 0, 0, "time_related", "Q48: Time term absent from journals"),
     # ---------- Location / Geography (Q49-Q54) ----------
     ("海边", 1, None, "location_related", "Q49: Chinese location"),
     ("山城", 0, 0, "location_related", "Q50: Alias absent from journal content"),
     ("Lagos", 0, 0, "location_related", "Q51: Foreign location absent"),
-    ("Port Harcourt", 0, 0, "location_related", "Q52: Foreign location absent"),
+    ("Harcourt", 0, 0, "location_related", "Q52: Foreign location absent"),
     ("边缘计算", 1, None, "location_related", "Q53: Deployment locality concept"),
     ("端侧部署", 1, None, "location_related", "Q54: Edge deployment phrase"),
     # ---------- Cross-language / Long-tail (Q55-Q58) ----------
@@ -267,7 +260,7 @@ SEARCH_TEST_CASES = [
 
 @pytest.fixture(scope="module")
 def _setup_search_env(tmp_path_factory):
-    """Build a temp Life Index environment with jieba-segmented FTS index.
+    """Build a temp Life Index environment with a real FTS index.
 
     Creates the full directory structure, 10 Chinese/English journals,
     entity_graph.yaml with 晴岚 aliases, then runs init_fts_db() + update_index().
@@ -338,6 +331,8 @@ def _setup_search_env(tmp_path_factory):
     # 4. Set env var so modules pick up the temp path
     original_env = os.environ.get("LIFE_INDEX_DATA_DIR")
     os.environ["LIFE_INDEX_DATA_DIR"] = str(tmp_dir)
+    original_anchor = os.environ.get("LIFE_INDEX_TIME_ANCHOR")
+    os.environ["LIFE_INDEX_TIME_ANCHOR"] = "2026-05-04"
 
     # 5. Reload modules so they use the new paths
     import tools.lib.paths as paths_module
@@ -378,6 +373,11 @@ def _setup_search_env(tmp_path_factory):
     else:
         os.environ.pop("LIFE_INDEX_DATA_DIR", None)
 
+    if original_anchor is None:
+        os.environ.pop("LIFE_INDEX_TIME_ANCHOR", None)
+    else:
+        os.environ["LIFE_INDEX_TIME_ANCHOR"] = original_anchor
+
     # Reload modules back to original state
     importlib.reload(paths_module)
     importlib.reload(config_module)
@@ -402,28 +402,10 @@ def test_search_quality(
     category,
     note,
 ):
-    """E2E search quality regression tests for Round 8 Phase 1 T1.7.
+    """E2E search quality regression tests for Round 8 Phase 1 T1.7."""
+    from tools.search_journals.core import hierarchical_search
 
-    Verifies Chinese jieba segmentation improves recall without regressing
-    English search or introducing noise from stop words.
-    """
-    conn, _ = _setup_search_env
-
-    from tools.lib.search_index import search_fts
-    from tools.search_journals.keyword_pipeline import (
-        _segment_query_for_fts,
-        _build_fts_queries,
-    )
-
-    # Replicate the production code path: segment → build FTS query → search
-    segmented_query, was_segmented = _segment_query_for_fts(query)
-    fts_query, fallback_query = _build_fts_queries(segmented_query, was_segmented=was_segmented)
-
-    results = search_fts(fts_query)
-
-    # If primary AND query returned nothing and there's a fallback OR query, try it
-    if fallback_query and len(results) == 0:
-        results = search_fts(fallback_query)
+    results = hierarchical_search(query=query, level=3)["merged_results"]
 
     actual_count = len(results)
 

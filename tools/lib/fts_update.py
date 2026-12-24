@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 
 _REBUILD_MARKER_NAME = ".rebuilding"
 
-from .chinese_tokenizer import segment_for_fts, segment_for_fts_lossless
+from .chinese_tokenizer import segment_for_fts_lossless
 from .fragment_notes import original_and_note_texts
 from .frontmatter import (
     empty_indexable_metadata,
@@ -123,13 +123,13 @@ def _parse_content(
             file_path, journals_dir=journals_dir, user_data_dir=user_data_dir
         )
 
-        # MD3: Only segment title + content for FTS; metadata columns stay raw.
-        # The body column is lossless (snippets are cut from it).
+        # Every searchable column holds the original text, one token per Chinese
+        # character (snippets are cut from the body column).
         # file_hash is computed from the same bytes the row content came from.
         # R11 fix: 'title' stores raw original text (for display),
-        # 'title_segmented' stores jieba tokens (for FTS matching).
+        # 'title_segmented' is its searchable form (for FTS matching).
         raw_title = indexable["title"]
-        segmented_title = segment_for_fts(raw_title, mode="index")
+        segmented_title = segment_for_fts_lossless(raw_title)
         segmented_content = segment_for_fts_lossless(index_text)
 
         return {
@@ -138,13 +138,14 @@ def _parse_content(
             "title_segmented": segmented_title,
             "content": segmented_content,
             "date": indexable_date(indexable, file_path),
-            "location": indexable["location"],
-            "weather": indexable["weather"],
-            "topic": ", ".join(indexable["topic"]),
-            "project": indexable["project"],
-            "tags": ", ".join(indexable["tags"]),
-            "mood": ", ".join(indexable["mood"]),
-            "people": ", ".join(indexable["people"]),
+            "location": segment_for_fts_lossless(indexable["location"]),
+            "weather": segment_for_fts_lossless(indexable["weather"]),
+            "topic": segment_for_fts_lossless(", ".join(indexable["topic"])),
+            "project": segment_for_fts_lossless(indexable["project"]),
+            "tags": segment_for_fts_lossless(", ".join(indexable["tags"])),
+            "mood": segment_for_fts_lossless(", ".join(indexable["mood"])),
+            "people": segment_for_fts_lossless(", ".join(indexable["people"])),
+            "abstract": segment_for_fts_lossless(indexable["abstract"]),
             "file_hash": _content_hash(raw),
             "modified_time": (
                 datetime.fromtimestamp(modified_time_ts).isoformat()
@@ -189,6 +190,7 @@ def _raw_document(
         "tags": "",
         "mood": "",
         "people": "",
+        "abstract": "",
         "file_hash": _content_hash(raw),
         "modified_time": (
             datetime.fromtimestamp(modified_time_ts).isoformat()
@@ -314,10 +316,10 @@ def insert_fts_doc(cursor: sqlite3.Cursor, doc: dict[str, Any]) -> None:
         """
                     INSERT INTO journals (
                         path, title, title_segmented, content, date, location, weather,
-                        topic, project, tags, mood, people,
+                        topic, project, tags, mood, people, abstract,
                         file_hash, modified_time
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
         (
             doc["path"],
@@ -332,6 +334,7 @@ def insert_fts_doc(cursor: sqlite3.Cursor, doc: dict[str, Any]) -> None:
             doc["tags"],
             doc["mood"],
             doc["people"],
+            doc["abstract"],
             doc["file_hash"],
             doc["modified_time"],
         ),

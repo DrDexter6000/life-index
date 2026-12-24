@@ -39,6 +39,7 @@ from ..lib.planner_types import (
 from .coverage import (
     REASON_CHILD_FAILED,
     REASON_INDEX_NOT_FRESH,
+    REASON_QUERY_TOO_LONG,
     REASON_SOURCE_CAP,
     REASON_THRESHOLD_EXCLUDED,
     REASON_UNREAD_PAGE,
@@ -58,6 +59,7 @@ _CLOSED_PARTIAL_REASONS = frozenset(
         REASON_THRESHOLD_EXCLUDED,
         REASON_SOURCE_CAP,
         REASON_INDEX_NOT_FRESH,
+        REASON_QUERY_TOO_LONG,
         REASON_CHILD_FAILED,
     }
 )

@@ -460,15 +460,7 @@ class TestIncrementalStatScan:
         assert set(journal_reads.reads) == {str(edited)}
         row = _fts_row_for(str(edited.relative_to(isolated_data_dir)).replace("\\", "/"))
         assert row is not None, "the re-read file must keep its FTS row"
-        # Stored content is jieba-segmented (space-joined tokens).
-        segmented_tokens = set(row["content"].split())
-        assert {
-            "外部",
-            "编辑",
-            "词汇",
-        } <= segmented_tokens, (
-            f"the outside-edited text must reach the stored row, got: {row['content']}"
-        )
+        assert "改变了外部编辑词汇文件大小" in row["content"].replace("\x1f", "")
 
     def test_index_after_outside_delete_drops_the_row(self, isolated_data_dir):
         journals = _make_synthetic_journals(isolated_data_dir, N_JOURNALS)

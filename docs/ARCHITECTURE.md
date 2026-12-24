@@ -1297,7 +1297,7 @@ digest **不记录**"我是不是还新鲜"：没有任何字段、缓存或后�
 - **结构化搜索指标落盘**：每次搜索自动写入 `~/.life-index/metrics/YYYY-MM.jsonl`，记录 query、latency、pipeline signal、result count 等关键字段
 - **搜索诊断入口**：`life-index search --diagnose` 聚合最近搜索行为，输出退化线索（zero-result queries、degraded searches、latency outliers）
 - **Eval 边界**：CI 阻断只依赖可复现的公开合成 Core assertion；本地 / 私有 query、baseline 与质量测量仅作仓库外 operator evidence，不进入控制流
-- **中文分词模块**：jieba 集成（index/query 双模式），支持 FTS5 中文精确匹配
+- **中文检索**：索引按单个汉字建立；jieba 只在查询侧提供“哪些字是一个词”的建议，用于排序与 `match_level`，不决定某篇能否被找到
 - **搜索常量集中管理**：活跃 keyword/entity 搜索参数（min_relevance、score weights 等）通过 `search_constants.py` 集中管理；已退役 semantic/RRF 参数仅作为兼容 no-op 默认值保留
 
 ### 5.6 不做什么（本轮实现层约束）
@@ -1311,7 +1311,7 @@ digest **不记录**"我是不是还新鲜"：没有任何字段、缓存或后�
 
 搜索索引（FTS5 + metadata cache）通过 `tools/build_index/` 模块管理，支持自动新鲜度检测和增量重建：
 
-- **TOKENIZER_VERSION 机制**：`search_constants.py` 中的 `TOKENIZER_VERSION` 整数与 FTS 索引一起存储。当 jieba 分词器配置变更时，bump 版本号触发自动全量重建，确保索引 token 与查询时一致（ADR-011）
+- **TOKENIZER_VERSION 机制**：`search_constants.py` 中的 `TOKENIZER_VERSION` 整数与 FTS 索引一起存储。当文本的切分方式或索引存储形式变更时，bump 版本号触发自动全量重建（ADR-011）；实体词典变化不影响索引，不触发重建
 - **Index Manifest**：`tools/lib/index_manifest.py` 管理 FTS 索引构建状态（counts + checksums + legacy vector fields fixed at disabled/empty），支持增量更新的原子性和恢复
 - **Pending Queue**：`tools/lib/pending_writes.py` 实现待修复队列（ADR-017）。写入/编辑的
   FTS 行写穿失败（含索引锁繁忙短超时）时才把路径标记 pending；搜索前消费队列，增量修复
@@ -1446,7 +1446,7 @@ manifest 行数都不再是判据）。它和 metadata cache 用同一条规则�
   `mark_pending` 记为 `skipped`——它只表示本次操作没有入队，队列里可能仍有更早的条目；
   失败时 `recovery_strategy` 为 `life-index index`，路径照旧入队（`queued`），由下一次
   搜索 preflight 修复。写穿**不修改 `index_meta.last_updated`**，也不改写
-  tokenizer/dict/schema 版本键：只有一次完成的 archive scan（增量或全量）才能推进
+  tokenizer/schema 版本键：只有一次完成的 archive scan（增量或全量）才能推进
   `last_updated`。
 - **准入规则**：只有 `journal_files.is_live_fragment_path()` 认可的 path（位于该 journals
   树内、相对路径无 dot-directory 分量、文件名分类为 fragment）才允许写入派生存储。FTS
@@ -1671,9 +1671,8 @@ smart-search 架构：
 
 `tools/lib/search_constants.py` 作为搜索子系统所有阈值的唯一来源（CHARTER §4.3 合规）：
 
-- 导出常量以 `tools/lib/search_constants.py` 的 `__all__` 为准，涵盖 legacy 兼容、FTS、评分、置信度、标题加权、L3 回退、关键词管道、编排器、fuzzy typo correction、structured metadata retrieval 等全部参数
+- 导出常量以 `tools/lib/search_constants.py` 的 `__all__` 为准，涵盖 legacy 兼容、FTS、评分、置信度、L3 回退、编排器、fuzzy typo correction、structured metadata retrieval 等全部参数
 - 每个常量带 ADR 编号和决策 rationale
-- 散落在 `confidence.py`、`title_promotion.py`、`l3_content.py`、`keyword_pipeline.py` 中的裸字面量已集中迁移至 `search_constants.py`
 
 ### 5.10 搜索增强
 
@@ -1682,8 +1681,9 @@ smart-search 架构：
 - **Eval Anchor 确定性注入**（F1）：显式时间锚使 operator eval 在任意日期产出可复现测量，解决相对时间漂移；私有 baseline 路径与 corpus facts 不进入公开权威。
 - **Fuzzy Typo Correction**（C1-a）：`FUZZY_TYPO_*` 常量组在 `query_preprocessor.py` 中做确定性 Levenshtein 模糊匹配；公开契约不引用私有 query ID 或语料样本。
 - **Bilingual Alias Expansion**（C1-b）：`query_preprocessor.py` 内置确定性中英别名映射；公开契约不引用私有 query ID、标题或语料样本。
-- **Structured Intent Match Bonus**（R1 safe）：`STRUCTURED_*` 常量组在 keyword-only 路径上对同时命中 date_range + topic_hints 的候选结果加分（+50 keyword path），安全实现不做全局排序补丁。
-- **查询命中程度分层**：多词中文查询在分数之上先按 `match_level`（`literal` → `all_terms` → `partial`）稳定排序，层内保持原分数顺序。原因是分词后的 `OR` 召回会带回只共享泛词的条目，而标题加权按单字计算重合度，会把它们抬到完整命中之前。只调整顺序，不减少候选（CHARTER §1.11）；字段契约见 `docs/api/retrieval-and-navigation.md`。
+- **召回**：普通问句的词与相邻两字一律作为 `OR` 证据送入 FTS5（`query_terms.py` → `fts_query.py`），多一个词只会多一份证据，不会排除任何条目；已识别人物或地点的其他名称同样作为证据加入。不设最低命中数，不先 `AND` 再放宽（CHARTER §1.11）。
+- **排序**：先按包含问句的多少（`match_level`），同级按 FTS5 原生 BM25（标题、标签、人物等列权重高于正文）。不叠加针对个别情形的手工加分。
+- **时间说法只影响排序**：问句中的时间（如“第一天上学”里的“第一天”）是对意图的猜测，只提高该时段条目的名次；只有显式日期参数才过滤。问句除时间外没有别的内容时，该时段的条目全部列出。
 - **Broad/private eval advisory**：Broad/private quality metrics remain observable and advisory; weak or errored broad metrics do not enter blocking failures or override exact Core results. 私有查询数、阈值、指标与语料事实仅存于公开制品之外的 operator evidence。
 
 ### 5.11 Import review queue authority（M7 历史照片冷启动）

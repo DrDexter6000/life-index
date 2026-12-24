@@ -73,7 +73,6 @@ class TestCheckIndexFreshness:
             {
                 "tokenizer_version": str(TOKENIZER_VERSION + 999),
                 "schema_version": "1",
-                "dict_hash": "fake",
             },
         )
         with patch("tools.lib.search_index.get_fts_db_path", lambda: fts_db):
@@ -90,32 +89,12 @@ class TestCheckIndexFreshness:
             {
                 "tokenizer_version": str(TOKENIZER_VERSION),
                 "schema_version": "999",
-                "dict_hash": "fake",
             },
         )
         with patch("tools.lib.search_index.get_fts_db_path", lambda: fts_db):
             result = check_index_freshness()
         assert result["stale"] is True
         assert result["reason"] == "schema_mismatch"
-
-    def test_dict_hash_mismatch(self, fts_db: Path) -> None:
-        from tools.lib.search_index import check_index_freshness
-        from tools.lib.search_constants import TOKENIZER_VERSION
-        from tools.lib.search_index import FTS_SCHEMA_VERSION
-
-        _write_meta(
-            fts_db,
-            {
-                "tokenizer_version": str(TOKENIZER_VERSION),
-                "schema_version": str(FTS_SCHEMA_VERSION),
-                "dict_hash": "definitely_wrong_hash",
-            },
-        )
-        with patch("tools.lib.search_index.get_fts_db_path", lambda: fts_db):
-            result = check_index_freshness()
-        # dict_hash mismatch may or may not be detected depending on
-        # whether entity_graph.yaml exists — but staleness should be True
-        assert result["stale"] is True
 
     def test_fresh_index(self, fts_db: Path) -> None:
         from tools.lib.search_index import (
@@ -146,9 +125,7 @@ class TestCheckIndexFreshness:
             fts_fresh=True, vector_fresh=True, overall_fresh=True, issues=[]
         )
 
-        with patch(
-            "tools.lib.index_freshness.check_full_freshness", return_value=fresh_report
-        ):
+        with patch("tools.lib.index_freshness.check_full_freshness", return_value=fresh_report):
             with patch("tools.lib.pending_writes.has_pending", return_value=False):
                 from tools.search_journals.core import hierarchical_search
 

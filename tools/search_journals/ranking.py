@@ -4,7 +4,6 @@ Life Index - Search Journals Tool - Ranking
 结果排序算法模块
 """
 
-from importlib import import_module
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
 
@@ -13,21 +12,11 @@ from ..lib.metadata_cache import get_backlinked_by, init_metadata_cache
 from ..lib.path_contract import build_journal_path_fields
 from ..lib.paths import get_journals_dir, get_user_data_dir
 from ..lib.search_constants import (
-    SCORE_L1_BASE,
-    SCORE_L2_BASE,
-    SCORE_TITLE_MATCH_BONUS,
-    SCORE_TITLE_MATCH_BONUS_L2,
-    SCORE_ABSTRACT_MATCH_BONUS,
-    SCORE_TAGS_MATCH_BONUS,
-    SCORE_ENTITY_BONUS,
-    SCORE_LOCATION_MATCH_BONUS,
-    TOPIC_HINT_BOOST,
-    NON_RRF_MIN_SCORE,
-    MAX_RESULTS_DEFAULT,
+    BM25_RELEVANCE_MIDPOINT,
     FTS_MIN_RELEVANCE,
     SOURCE_TIER_WEIGHTS,
+    TIME_MATCH_WEIGHT,
 )
-from .l2_metadata import _query_matches_tags, _query_matches_text
 from .utils import parse_frontmatter
 
 
@@ -70,87 +59,6 @@ def enrich_semantic_result(result: Dict[str, Any]) -> Dict[str, Any]:
     return enriched
 
 
-def _to_string_list(value: Any) -> list[str]:
-    if isinstance(value, list):
-        return [str(item) for item in value]
-    if isinstance(value, str):
-        return [value]
-    return []
-
-
-def _entity_bonus(result: dict[str, Any], entity_hints: list[dict[str, Any]]) -> int:
-    """Return entity bonus if any expansion term appears in result signals.
-
-    B-9: Checks metadata (people|tags) AND lightweight text signals (title,
-    snippet/abstract) so entity matching is not overly dependent on metadata
-    completeness.
-    """
-    if not entity_hints:
-        return 0
-
-    expansion_terms: set[str] = set()
-    for hint in entity_hints:
-        expansion_terms.update(str(term) for term in hint.get("expansion_terms", []))
-
-    if not expansion_terms:
-        return 0
-
-    # Check metadata signals (people, tags)
-    metadata = result.get("metadata", {})
-    if isinstance(metadata, dict):
-        people = set(_to_string_list(metadata.get("people")))
-        tags = set(_to_string_list(metadata.get("tags")))
-        if (people | tags) & expansion_terms:
-            return SCORE_ENTITY_BONUS
-
-    # B-9: Also check lightweight text signals (title, snippet)
-    title = str(result.get("title", ""))
-    snippet = str(result.get("snippet", ""))
-    # Also check abstract from metadata
-    abstract = ""
-    if isinstance(metadata, dict):
-        abstract = str(metadata.get("abstract", ""))
-
-    text_signals = f"{title} {snippet} {abstract}".lower()
-    for term in expansion_terms:
-        if term.lower() in text_signals:
-            return SCORE_ENTITY_BONUS
-
-    return 0
-
-
-def _topic_boost_multiplier(result: dict[str, Any], topic_hints: list[str] | None) -> float:
-    """Return TOPIC_HINT_BOOST if result's topic matches any topic_hints.
-
-    Phase 4 T4.2: Conservative boost — only 1.1x, not enough to override
-    large FTS/RRF score gaps.
-    """
-    if not topic_hints:
-        return 1.0
-
-    result_topics: set[str] = set()
-
-    # Check top-level topic field
-    topic = result.get("topic")
-    if isinstance(topic, list):
-        result_topics.update(str(t) for t in topic)
-    elif isinstance(topic, str):
-        result_topics.add(topic)
-
-    # Check metadata.topic
-    metadata = result.get("metadata", {})
-    if isinstance(metadata, dict):
-        meta_topic = metadata.get("topic")
-        if isinstance(meta_topic, list):
-            result_topics.update(str(t) for t in meta_topic)
-        elif isinstance(meta_topic, str):
-            result_topics.add(meta_topic)
-
-    if result_topics & set(topic_hints):
-        return TOPIC_HINT_BOOST
-    return 1.0
-
-
 def _compute_source_tier(result: dict[str, Any]) -> str:
     """Determine source tier from result path and metadata.
 
@@ -184,126 +92,6 @@ def _compute_source_tier(result: dict[str, Any]) -> str:
     if has_topic or has_people or has_tags:
         return "journal_standard"
     return "journal_basic"
-
-
-def _apply_source_tier_boost(
-    scored: dict[str, dict[str, Any]],
-    enable: bool,
-) -> None:
-    """Apply source-tier weight multiplier to final_score in-place.
-
-    Only mutates scores when enable=True.  Default-off preserves exact
-    backward compatibility.
-    """
-    if not enable:
-        return
-    for entry in scored.values():
-        tier = _compute_source_tier(entry.get("data", {}))
-        weight = SOURCE_TIER_WEIGHTS.get(tier, 1.0)
-        # Keyword path uses "score" key.
-        if "score" in entry:
-            entry["score"] = entry["score"] * weight
-        # Hybrid path uses "final_score" key
-        if "final_score" in entry:
-            entry["final_score"] = entry["final_score"] * weight
-
-
-def _structured_intent_match(
-    result: dict[str, Any],
-    date_range: dict[str, str] | None,
-    topic_hints: list[str] | None,
-) -> bool:
-    """Return True if result's date falls within date_range AND topic hits topic_hints.
-
-    R1: Narrow bonus gate — only activates when search_plan explicitly
-    provides both date_range and topic_hints, and the candidate's frontmatter
-    matches both dimensions.
-    """
-    if not date_range or not topic_hints:
-        return False
-
-    since = date_range.get("since")
-    until = date_range.get("until")
-    if not since or not until:
-        return False
-
-    # Date match
-    date_str = result.get("date", "")
-    if not date_str:
-        return False
-    try:
-        from datetime import datetime
-
-        d = datetime.fromisoformat(str(date_str).replace("Z", "+00:00"))
-        d_str = d.strftime("%Y-%m-%d")
-        if not (since <= d_str <= until):
-            return False
-    except Exception:
-        return False
-
-    # Topic match (reuse logic from _topic_boost_multiplier)
-    result_topics: set[str] = set()
-    topic = result.get("topic")
-    if isinstance(topic, list):
-        result_topics.update(str(t) for t in topic)
-    elif isinstance(topic, str):
-        result_topics.add(topic)
-    metadata = result.get("metadata", {})
-    if isinstance(metadata, dict):
-        meta_topic = metadata.get("topic")
-        if isinstance(meta_topic, list):
-            result_topics.update(str(t) for t in meta_topic)
-        elif isinstance(meta_topic, str):
-            result_topics.add(meta_topic)
-
-    return bool(result_topics & set(topic_hints))
-
-
-def _dynamic_threshold_floor(base_threshold: float, dynamic_threshold: float) -> float:
-    """Keep dynamic thresholds from becoming more permissive than baseline."""
-    return max(base_threshold, dynamic_threshold)
-
-
-def _tukey_fence_threshold(
-    scores: list[float], *, base_threshold: float, k: float = 1.5
-) -> float:  # Tukey standard k=1.5 (mild outliers)
-    """Compute a robust threshold using Tukey's IQR fence method.
-
-    More resistant to outliers than mean/stddev for small sample sizes.
-
-    Args:
-        scores: Non-zero score values from scored results.
-        base_threshold: Minimum floor — dynamic threshold never goes below this.
-        k: Tukey multiplier (1.5 = standard, 3.0 = far outliers).
-
-    Returns:
-        A threshold value ≥ base_threshold.
-    """
-    if len(scores) < 8:
-        return base_threshold
-
-    sorted_scores = sorted(scores)
-    n = len(sorted_scores)
-    q1 = sorted_scores[n // 4]
-    q3 = sorted_scores[3 * n // 4]
-    iqr = q3 - q1
-
-    if iqr <= 0:
-        # All scores very similar — no meaningful spread to exploit
-        return base_threshold
-
-    lower_fence = q1 - k * iqr
-    return _dynamic_threshold_floor(base_threshold, lower_fence)
-
-
-def _compute_dynamic_fts_threshold(
-    scored_results: list[dict[str, Any]],
-    *,
-    base_threshold: float,
-) -> float:
-    """Compute a stricter FTS threshold from score distribution using Tukey IQR."""
-    scores = [float(item["score"]) for item in scored_results if float(item["score"]) > 0]
-    return _tukey_fence_threshold(scores, base_threshold=base_threshold)
 
 
 def _attach_relation_context(
@@ -383,24 +171,15 @@ def _build_source_backlinks() -> dict[str, list[str]]:
     return {target_path: sorted(sources) for target_path, sources in backlinks.items()}
 
 
-def _classify_confidence(**kwargs: Any) -> str:
-    result: str = import_module("tools.search_journals.confidence").classify_confidence(**kwargs)
-    return result
+# An entry holding everything asked for precedes one holding a part of it, however
+# often the part occurs. BM25 alone says so only once an archive is large enough
+# for its word statistics to mean something.
+_FULLNESS = {"literal": 2, "all_terms": 1}
 
 
-_MATCH_LEVEL_ORDER = {"literal": 0, "all_terms": 1, "partial": 2}
-
-
-def order_by_match_level(results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Put fuller query matches first and renumber ``search_rank``.
-
-    The sort is stable, so score order is kept inside each level, and results
-    without a ``match_level`` keep their order entirely. Nothing is dropped.
-    """
-    ordered = sorted(results, key=lambda r: _MATCH_LEVEL_ORDER.get(r.get("match_level", ""), 0))
-    for rank, result in enumerate(ordered, 1):
-        result["search_rank"] = rank
-    return ordered
+def _in_time_range(result: Dict[str, Any], date_range: Dict[str, str]) -> bool:
+    day = str(result.get("date") or "")[:10]
+    return bool(day) and date_range.get("since", "") <= day <= date_range.get("until", "9999")
 
 
 def merge_and_rank_results(
@@ -409,165 +188,63 @@ def merge_and_rank_results(
     l3_results: List[Dict],
     query: Optional[str] = None,
     min_score: float = FTS_MIN_RELEVANCE,
-    max_results: int = MAX_RESULTS_DEFAULT,
-    entity_hints: Optional[List[Dict[str, Any]]] = None,
     explain: bool = False,
-    topic_hints: Optional[List[str]] = None,
     date_range: Optional[Dict[str, str]] = None,
     enable_source_tier: bool = False,
     relation_context: Literal["cache", "source"] = "cache",
 ) -> List[Dict]:
     """
-    合并三层搜索结果并按相关性排序
+    合并各层结果并排序
 
-    排序策略：
-    1. L3 内容匹配（最高优先级）：使用 BM25 分数
-    2. L2 元数据匹配：title/abstract 匹配加分
-    3. L1 索引匹配：基础存在分
+    排序只有一个依据：文本匹配的 BM25 强度（``relevance``，见 ADR-009）。问句里带有
+    时间说法时，处在那段时间里的日志再加一份固定证据（ADR-016）。同分时按路径，
+    保证翻页稳定。没有文本匹配的条目（仅元数据或仅时间命中）排在后面；
+    任何条目都不会因为分数低而被丢弃，除非调用方显式给了 ``min_score``。
     """
-    scored: Dict[str, Dict[str, Any]] = {}  # path -> {data, score, tier}
+    entries: Dict[str, Dict[str, Any]] = {}
+    for tier, rows in ((3, l3_results), (2, l2_results), (1, l1_results)):
+        for row in rows:
+            strength = 0.0
+            if tier == 3:
+                relevance = min(float(row.get("relevance", 0)), 99.99)
+                strength = BM25_RELEVANCE_MIDPOINT * relevance / (100 - relevance)
+            entries.setdefault(row["path"], {"data": row, "tier": tier, "strength": strength})
 
-    # L3: 内容匹配（最高优先级，BM25 分数已计算）
-    for r in l3_results:
-        path = r["path"]
-        # BM25 分数转换：relevance 已经是 0-100 的匹配度
-        base_score = r.get("relevance", 0)
-        # 标题匹配额外加分
-        if r.get("title_match"):
-            base_score += SCORE_TITLE_MATCH_BONUS
-        scored[path] = {"data": r, "score": base_score, "tier": 3}
+    if date_range:
+        best = max((entry["strength"] for entry in entries.values()), default=0.0)
+        bonus = TIME_MATCH_WEIGHT * (best or BM25_RELEVANCE_MIDPOINT)
+        for entry in entries.values():
+            if _in_time_range(entry["data"], date_range):
+                entry["strength"] += bonus
 
-    # L2: 元数据匹配（当不在 L3 中时添加；当已在 L3 中时叠加 bonus）
-    for r in l2_results:
-        path = r["path"]
-        bonus = 0
+    for entry in entries.values():
+        entry["richness"] = (
+            SOURCE_TIER_WEIGHTS.get(_compute_source_tier(entry["data"]), 1.0)
+            if enable_source_tier
+            else 1.0
+        )
+        entry["strength"] *= entry["richness"]
+        strength = entry["strength"]
+        entry["score"] = 100 * strength / (strength + BM25_RELEVANCE_MIDPOINT)
 
-        if query:
-            title = r.get("title", "")
-            metadata = r.get("metadata", {})
-            abstract = (
-                metadata.get("abstract", "") if isinstance(metadata.get("abstract"), str) else ""
-            )
-            tags = metadata.get("tags", [])
-
-            # Multi-token query: OR semantics for metadata matching (C1-b alias support)
-            query_tokens = query.split()
-            tokens = query_tokens if len(query_tokens) > 1 else [query]
-            location = (
-                metadata.get("location", "") if isinstance(metadata.get("location"), str) else ""
-            )
-            location_matched = False
-            for token in tokens:
-                if _query_matches_text(title, token):
-                    bonus += SCORE_TITLE_MATCH_BONUS_L2
-                if _query_matches_text(abstract, token):
-                    bonus += SCORE_ABSTRACT_MATCH_BONUS
-                if _query_matches_tags(tags, token):
-                    bonus += SCORE_TAGS_MATCH_BONUS
-                if not location_matched and _query_matches_text(location, token):
-                    bonus += SCORE_LOCATION_MATCH_BONUS
-                    location_matched = True
-
-            # Extra bonus for title containing the full query phrase
-            if len(query_tokens) > 1:
-                title_lower = title.lower()
-                query_lower = query.lower()
-                if title_lower.startswith(query_lower):
-                    bonus += 10
-                elif query_lower in title_lower:
-                    bonus += 3
-
-        bonus += _entity_bonus(r, entity_hints or [])
-
-        if path in scored:
-            if bonus > 0:
-                scored[path]["score"] += bonus
-            continue
-
-        # L2 基础分必须低于 L3 最低分（L3 最低约 30-40）
-        # 确保即使 L2 title 完全匹配，也不超过 L3 的 BM25 分数
-        score = SCORE_L2_BASE + bonus
-        scored[path] = {"data": r, "score": score, "tier": 2}
-
-    # L1: 索引匹配（最低优先级）
-    for r in l1_results:
-        path = r["path"]
-        if path in scored:
-            continue
-        scored[path] = {
-            "data": r,
-            "score": SCORE_L1_BASE,  # L1 基础分
-            "tier": 1,
-        }
-
-    # Phase 4 T4.2: Apply topic hint boost (conservative multiplier)
-    if topic_hints:
-        for path, entry in scored.items():
-            boost = _topic_boost_multiplier(entry["data"], topic_hints)
-            if boost > 1.0:
-                entry["score"] = entry["score"] * boost
-
-    # R1: Structured intent match bonus for keyword-only path.
-    if date_range and topic_hints:
-        from ..lib.search_constants import STRUCTURED_INTENT_MATCH_BONUS_KEYWORD
-
-        for path, entry in scored.items():
-            if _structured_intent_match(entry["data"], date_range, topic_hints):
-                entry["score"] = entry["score"] + STRUCTURED_INTENT_MATCH_BONUS_KEYWORD
-
-    # Phase B: Apply source-tier boost (opt-in, default off)
-    _apply_source_tier_boost(scored, enable_source_tier)
-
-    # 按分数降序排序，分数相同按 tier 排序（高 tier 优先），
-    # 再按 title 中完整短语出现位置排序（越靠前越优先，C1-a/b）
-    def _title_phrase_position(data: dict, q: str) -> int:
-        title = data.get("title", "").lower()
-        pos = title.find(q.lower()) if q else -1
-        return pos if pos != -1 else 9999
-
-    def _candidate_sort_path(data: dict) -> str:
-        """Canonical path used as the FINAL tie-breaker (path-ascending).
-
-        Phase 1 (#3): when score, tier, and title-phrase position all tie, a
-        deterministic path-ascending order guarantees that paginating the same
-        query never overlaps or skips. We pre-sort by this key, then run the
-        stable main sort so equal-key rows retain path-ascending order.
-        """
-        return str(data.get("rel_path") or data.get("journal_route_path") or data.get("path") or "")
-
-    # Two-step stable sort: (1) path-ascending baseline, then (2) the main sort
-    # by (score desc, tier desc, title-position asc). Python's stable sort keeps
-    # the path-ascending order among rows that tie on every main key, so the
-    # path tie-breaker applies only when all existing sort keys tie.
-    sorted_results = sorted(scored.values(), key=lambda x: _candidate_sort_path(x["data"]))
-    sorted_results.sort(
-        key=lambda x: (
-            x["score"],
-            x["tier"],
-            -_title_phrase_position(x["data"], query or ""),
+    ranked = [
+        entry for entry in entries.values() if entry["tier"] < 3 or entry["score"] >= min_score
+    ]
+    # Two stable sorts: path order among equals keeps pages from overlapping.
+    ranked.sort(
+        key=lambda e: str(
+            e["data"].get("rel_path") or e["data"].get("journal_route_path") or e["data"]["path"]
+        )
+    )
+    ranked.sort(
+        key=lambda e: (
+            _FULLNESS.get(e["data"].get("match_level", ""), 0) if e["tier"] == 3 else 0,
+            e["strength"],
+            e["tier"],
+            e["richness"],
         ),
         reverse=True,
     )
-
-    # 分层阈值：L3 (FTS) 使用 min_score（Phase 1：默认 token-match 阈值=0，不再用
-    # 动态 Tukey 阈值丢弃低相关 token-match），L2/L1 使用更宽松的 NON_RRF_MIN_SCORE。
-    # _compute_dynamic_fts_threshold / _tukey_fence_threshold 保留定义（单元测试覆盖），
-    # 但不再在合并/排序路径调用。
-    effective_fts_threshold = min_score
-
-    def _passes_threshold(item: Dict[str, Any]) -> bool:
-        tier: int = int(item.get("tier", 0))
-        score: float = float(item["score"])
-        if tier >= 3:
-            # L3 (FTS content match) uses FTS threshold
-            return score >= effective_fts_threshold
-        else:
-            # L2/L1 (metadata/index) use more lenient threshold
-            return score >= NON_RRF_MIN_SCORE
-
-    sorted_results = [item for item in sorted_results if _passes_threshold(item)]
-    # NOTE: Truncation removed per Phase 2 (Task 3) — ranking returns ALL results.
-    # Truncation now happens in core.py (presentation concern, not ranking concern).
 
     # 提取数据并添加排名信息
     merged = []
@@ -576,43 +253,31 @@ def merge_and_rank_results(
         source_backlinks: dict[str, list[str]] | None = None
     else:
         metadata_conn = None
-        source_backlinks = _build_source_backlinks() if sorted_results else {}
+        source_backlinks = _build_source_backlinks() if ranked else {}
     try:
-        for rank, item in enumerate(sorted_results, 1):
+        for rank, entry in enumerate(ranked, 1):
             data = _attach_relation_context(
-                item["data"],
+                entry["data"],
                 metadata_conn=metadata_conn,
                 source_backlinks=source_backlinks,
             )
+            score = round(entry["score"], 4)
+            has_text_match = entry["tier"] == 3
             data["search_rank"] = rank
-            # T4.2: Unified score fields (keyword path)
-            data["rrf_score"] = 0.0  # Keyword path has no RRF fusion.
-            data["final_score"] = round(float(item["score"]), 2)
-            data["relevance_score"] = data["final_score"]  # backward-compat alias
-            data["fts_score"] = round(float(item["score"]), 2)
+            data["rrf_score"] = 0.0  # No rank fusion; kept for compatibility.
+            data["final_score"] = score
+            data["relevance_score"] = score  # backward-compat alias
+            data["fts_score"] = score
             data["semantic_score"] = 0.0
-            # T4.3: Source field (keyword path: all results are FTS-tier, no semantic)
-            data["source"] = "fts" if item.get("tier", 0) >= 3 else "none"
-            data["confidence"] = _classify_confidence(
-                fts_score=float(item["score"]),
-                semantic_score=0.0,
-                rrf_score=0.0,
-            )
-            # T3.4: Explain support for keyword path
+            data["source"] = "fts" if has_text_match else "none"
+            # One word or an expression matches fully or not at all; a row that
+            # only fits the filters or the time says nothing about the words.
+            data["confidence"] = data.get("confidence", "high") if has_text_match else "low"
             if explain:
                 data["explain"] = {
-                    "keyword_pipeline": {
-                        "fts_score": round(float(item["score"]), 2),
-                        "has_fts_match": item.get("tier", 0) >= 3,
-                    },
-                    "semantic_pipeline": {
-                        "cosine_similarity": 0.0,
-                        "has_semantic_match": False,
-                    },
-                    "fusion": {
-                        "rrf_score": 0.0,
-                        "has_rrf": False,
-                    },
+                    "keyword_pipeline": {"fts_score": score, "has_fts_match": has_text_match},
+                    "semantic_pipeline": {"cosine_similarity": 0.0, "has_semantic_match": False},
+                    "fusion": {"rrf_score": 0.0, "has_rrf": False},
                 }
             merged.append(data)
     finally:

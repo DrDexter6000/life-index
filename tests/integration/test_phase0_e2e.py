@@ -204,5 +204,5 @@ class TestPhase0Integration:
 
         # Title is raw
         assert title == "回忆小风筝"
-        # Title_segmented has spaces from jieba
-        assert " " in title_segmented
+        # Title_segmented has one token per character
+        assert title_segmented.split("\x1f") == list(title)

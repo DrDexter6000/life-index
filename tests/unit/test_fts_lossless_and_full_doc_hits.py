@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Full-body min-hits accounting, lossless FTS text and the write H1 rule.
+"""Full-body match level, lossless FTS text and the write H1 rule.
 
 Every test runs on a real FTS5 index built inside ``tmp_path``.
 """
@@ -13,9 +13,8 @@ from typing import Any
 
 import pytest
 
-from tools.lib.chinese_tokenizer import segment_for_fts, segment_for_fts_lossless
+from tools.lib.chinese_tokenizer import is_cjk, segment_for_fts, segment_for_fts_lossless
 from tools.lib.frontmatter import format_journal_content
-from tools.lib.search_constants import TOKENIZER_VERSION
 
 BOUNDARY = "\x1f"
 INTERNAL_FIELD = "_indexed_content"
@@ -79,35 +78,30 @@ def _fts_snippets(query: str) -> dict[str, str]:
     return {item["path"]: item["snippet"] for item in search_fts(query, min_relevance=0)}
 
 
-# ── min-hits counts the whole indexed body ───────────────────────────────────
+# ── match level is judged over the whole indexed body ────────────────────────
 
 _FILLER = "清晨沿着江边慢慢散步，看见很多老人在树下打太极，孩子们追着风筝跑来跑去。" * 4
 
 
-def test_far_apart_words_are_counted_over_the_full_body(sandbox: Path) -> None:
+def test_far_apart_words_are_judged_over_the_full_body(sandbox: Path) -> None:
     both = _journal(sandbox, 1, f"这次回重庆探亲。{_FILLER}晚上一家人去吃火锅。")
-    _journal(sandbox, 2, f"这次回重庆探亲。{_FILLER}晚上一家人早早睡了。")
+    one = _journal(sandbox, 2, f"这次回重庆探亲。{_FILLER}晚上一家人早早睡了。")
     _build_index()
 
-    assert len(_FILLER) > 140
-    # Precondition: the display window really holds only one of the two words.
-    window = _unmarked(_fts_snippets("重庆 OR 火锅")[both])
-    assert ("重庆" in window) != ("火锅" in window)
+    rows = _search("重庆火锅")["merged_results"]
 
-    result = _search("重庆火锅")
-
-    assert _paths(result) == [both]
-    assert [item["source"] for item in result["l3_results"]] == ["fts_index"]
-    # The entry with only one of the words is still held back by the filter.
-    assert result["performance"]["fts_min_hits_excluded"] == 1.0
+    assert [(row["rel_path"], row["match_level"]) for row in rows] == [
+        (both, "all_terms"),
+        (one, "partial"),
+    ]
 
 
 @pytest.mark.parametrize(
     "query, kwargs",
     [
-        ("重庆火锅", {}),  # min-hits branch
-        ("重庆", {}),  # single token: filter skipped
-        ("重庆火锅", {"date_from": "2026-03-01", "date_to": "2026-03-31"}),  # skipped by date
+        ("重庆火锅", {}),  # several words
+        ("重庆", {}),  # one word
+        ("重庆火锅", {"date_from": "2026-03-01", "date_to": "2026-03-31"}),  # date filter
     ],
 )
 def test_internal_body_field_never_reaches_output(sandbox: Path, query: str, kwargs: dict) -> None:
@@ -125,24 +119,6 @@ def test_internal_body_field_never_reaches_output(sandbox: Path, query: str, kwa
         assert INTERNAL_FIELD not in json.dumps(payload, ensure_ascii=False, default=str)
 
 
-def test_min_hits_falls_back_to_snippet_without_a_body() -> None:
-    from tools.search_journals.keyword_pipeline import _contains_literal_query
-
-    assert _contains_literal_query({"title": "", "snippet": "重庆火锅"}, ["重庆火锅"])
-    assert not _contains_literal_query(
-        {"title": "", "snippet": "重庆火锅", INTERNAL_FIELD: "无关"}, ["重庆火锅"]
-    )
-
-
-def test_boundary_counts_as_a_word_break_for_token_hits() -> None:
-    from tools.search_journals.keyword_pipeline import _count_distinct_token_hits
-
-    text = BOUNDARY.join(["研究", "生命"])
-
-    assert _count_distinct_token_hits(text, ["研究", "生命"]) == 2
-    assert _count_distinct_token_hits(text, ["研究生"]) == 0
-
-
 # ── lossless body column ─────────────────────────────────────────────────────
 
 
@@ -151,46 +127,27 @@ def test_boundary_counts_as_a_word_break_for_token_hits() -> None:
     [
         "秋分书评：《重构》、！？（完）“小步”「坏味道」。",
         "第一行\n第二行\n\n第四行\t缩进  两个空格",
-        "和 Claude Code 2026 一起调试",
         "协议2026启动，用Python3写代码。",
         "日本語のテキストと한글、ＡＢＣ１２３混排",
         "（重庆+火锅）~ 100% 😊好吃",
+        "开心\U0001fae0今天",
         "Plain English only, no CJK at all.",
     ],
 )
-def test_lossless_segmentation_keeps_every_character_and_token(text: str) -> None:
-    lossless = segment_for_fts_lossless(text)
+def test_index_text_keeps_every_character_and_separates_chinese_ones(text: str) -> None:
+    stored = segment_for_fts_lossless(text)
 
-    assert lossless.replace(BOUNDARY, "") == text
-
-    conn = sqlite3.connect(":memory:")
-    try:
-        tokens = []
-        for stored in (segment_for_fts(text), lossless):
-            conn.execute("DROP TABLE IF EXISTS v")
-            conn.execute("DROP TABLE IF EXISTS t")
-            conn.execute("CREATE VIRTUAL TABLE t USING fts5(content)")
-            conn.execute("CREATE VIRTUAL TABLE v USING fts5vocab(t, instance)")
-            conn.execute("INSERT INTO t VALUES (?)", (stored,))
-            tokens.append([row[0] for row in conn.execute("SELECT term FROM v ORDER BY offset")])
-    finally:
-        conn.close()
-
-    # Same tokens in the same order, so term and phrase recall are unchanged.
-    assert tokens[1] == tokens[0]
-
-
-def test_emoji_unknown_to_sqlite_does_not_fuse_words() -> None:
-    lossless = segment_for_fts_lossless("开心\U0001fae0今天")
+    assert stored.replace(BOUNDARY, "") == text
 
     conn = sqlite3.connect(":memory:")
     try:
         conn.execute("CREATE VIRTUAL TABLE t USING fts5(content)")
-        conn.execute("INSERT INTO t VALUES (?)", (lossless,))
-        for word in ("开心", "今天"):
-            assert conn.execute("SELECT 1 FROM t WHERE t MATCH ?", (word,)).fetchone()
+        conn.execute("CREATE VIRTUAL TABLE v USING fts5vocab(t, instance)")
+        conn.execute("INSERT INTO t VALUES (?)", (stored,))
+        tokens = [row[0] for row in conn.execute("SELECT term FROM v ORDER BY offset")]
     finally:
         conn.close()
+    assert [token for token in tokens if any(map(is_cjk, token))] == [c for c in text if is_cjk(c)]
 
 
 _PUNCTUATED_BODY = (
@@ -214,31 +171,6 @@ def test_snippet_restores_the_original_text(sandbox: Path, query: str) -> None:
     assert f"<mark>{query}</mark>" in snippet
     assert BOUNDARY not in snippet
     assert _unmarked(snippet) == _PUNCTUATED_BODY
-
-
-@pytest.mark.parametrize(
-    "body",
-    [
-        "和 Claude Code 2026 一起",  # needs no boundary mark at all
-        "重庆， 好 。 2026 年",
-    ],
-)
-def test_user_spaces_survive_when_the_row_has_no_boundary(sandbox: Path, body: str) -> None:
-    rel_path = _journal(sandbox, 1, body)
-    _build_index()
-    assert BOUNDARY not in _stored_content(rel_path)
-
-    snippet = _fts_snippets("2026")[rel_path]
-
-    assert _unmarked(snippet) == body
-
-
-def test_window_without_a_boundary_keeps_spaces_of_a_lossless_row() -> None:
-    from tools.lib.fts_search import _present_snippet
-
-    window = "和 <mark>Claude</mark> 2026 年"
-
-    assert _present_snippet(window, f"今天{BOUNDARY}调试\n{window}") == window
 
 
 def test_fragment_and_its_note_keep_punctuation_and_newlines(sandbox: Path) -> None:
@@ -280,29 +212,7 @@ def test_unparsable_fragment_is_indexed_losslessly(sandbox: Path) -> None:
     assert _unmarked(_fts_snippets("草稿")[rel_path]) == text
 
 
-def test_query_without_punctuation_finds_punctuated_text(sandbox: Path) -> None:
-    from tools.search_journals.keyword_pipeline import _contains_literal_query
-
-    rel_path = _journal(sandbox, 1, "今天写完了秋分书评：《重构》。", title="周记")
-    _build_index()
-
-    assert _paths(_search("秋分书评重构")) == [rel_path]
-    assert _contains_literal_query(
-        {"title": "周记", INTERNAL_FIELD: _stored_content(rel_path)}, ["秋分书评重构"]
-    )
-
-
-def test_punctuation_only_query_form_matches_nothing_extra() -> None:
-    from tools.search_journals.keyword_pipeline import _contains_literal_query
-
-    assert not _contains_literal_query({"title": "", "snippet": "正文"}, ["——"])
-
-
-# ── tokenizer version ────────────────────────────────────────────────────────
-
-
-def test_tokenizer_version_is_3() -> None:
-    assert TOKENIZER_VERSION == 3
+# ── an index of an older form ────────────────────────────────────────────────
 
 
 def test_old_index_is_rebuilt_by_the_next_search(sandbox: Path) -> None:

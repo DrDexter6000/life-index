@@ -221,18 +221,6 @@ topic: ["think"]
         # Raw title must be preserved
         assert doc["title"] == raw_title, f"title should be raw '{raw_title}', got '{doc['title']}'"
 
-        # Segmented title must contain spaces (jieba output)
-        assert (
-            " " in doc["title_segmented"]
-        ), f"title_segmented should have spaces from jieba, got '{doc['title_segmented']}'"
-
-        tokens = doc["title_segmented"].split()
-
-        # Segmented title should contain stable meaningful tokens without
-        # depending on jieba compound-token granularity.
-        assert (
-            "想念" in tokens
-        ), f"title_segmented should contain '想念', got '{doc['title_segmented']}'"
-        assert any(
-            token.endswith("风筝") for token in tokens
-        ), f"title_segmented should contain a '风筝' token, got '{doc['title_segmented']}'"
+        # Every character of the title is a token of its own.
+        tokens = doc["title_segmented"].split("\x1f")
+        assert tokens == list(raw_title)

@@ -32,7 +32,6 @@ from ..lib.search_constants import (
     SEMANTIC_TOP_K_DEFAULT,
     SEMANTIC_MIN_SIMILARITY,
     RRF_MIN_SCORE,
-    NON_RRF_MIN_SCORE,
     SEMANTIC_WEIGHT_DEFAULT,
     FTS_WEIGHT_DEFAULT,
     STRUCTURED_RETRIEVAL_ENABLED,
@@ -41,8 +40,12 @@ from ..lib.search_constants import (
 # 导入子模块
 from .l1_index import scan_all_indices, search_l1_index
 from .l2_metadata import search_l2_metadata
-from .ranking import merge_and_rank_results, order_by_match_level
-from .keyword_pipeline import _quote_fts_literal, run_keyword_pipeline
+from .ranking import merge_and_rank_results
+from .keyword_pipeline import (
+    _has_explicit_fts_operator,
+    _quote_fts_literal,
+    run_keyword_pipeline,
+)
 
 # 导入 logger
 try:
@@ -892,63 +895,47 @@ def _augment_with_structured_metadata(
     l2_results: list[dict[str, Any]],
     candidate_paths: set[str] | None,
     plan: Any | None,
-    date_from: str | None,
-    date_to: str | None,
+    time_range: dict[str, str] | None,
     result: dict[str, Any],
     use_metadata_cache: bool = True,
 ) -> list[str]:
-    """Supplement L2 with structured metadata candidates from date_range + topic_hints.
+    """Supplement L2 with entries of the time the question asks about.
+
+    "上个月的工作" also means entries of that month filed under that topic, and a
+    question that is only a time means every entry of that time, whatever words
+    they use.
 
     Returns list of added paths. Mutates l2_results in place; additions are
     restricted to candidate_paths when a candidate set is provided.
     """
     added: list[str] = []
-    if not (STRUCTURED_RETRIEVAL_ENABLED and plan and plan.date_range):
+    if not (STRUCTURED_RETRIEVAL_ENABLED and plan and time_range):
         return added
-    # M09: Date-navigation mode — when keywords are empty and no topic_hints,
-    # retrieve all metadata-matched journals within the date_range. This ensures
-    # pure date navigation ("2026年03月的日志") returns candidates.
-    if plan.topic_hints:
-        for hint in plan.topic_hints:
-            structured_kwargs: dict[str, Any] = {
-                "date_from": date_from,
-                "date_to": date_to,
-                "topic": hint,
-                "query": None,
-            }
-            if not use_metadata_cache:
-                structured_kwargs["use_cache"] = False
-            _structured = search_l2_metadata(**structured_kwargs)
-            for r in _structured["results"]:
-                if candidate_paths is not None and (
-                    not r.get("path")
-                    or _normalize_candidate_path(Path(r["path"])) not in candidate_paths
-                ):
-                    continue
-                r["source"] = "structured_metadata"
-                if r["path"] not in {x["path"] for x in l2_results}:
-                    l2_results.append(r)
-                    added.append(r["path"])
-    elif not plan.keywords:
-        # Pure date navigation: no keywords, no topic — just date_range
-        structured_kwargs = {
-            "date_from": date_from,
-            "date_to": date_to,
+    topics: list[str | None] = list(plan.topic_hints or [])
+    if _is_pure_temporal_query(plan):
+        topics = [None]
+    known = {row["path"] for row in l2_results}
+    for topic in topics:
+        filters: dict[str, Any] = {
+            "date_from": time_range.get("since"),
+            "date_to": time_range.get("until"),
             "query": None,
         }
+        if topic:
+            filters["topic"] = topic
         if not use_metadata_cache:
-            structured_kwargs["use_cache"] = False
-        _structured = search_l2_metadata(**structured_kwargs)
-        for r in _structured["results"]:
-            if candidate_paths is not None and (
-                not r.get("path")
-                or _normalize_candidate_path(Path(r["path"])) not in candidate_paths
-            ):
+            filters["use_cache"] = False
+        for row in search_l2_metadata(**filters)["results"]:
+            path = row.get("path")
+            if not path or path in known:
                 continue
-            r["source"] = "structured_metadata"
-            if r["path"] not in {x["path"] for x in l2_results}:
-                l2_results.append(r)
-                added.append(r["path"])
+            if candidate_paths is not None:
+                if _normalize_candidate_path(Path(path)) not in candidate_paths:
+                    continue
+            row["source"] = "structured_metadata"
+            l2_results.append(row)
+            known.add(path)
+            added.append(path)
     if added:
         result["warnings"].append(
             "structured_metadata: added " f"{len(added)} candidates from date_range+topic_hints"
@@ -997,12 +984,6 @@ def _finalize_level3_results(
     result.update(project_legacy_from_coverage(result["retrieval_coverage"]))
 
     result["no_confident_match"] = _compute_no_confident_match(result["merged_results"])
-
-    from .title_promotion import apply_title_promotion
-
-    result["merged_results"] = order_by_match_level(
-        apply_title_promotion(result["merged_results"], query or "")
-    )
 
     if explain:
         from .ranking_reason import compose as compose_reason
@@ -1171,7 +1152,6 @@ def hierarchical_search(  # noqa: C901 - unified orchestrator over pipeline bran
     # value still applies (and is counted) — see keyword_pipeline + coverage.
     fts_min_relevance: int = 0,
     rrf_min_score: float = RRF_MIN_SCORE,
-    non_rrf_min_score: float = NON_RRF_MIN_SCORE,
     explain: bool = False,  # Task 2.1: explain mode
     semantic_policy: Literal["hybrid", "fallback"] = "fallback",
     enable_source_tier: bool = False,  # gbrain Phase B: opt-in source-tier boost
@@ -1280,6 +1260,8 @@ def hierarchical_search(  # noqa: C901 - unified orchestrator over pipeline bran
     # Resolve a single anchor date for all time-dependent subsystems.
     _now = _eval_anchor() or date.today()
 
+    _user_query = query
+
     # Round 7 Phase 1: Resolve entity hints before expansion
     entity_hints = resolve_query_entities(query) if query else []
     result["entity_hints"] = entity_hints
@@ -1309,37 +1291,26 @@ def hierarchical_search(  # noqa: C901 - unified orchestrator over pipeline bran
         _hints = _build_hints(_plan, _ambiguity)
         result["hints"] = [h.to_dict() for h in _hints]
 
-    # Preserve the pre-expansion user query for the L3 literal file-scan
-    # fallback (the expanded FTS boolean string must not be matched as one
-    # literal substring).
-    _pre_expansion_query = query
-    expanded_query = expand_query_with_entity_graph(query) if query else query
-    _entity_expanded = expanded_query != query
-    if _entity_expanded:
-        result["query_params"]["expanded_query"] = expanded_query
-    query = expanded_query
-
-    # Phase 2-B: Use preprocessor expanded_query for cleaner keyword search
-    # when entity expansion did not modify the query.
-    # Only use when it's a single token (no spaces) to avoid breaking
-    # _segment_query_for_fts was_segmented detection.
-    # M09: Skip when keywords are empty — the expanded_query is then a bare
-    # time expression (e.g. "2026年03月") that should not be used as FTS query.
-    # In this case the pipeline should rely on date_range filtering instead.
-    if (
-        _plan
-        and _plan.expanded_query
-        and expanded_query == _plan.raw_query
-        and " " not in _plan.expanded_query
-        and _plan.keywords
-    ):
-        query = _plan.expanded_query
+    # Known names are extra evidence, never a condition: the other names of a
+    # recognised person or place are searched next to the user's own words.
+    # Only a query with its own operators is rewritten in place, because there a
+    # name has to keep its position in the expression.
+    _other_names: list[str] = []
+    if query and _has_explicit_fts_operator(query):
+        expanded_query = expand_query_with_entity_graph(query)
+        if expanded_query != query:
+            result["query_params"]["expanded_query"] = expanded_query
+            query = expanded_query
+    elif query:
+        _other_names = [
+            str(term) for hint in entity_hints for term in hint.get("expansion_terms") or []
+        ]
+        if result["entity_expansion"]["applied"]:
+            result["query_params"]["expanded_query"] = " OR ".join(
+                dict.fromkeys([query, *map(_quote_fts_literal, _other_names)])
+            )
 
     start_time = time.time()
-
-    # Pre-compute topic hints / date range for keyword ranking.
-    _topic_hints = _plan.topic_hints if _plan else None
-    _date_range = _date_range_dict_from_plan(_plan)
 
     # Round 12 Phase 3: Unified freshness guard + pending consumption.
     # Freshness is decided by per-fragment (mtime, size) signatures (one
@@ -1477,39 +1448,31 @@ def hierarchical_search(  # noqa: C901 - unified orchestrator over pipeline bran
     if _index_fallback_verdict is not None:
         result.setdefault("index_status", {})["signature_current"] = _index_fallback_verdict
 
-    # Round 19 Phase 1-C Track B: Time expression parsing
-    # Sub-PRD-2.C: Prefer query_preprocessor date_range (broader pattern coverage)
-    # Fallback to time_parser for edge cases not handled by preprocessor.
-    _time_filter = None
-    if query and not date_from and not date_to:
+    # A time expression inside the question is a guess about the user's intent
+    # ("第一天上学" is not a date), so it ranks entries of that time higher and
+    # hides nothing (CHARTER §1.11). Only explicit date arguments filter.
+    _time_range: dict[str, str] | None = None
+    if _user_query and not date_from and not date_to:
         if _plan and _plan.date_range:
-            date_from = _plan.date_range.since
-            date_to = _plan.date_range.until
-            result["time_parsed"] = {
-                "matched_span": _plan.date_range.source,
-                "date_from": date_from,
-                "date_to": date_to,
-            }
+            _time_range = _date_range_dict_from_plan(_plan)
+            _matched_span = _plan.date_range.source
         else:
             from ..lib.time_parser import parse_time_expression
 
-            _time_filter = parse_time_expression(query, now=_now)
-            if _time_filter:
-                date_from = _time_filter.date_range.start.isoformat()
-                date_to = _time_filter.date_range.end.isoformat()
-                result["time_parsed"] = {
-                    "matched_span": _time_filter.matched_span,
-                    "date_from": date_from,
-                    "date_to": date_to,
+            _time_hint = parse_time_expression(_user_query, now=_now)
+            if _time_hint:
+                _time_range = {
+                    "since": _time_hint.date_range.start.isoformat(),
+                    "until": _time_hint.date_range.end.isoformat(),
                 }
-            # NOTE: Topic inference from cleaned query was attempted but
-            # reverted because keyword-based topic matching is unreliable
-            # (e.g. "开发" maps to "create" but user intent may be "work").
-            # GQ53 remains a failure due to ranking, not time parsing.
-
-    # B-C narrow rework: pure temporal query → date-only branch
-    if _plan and _plan.date_range and _is_pure_temporal_query(_plan):
-        query = None
+                _matched_span = _time_hint.matched_span
+    if _time_range:
+        result["time_parsed"] = {
+            "matched_span": _matched_span,
+            "date_from": _time_range.get("since"),
+            "date_to": _time_range.get("until"),
+            "applied_as": "ranking",
+        }
 
     # ── Level 1: 索引层（向后兼容，提前返回） ──
     if level == 1:
@@ -1600,8 +1563,8 @@ def hierarchical_search(  # noqa: C901 - unified orchestrator over pipeline bran
             use_index=use_index,
             fts_min_relevance=fts_min_relevance,
             candidate_paths=candidate_paths,
-            entity_expanded=_entity_expanded,
-            fallback_query=_pre_expansion_query,
+            fallback_query=_user_query if _user_query != query else None,
+            also_terms=_other_names,
             use_metadata_cache=use_metadata_cache,
             index_signature_current=_index_fallback_verdict,
             entry_kind=entry_kind,
@@ -1612,8 +1575,7 @@ def hierarchical_search(  # noqa: C901 - unified orchestrator over pipeline bran
             l2_results,
             candidate_paths,
             _plan,
-            date_from,
-            date_to,
+            _time_range,
             result,
             use_metadata_cache=use_metadata_cache,
         )
@@ -1642,10 +1604,8 @@ def hierarchical_search(  # noqa: C901 - unified orchestrator over pipeline bran
             l3_results,
             query,
             min_score=fts_min_relevance,
-            entity_hints=entity_hints,
             explain=explain,
-            topic_hints=_topic_hints,
-            date_range=_date_range,
+            date_range=_time_range,
             enable_source_tier=enable_source_tier,
             relation_context="cache" if use_metadata_cache else "source",
         )

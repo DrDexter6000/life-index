@@ -13,12 +13,10 @@ from tools.build_index import build_all
 from tools.search_journals.__main__ import _compact_search_item
 from tools.search_journals.core import hierarchical_search
 from tools.search_journals.orchestrator import SmartSearchOrchestrator
-from tools.search_journals.ranking import order_by_match_level
 
 QUERY = "量子香蕉协议2026"
 
-# Shares only the generic "协议" + "2026" with the query, but its title does so
-# loudly enough to win the title promotion.
+# Shares only the generic "协议" + "2026" with the query, but in its title.
 DECOY = ("星际菠萝协议2026", "星际菠萝协议2026签了，协议条款很多。")
 SCATTERED = ("桌上的东西", "香蕉旁边放着讲量子的书，2026年的协议还没签。")
 LITERAL = ("和同事聊方案", "下午聊到量子香蕉协议2026的落地时间。")
@@ -104,14 +102,3 @@ def test_explain_and_compact_output_carry_the_level(archive) -> None:
 
     assert row["ranking_reason"].startswith("原文完整命中")
     assert _compact_search_item(row)["match_level"] == "literal"
-
-
-def test_order_keeps_score_order_inside_a_level_and_without_levels() -> None:
-    rows = [
-        {"id": 1, "match_level": "partial"},
-        {"id": 2, "match_level": "literal"},
-        {"id": 3, "match_level": "partial"},
-        {"id": 4, "match_level": "all_terms"},
-    ]
-    assert [row["id"] for row in order_by_match_level(rows)] == [2, 4, 1, 3]
-    assert [row["id"] for row in order_by_match_level([{"id": 1}, {"id": 2}])] == [1, 2]

@@ -448,7 +448,7 @@ Life Index 的起点是一个父亲的日志，但它的终点远不止于此。
 | 双活派生索引 + 统一修复 | ✅ | 写入即保鲜 SQLite（`.index/`）与可重建导航目录（`.life-index/index-b/`）；`life-index index` 一键修复 |
 | 可选薄 MCP 投影（6 工具） | ✅ | `life-index[mcp]`（`python -P -m tools.mcp_projection`）：仅 `fragment_add` 可写，`health` / `journal_get` / `brief` / `attachment_inspect` 物理只读，`search` 仅刷可重建 `.index/` |
 | 照片 EXIF 时间线导入 & 探针 | ✅ | `import --source media.photo_timeline` 支持 JPG/PNG/HEIC EXIF 提取与分日归档；`attachment inspect` 只读复探本地或归档文件 |
-| 关键词检索 + 实体图谱深度扩展 | ✅ | 召回优先不截断；支持角色/亲属短语反向展开、实体名动态注入分词词典、单字抑制与 FTS5 安全转义 |
+| 关键词检索 + 实体图谱深度扩展 | ✅ | 召回优先不截断；按单字建索引，任何原文片段都能找回；支持角色/亲属短语反向展开与 FTS5 安全转义 |
 | 数据体检 + 可逆归档 + 备份恢复 | ✅ | `maintenance audit` / `verify` 只读校验；`.trash/maintenance/` 可逆还原；明文全量/增量备份 + SHA-256 恢复清单（完整恢复基于 `--full`） |
 | 一页式诊断安装 (`bootstrap`) | ✅ | 只读诊断输出 `execution_policy` 与 `safe_next_steps`；`sync-skill` 可靠交付技能与 `LAUNCHER.json` |
 | 跨平台设计与门禁覆盖 | ✅ | 支持 Windows / macOS / Linux（Python 3.11+）；本地权威门禁 `scripts/gate.py` 双跑 Windows + WSL Linux，GitHub 云端 Backstop（advisory）运行 Linux |

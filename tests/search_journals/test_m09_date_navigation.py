@@ -119,7 +119,7 @@ def _patch_search_roots(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None
 def test_date_only_navigation_returns_correct_candidates(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Date-only hierarchical_search returns March candidates from isolated tmp_path."""
+    """A question about a month returns every entry of that month, before all others."""
     _patch_search_roots(monkeypatch, tmp_path)
 
     # Create journals in different months
@@ -171,14 +171,7 @@ def test_date_only_navigation_returns_correct_candidates(
     # Extract paths from results
     result_paths = [r.get("rel_path", r.get("path", "")) for r in result["merged_results"]]
 
-    # March entries should be present
-    march_results = [p for p in result_paths if "2026/03/" in p]
-    assert (
-        len(march_results) >= 1
-    ), f"Expected at least 1 March result, got {len(march_results)}: {result_paths}"
-
-    # January and April entries must be excluded
-    jan_results = [p for p in result_paths if "2026/01/" in p]
-    apr_results = [p for p in result_paths if "2026/04/" in p]
-    assert len(jan_results) == 0, f"January entries should be excluded: {jan_results}"
-    assert len(apr_results) == 0, f"April entries should be excluded: {apr_results}"
+    # The month ranks; it hides nothing that matches the words as well.
+    in_march = ["2026/03/" in path for path in result_paths]
+    assert sum(in_march) == 2, result_paths
+    assert in_march == sorted(in_march, reverse=True), result_paths

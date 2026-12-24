@@ -12,12 +12,10 @@ Semantic/vector retrieval has been removed from the active tool pipeline.
 These values remain only as defaults for deprecated CLI/API parameters so
 old callers can pass `--semantic*` flags without breaking.
 
-ADR-003: FTS min_relevance=25
+ADR-003: FTS min_relevance=0
 ----------------------------
-BM25 relevance threshold (0-100 scale) for keyword results. Below 25, matches
-are typically fragment hits or stop-word contamination.
-
-This value ensures only meaningful keyword matches appear in results.
+Search never drops a match for its score (CHARTER §1.11); weak matches are
+ranked last. An explicit threshold from a caller still applies and is reported.
 
 ADR-004: Deprecated RRF min_score=0.008
 ---------------------------------------
@@ -44,60 +42,51 @@ This catches body-only keyword matches that might be missed by stale index.
 5 is low enough to avoid unnecessary scans, but high enough to catch
 legitimate low-recall scenarios.
 
-ADR-008: Score weights
-----------------------
-- L1 base score: 10 (presence indicator)
-- L2 base score: 30 (metadata match, must exceed FTS_MIN_RELEVANCE=25)
-- L3 base score: BM25 relevance (content match, highest)
-- Title match bonus: 10 (strong signal)
-- Abstract match bonus: 4 (moderate signal)
-- Tags match bonus: 1 (weak auxiliary signal)
-
-These ensure proper ordering: L3 > L2 > L1 for same-query scenarios.
-L2 base must exceed FTS_MIN_RELEVANCE so that L2-only results survive the
-non-hybrid merge_and_rank_results threshold (which uses FTS_MIN_RELEVANCE as floor).
+ADR-008: One ranking signal
+---------------------------
+Results are ordered by BM25 over all columns, with nothing added by hand. The
+former title/tag/location/entity/topic bonuses each repaired one ranking and
+disturbed another; BM25 with label weights (ADR-009) covers the same evidence.
 
 ADR-009: BM25 relevance formula
 -------------------------------
-BM25 scores are negative for highly relevant documents (standard BM25 behavior).
-We convert to 0-100 relevance using: relevance = max(0, min(100, 70 - bm25_score * 5))
+SQLite reports BM25 as a negative number, better matches further below zero.
+relevance = 100 * s / (s + 10) with s = -bm25 shows it on a 0-100 scale. The
+curve never saturates, so it keeps the BM25 order; 10 only places the middle of
+the scale and has no effect on ranking.
 
-- BM25 <= -5: relevance 95-100% (highly relevant)
-- BM25 = 0: relevance 70% (moderately relevant)
-- BM25 >= 5: relevance 30% (weakly relevant)
+Column weights: what the author (or their agent) chose as a label - title, tags,
+people, place, project - counts double; running text and the remaining metadata
+count once. Set by that reasoning, not fitted to a query set; on independently
+written questions weights of 1, 2 and 5 rank almost identically.
 
-ADR-010: Snippet length=32 tokens
----------------------------------
-FTS snippet uses 32 tokens context around match. This provides enough
-context to understand the match without overwhelming the UI.
+ADR-010: Snippet length=120 characters
+--------------------------------------
+Enough to recognise the entry; the window with the most different query words is
+shown. Built outside SQLite, whose ``snippet()`` slows down with the square of
+the number of hits.
 
 ADR-011: Tokenizer version for index freshness detection
 ---------------------------------------------------------
-A TOKENIZER_VERSION integer is stored alongside the FTS index. When the
-Chinese tokenizer (jieba) configuration changes, bumping this version
-triggers an automatic full rebuild so that index tokens stay consistent
-with query-time segmentation. The same applies when the stored form of the
-indexed text changes (v3: lossless body column, word boundaries as U+001F).
+A TOKENIZER_VERSION integer is stored alongside the FTS index. When the way
+text is cut into tokens or the stored form of the indexed text changes,
+bumping this version triggers an automatic full rebuild (v3: lossless body
+column, word boundaries as U+001F; v4: one token per Chinese character, so
+matching no longer depends on how a word segmenter cut the text).
 
-ADR-012: Entity hint ranking bonus=6
-------------------------------------
-When a query resolves to entity hints, results whose metadata people/tags fields
-contain one of the entity expansion terms receive a modest bonus.
+ADR-013: Query term cap=256
+---------------------------
+A pasted page would otherwise become thousands of alternatives. 256 distinct
+terms cover any question; beyond that the last terms are dropped and the
+coverage object says so (``query_too_long``). An entry containing the whole text
+is still found, because it contains the terms that were kept.
 
-This bonus should break ties among weak L2/L1 matches without overtaking strong
-L3 lexical evidence.
-
-ADR-013: High-frequency term min_relevance=50
----------------------------------------------
-Queries dominated by ubiquitous project terms like "Life Index" and "OpenClaw"
-produce many weak matches. For these terms, we apply a stricter default FTS
-relevance threshold while still allowing explicit `min_relevance` overrides.
-
-ADR-015: Tukey IQR fence for dynamic thresholds
-------------------------------------------------
-Dynamic thresholds use Tukey's IQR fence method instead of mean-1.5σ.
-IQR is more robust to outliers and small sample sizes than mean/stddev.
-The minimum sample size remains 8 — below this, the base threshold is used unchanged.
+ADR-016: Time in a question is evidence, not a filter
+-----------------------------------------------------
+"去年夏天游泳" may be answered by an entry of that summer, or by one written later
+that looks back on it. Entries of the named time gain half the strength of the
+best text match: enough to lead among similar matches, not enough to bury a much
+better one. Half is the neutral choice, not a fitted value.
 """
 
 # =============================================================================
@@ -127,7 +116,7 @@ SEMANTIC_WEIGHT_DEFAULT: float = 1.0
 # =============================================================================
 
 # ADR-003: Minimum BM25 relevance (0-100) for FTS results
-FTS_MIN_RELEVANCE: int = 25
+FTS_MIN_RELEVANCE: int = 0
 
 # Accepted no-op default retained for the deprecated fts_weight parameter.
 FTS_WEIGHT_DEFAULT: float = 1.0
@@ -147,56 +136,25 @@ FTS_FALLBACK_THRESHOLD: int = 5
 # any realistic journal corpus and never reached by the synthetic fixtures.
 FTS_MAX_RETRIEVAL_BOUND: int = 100_000
 
-# ADR-010: Snippet token count for FTS highlights
-FTS_SNIPPET_TOKENS: int = 32
+# Length of the passage shown per result, and how many hits of one term are
+# looked at to choose it.
+SNIPPET_CHARS: int = 120
+SNIPPET_MAX_HITS_PER_TERM: int = 50
 
-# ADR-013: stricter defaults for noisy project terms
-HIGH_FREQUENCY_TERMS: frozenset[str] = frozenset({"life index", "openclaw"})
-HIGH_FREQUENCY_MIN_RELEVANCE: int = 50
+# ADR-013: distinct terms one plain query may search for
+MAX_QUERY_TERMS: int = 256
 
 
 # =============================================================================
-# Ranking Score Constants
+# Ranking Constants
 # =============================================================================
 
-# ADR-008: Base scores for each layer
-SCORE_L1_BASE: int = 10  # Index presence
-# Metadata match (must exceed FTS_MIN_RELEVANCE=25 to survive non-hybrid merge threshold)
-SCORE_L2_BASE: int = 30
-# L3 uses BM25 relevance directly
+# ADR-016: an entry from the time the question names gains half the strength of
+# the best text match.
+TIME_MATCH_WEIGHT: float = 0.5
 
-# ADR-008: Match bonuses
-SCORE_TITLE_MATCH_BONUS: int = 10
-SCORE_TITLE_MATCH_BONUS_L2: int = 8  # Slightly lower for L2
-SCORE_ABSTRACT_MATCH_BONUS: int = 4
-SCORE_TAGS_MATCH_BONUS: int = 3
-SCORE_ENTITY_BONUS: int = 6
-
-# R2-A2C: Location metadata ranking bonus
-# When a query token matches metadata.location, the L2 candidate receives this
-# bonus. Value chosen so that location-only exact match (30+15=45) outranks
-# generic L2 title+abstract matches (30+8+4=42) in GQ64. Bounded: max L2 with
-# all bonuses (30+8+4+3+6+15=66) stays below L3 ceiling (BM25_RELEVANCE_BASE+10=80).
-SCORE_LOCATION_MATCH_BONUS: int = 15
-
-# ADR-016: Topic hint ranking boost (Phase 4 T4.2)
-# Conservative 1.1x multiplier applied to results whose topic matches search_plan.topic_hints.
-# Must not override large keyword score gaps — only breaks close ties.
-TOPIC_HINT_BOOST: float = 1.1
-
-# Minimum score for keyword metadata/index results.
-NON_RRF_MIN_SCORE: int = 10
-
-# R1-Prep: Enable structured metadata retrieval when search_plan provides
-# both date_range and topic_hints. This supplements the keyword pipeline
-# with pure metadata matches (no keyword filtering) to recall logs whose
-# body lacks query keywords but whose topic/date align with user intent.
+# Supplement a question that names a time with the entries of that time.
 STRUCTURED_RETRIEVAL_ENABLED: bool = True
-
-# Keyword-only path: added to raw score (0-100 scale). 50 lifts GQ53 L2 target
-# from base 30 to 80, but keyword L3 floor (~128) still keeps it outside top5.
-# Bonus is kept as a conservative safety margin; it does NOT guarantee top5.
-STRUCTURED_INTENT_MATCH_BONUS_KEYWORD: int = 50
 
 
 # =============================================================================
@@ -211,10 +169,14 @@ MAX_RESULTS_DEFAULT: int = 20
 # BM25 Relevance Conversion Constants
 # =============================================================================
 
-# ADR-009: BM25 to relevance conversion
-# relevance = max(0, min(100, int(BM25_RELEVANCE_BASE - bm25_score * BM25_RELEVANCE_MULTIPLIER)))
-BM25_RELEVANCE_BASE: int = 70
-BM25_RELEVANCE_MULTIPLIER: int = 5
+# ADR-009: relevance = 100 * s / (s + BM25_RELEVANCE_MIDPOINT), s = -bm25
+BM25_RELEVANCE_MIDPOINT: float = 10.0
+
+# ADR-009: BM25 weight of the author's own labels; every other column counts 1.
+FTS_LABEL_WEIGHT: float = 2.0
+
+# A match that starts inside a word ("art" in "start") ranks behind real words.
+FTS_MIDWORD_SCORE_FACTOR: float = 0.01
 
 
 # =============================================================================
@@ -223,12 +185,10 @@ BM25_RELEVANCE_MULTIPLIER: int = 5
 
 # ADR-011: Tokenizer version for index freshness detection
 # v1 = no segmentation (pre-jieba), v2 = jieba Chinese segmentation,
-# v3 = lossless body column (original characters + invisible word boundaries)
+# v3 = lossless body column (original characters + invisible word boundaries),
+# v4 = one token per Chinese character
 # When this value changes, index must be rebuilt automatically.
-TOKENIZER_VERSION: int = 3
-
-# First TOKENIZER_VERSION whose body column keeps the original text.
-FTS_LOSSLESS_TOKENIZER_VERSION: int = 3
+TOKENIZER_VERSION: int = 4
 
 # Invisible word boundary in the body column. FTS5 unicode61 treats this control
 # character as a token separator; removing it restores the original text.
@@ -236,28 +196,11 @@ FTS_WORD_BOUNDARY: str = "\x1f"
 
 
 # =============================================================================
-# Confidence Thresholds (migrated from confidence.py)
+# Confidence label
 # =============================================================================
 
-# Confidence classification thresholds for search results.
-# Migrated from confidence.py bare literals per CHARTER §4.3 compliance.
-CONFIDENCE_HIGH_FTS: float = 70
-CONFIDENCE_HIGH_SEMANTIC: float = 55
-CONFIDENCE_HIGH_RRF: float = 0.018
-CONFIDENCE_MEDIUM_FTS: float = 50
-CONFIDENCE_MEDIUM_SEMANTIC: float = 45
-CONFIDENCE_MEDIUM_RRF: float = 0.010
-
-
-# =============================================================================
-# Title Promotion Constants (migrated from title_promotion.py)
-# =============================================================================
-
-# Title hard promotion: post-rank multiplier for title-matching results.
-# Migrated from title_promotion.py per CHARTER §4.3 compliance.
-TITLE_PROMOTION_MULTIPLIER: float = 1.5
-TITLE_PROMOTION_COVERAGE_THRESHOLD: float = 0.60
-TITLE_PROMOTION_MIN_QUERY_CHARS: int = 3
+# An entry holding at least half of the words asked for is a "medium" match.
+CONFIDENCE_MIN_TERM_SHARE: float = 0.5
 
 
 # =============================================================================
@@ -270,15 +213,6 @@ L3_TITLE_MATCH_BONUS: int = 40
 L3_BODY_MATCH_PER_HIT: int = 10
 L3_MAX_FALLBACK_SCORE: int = 80
 L3_MIN_FALLBACK_RELEVANCE: int = 15
-
-
-# =============================================================================
-# Keyword Pipeline Constants (migrated from keyword_pipeline.py)
-# =============================================================================
-
-# Token hit ratio for minimum required hits calculation.
-# Migrated from keyword_pipeline.py per CHARTER §4.3 compliance.
-KEYWORD_TOKEN_HIT_RATIO: float = 0.4
 
 
 # =============================================================================
@@ -565,47 +499,28 @@ __all__ = [
     "FTS_WEIGHT_DEFAULT",
     "FTS_LIMIT",
     "FTS_FALLBACK_THRESHOLD",
-    "FTS_SNIPPET_TOKENS",
-    "HIGH_FREQUENCY_TERMS",
-    "HIGH_FREQUENCY_MIN_RELEVANCE",
-    # Scoring
-    "SCORE_L1_BASE",
-    "SCORE_L2_BASE",
-    "SCORE_TITLE_MATCH_BONUS",
-    "SCORE_TITLE_MATCH_BONUS_L2",
-    "SCORE_ABSTRACT_MATCH_BONUS",
-    "SCORE_TAGS_MATCH_BONUS",
-    "SCORE_ENTITY_BONUS",
-    "SCORE_LOCATION_MATCH_BONUS",
-    "TOPIC_HINT_BOOST",
-    "NON_RRF_MIN_SCORE",
+    "SNIPPET_CHARS",
+    "SNIPPET_MAX_HITS_PER_TERM",
+    "MAX_QUERY_TERMS",
+    # Ranking
+    "TIME_MATCH_WEIGHT",
+    "STRUCTURED_RETRIEVAL_ENABLED",
     # Limits
     "MAX_RESULTS_DEFAULT",
     # BM25
-    "BM25_RELEVANCE_BASE",
-    "BM25_RELEVANCE_MULTIPLIER",
+    "BM25_RELEVANCE_MIDPOINT",
+    "FTS_LABEL_WEIGHT",
+    "FTS_MIDWORD_SCORE_FACTOR",
     # Tokenizer
     "TOKENIZER_VERSION",
-    "FTS_LOSSLESS_TOKENIZER_VERSION",
     "FTS_WORD_BOUNDARY",
-    # Confidence Thresholds
-    "CONFIDENCE_HIGH_FTS",
-    "CONFIDENCE_HIGH_SEMANTIC",
-    "CONFIDENCE_HIGH_RRF",
-    "CONFIDENCE_MEDIUM_FTS",
-    "CONFIDENCE_MEDIUM_SEMANTIC",
-    "CONFIDENCE_MEDIUM_RRF",
-    # Title Promotion
-    "TITLE_PROMOTION_MULTIPLIER",
-    "TITLE_PROMOTION_COVERAGE_THRESHOLD",
-    "TITLE_PROMOTION_MIN_QUERY_CHARS",
+    # Confidence label
+    "CONFIDENCE_MIN_TERM_SHARE",
     # L3 Fallback Scoring
     "L3_TITLE_MATCH_BONUS",
     "L3_BODY_MATCH_PER_HIT",
     "L3_MAX_FALLBACK_SCORE",
     "L3_MIN_FALLBACK_RELEVANCE",
-    # Keyword Pipeline
-    "KEYWORD_TOKEN_HIT_RATIO",
     # Orchestrator
     "ORCHESTRATOR_MAX_CANDIDATES",
     # Fuzzy Typo Correction
@@ -613,13 +528,6 @@ __all__ = [
     "FUZZY_TYPO_RATIO_THRESHOLD",
     "FUZZY_TYPO_LEN_DIFF_MAX",
     "NOISE_GATE_TYPO_NEAR_LOW",
-    # Structured Metadata Retrieval (R1-Prep)
-    # When search_plan has both date_range and topic_hints, supplement
-    # keyword pipeline with pure metadata matches to recall logs whose
-    # body lacks query keywords but whose topic/date match the intent.
-    "STRUCTURED_RETRIEVAL_ENABLED",
-    # R1-safe-bonus: conservative structured-intent boost (does not guarantee top5)
-    "STRUCTURED_INTENT_MATCH_BONUS_KEYWORD",
     # Source-tier ranking boost (gbrain absorption Phase B)
     "SOURCE_TIER_WEIGHTS",
     # Related-entry candidate scoring (Slice 2, day-digest logical links)

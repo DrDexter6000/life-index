@@ -174,27 +174,12 @@ def perf_search_env(tmp_path: Path):
 
 
 def _run_production_fts_query(query: str) -> list[dict[str, object]]:
-    """Execute the real normalize → segment → FTS query flow used in production."""
-    import tools.lib.chinese_tokenizer as chinese_tokenizer
+    """Execute the plain-query flow used in production: terms, expression, index."""
+    from tools.lib.chinese_tokenizer import normalize_query
     from tools.lib.search_index import search_fts
-    from tools.search_journals.keyword_pipeline import (
-        _build_fts_queries,
-        _segment_query_for_fts,
-    )
+    from tools.search_journals.query_terms import build_plain_query
 
-    normalize_query = getattr(chinese_tokenizer, "normalize_query")
-    normalized = normalize_query(query)
-    segmented_query, was_segmented = _segment_query_for_fts(normalized)
-    fts_query, fallback_query = _build_fts_queries(segmented_query, was_segmented=was_segmented)
-
-    results = search_fts(fts_query)
-    if fallback_query and len(results) < 3:
-        results = results + [
-            item
-            for item in search_fts(fallback_query)
-            if item["path"] not in {existing["path"] for existing in results}
-        ]
-    return results
+    return search_fts(build_plain_query(normalize_query(query))[0], limit=0, min_relevance=0)
 
 
 class TestSearchPerformanceRegression:

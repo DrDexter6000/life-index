@@ -148,8 +148,14 @@ def build_journal_path_fields(
 
     rel_path = safe_relative_path(path_obj, user_data_dir)
 
+    # Same prefix rule as ``safe_relative_path``: this runs for every result.
+    prefix = str(journals_dir).rstrip(os.sep) + os.sep
+    path_str = str(path_obj)
     try:
-        journal_route_path = _normalize_slashes(path_obj.relative_to(journals_dir))
+        if path_str.startswith(prefix):
+            journal_route_path = _normalize_slashes(path_str[len(prefix) :])
+        else:
+            journal_route_path = _normalize_slashes(path_obj.relative_to(journals_dir))
     except ValueError:
         if rel_path.startswith("Journals/"):
             journal_route_path = rel_path[len("Journals/") :]

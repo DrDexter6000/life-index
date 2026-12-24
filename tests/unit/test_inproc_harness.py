@@ -99,7 +99,6 @@ class TestInprocHarnessStructure:
                 "final_score",
                 "relevance_score",
                 "source",
-                "title_promoted",
             ]
             for field in required_fields:
                 assert field in r, f"Missing field: {field}"

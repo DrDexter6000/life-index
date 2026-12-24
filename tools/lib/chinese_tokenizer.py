@@ -18,7 +18,6 @@ Design Decisions (Round 8 Phase 1):
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import importlib
 import itertools
 import logging
@@ -37,7 +36,6 @@ from .search_constants import FTS_WORD_BOUNDARY
 _jieba_initialized = False
 _jieba_module: Any | None = None
 _entity_dict_loaded: bool = False
-_entity_dict_hash: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -262,6 +260,12 @@ def _extract_entity_names(graph_path: Path) -> list[str]:
     return names
 
 
+def suggest_words(text: str) -> list[str]:
+    """Words jieba sees in ``text`` (long words also give their parts)."""
+    load_entity_dict()
+    return list(_ensure_jieba_initialized().cut_for_search(text))
+
+
 def load_entity_dict(graph_path: Path | None = None) -> None:
     """Load entity names from entity_graph.yaml into jieba's user dictionary.
 
@@ -271,7 +275,7 @@ def load_entity_dict(graph_path: Path | None = None) -> None:
     Args:
         graph_path: Path to entity_graph.yaml. If None, uses default location.
     """
-    global _entity_dict_loaded, _entity_dict_hash
+    global _entity_dict_loaded
 
     if _entity_dict_loaded:
         return
@@ -285,7 +289,6 @@ def load_entity_dict(graph_path: Path | None = None) -> None:
 
     if not names:
         _entity_dict_loaded = True
-        _entity_dict_hash = ""
         return
 
     # Write names to a temp file in jieba userdict format: word [freq] [tag]
@@ -306,22 +309,7 @@ def load_entity_dict(graph_path: Path | None = None) -> None:
         if tmp_path:
             Path(tmp_path).unlink(missing_ok=True)
 
-    # B-11: MD5 used for content hashing only, not security
-    _entity_dict_hash = hashlib.md5(
-        "\n".join(sorted(names)).encode(), usedforsecurity=False
-    ).hexdigest()[:12]
     _entity_dict_loaded = True
-
-
-def get_dict_hash(graph_path: Path | None = None) -> str:
-    """Return the hash of the currently loaded entity dictionary.
-
-    Used by index_meta (T1.4) to detect when entity names have changed
-    and trigger a rebuild.
-    """
-    if not _entity_dict_loaded:
-        load_entity_dict(graph_path)
-    return _entity_dict_hash
 
 
 def _segment_cjk_text(text: str, mode: str) -> list[str]:
@@ -427,15 +415,14 @@ def segment_for_fts_lossless(text: str) -> str:
     """Segment text for the FTS body column without losing a character.
 
     Unlike :func:`segment_for_fts`, every character of ``text`` is kept as
-    written (punctuation, spaces, newlines). jieba word boundaries, and the
-    CJK/non-CJK transitions that would otherwise fuse two tokens, are marked
-    with the invisible ``FTS_WORD_BOUNDARY``; removing it returns ``text``.
-    CJK runs are cut exactly as in index mode, so the tokens stay the same.
+    written (punctuation, spaces, newlines). Every Chinese character becomes
+    its own token: characters, and the CJK/non-CJK transitions that would
+    otherwise fuse two tokens, are separated by the invisible
+    ``FTS_WORD_BOUNDARY``; removing it returns ``text``. No word segmenter is
+    involved, so no way of cutting a sentence can hide a match.
     """
     if not text:
         return ""
-
-    load_entity_dict()
 
     pieces: list[str] = []
     for run_is_cjk, run in itertools.groupby(text, key=is_cjk):
@@ -443,7 +430,7 @@ def segment_for_fts_lossless(text: str) -> str:
         if pieces and _needs_word_boundary(pieces[-1][-1], segment[0]):
             pieces.append(FTS_WORD_BOUNDARY)
         if run_is_cjk:
-            segment = FTS_WORD_BOUNDARY.join(_ensure_jieba_initialized().cut(segment))
+            segment = FTS_WORD_BOUNDARY.join(segment)
         pieces.append(segment)
 
     return "".join(pieces)
@@ -451,11 +438,10 @@ def segment_for_fts_lossless(text: str) -> str:
 
 def reset_tokenizer_state() -> None:
     """Reset internal state for testing purposes."""
-    global _jieba_initialized, _jieba_module, _entity_dict_loaded, _entity_dict_hash
+    global _jieba_initialized, _jieba_module, _entity_dict_loaded
     _jieba_initialized = False
     _jieba_module = None
     _entity_dict_loaded = False
-    _entity_dict_hash = ""
 
 
 def _is_cjk_script_char(char: str) -> bool:
@@ -538,7 +524,6 @@ __all__ = [
     "segment_for_fts_lossless",
     "_process_text",
     "load_entity_dict",
-    "get_dict_hash",
     "CHINESE_STOP_WORDS",
     "reset_tokenizer_state",
     "count_cjk_words",

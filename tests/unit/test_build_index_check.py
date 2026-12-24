@@ -55,7 +55,6 @@ def _create_fts_db(index_dir: Path, paths: list[str]) -> Path:
         )
     """)
     # Current version keys: an old/missing meta still triggers a rebuild.
-    from tools.lib.chinese_tokenizer import get_dict_hash
     from tools.lib.search_constants import TOKENIZER_VERSION
     from tools.lib.search_index import FTS_SCHEMA_VERSION
 
@@ -63,7 +62,6 @@ def _create_fts_db(index_dir: Path, paths: list[str]) -> Path:
     for key, value in (
         ("tokenizer_version", str(TOKENIZER_VERSION)),
         ("schema_version", str(FTS_SCHEMA_VERSION)),
-        ("dict_hash", get_dict_hash(index_dir.parent / "entity_graph.yaml")),
     ):
         conn.execute("INSERT OR REPLACE INTO index_meta (key, value) VALUES (?, ?)", (key, value))
     # Create FTS virtual table so get_fts_count() can query it

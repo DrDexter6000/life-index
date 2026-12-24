@@ -1002,17 +1002,13 @@ class TestEntityExpansionBudgeting:
         from tools.lib.fts_search import MAX_FTS_MATCH_QUERY_CHARS, MAX_FTS_MATCH_QUERY_TOKENS
         from tools.search_journals.core import expand_query_with_entity_graph
 
+        size = MAX_FTS_MATCH_QUERY_CHARS * 3 // 10  # three of the four names fit
         graph = [
             {
                 "id": "long-budget",
                 "type": "project",
                 "primary_name": "LongBudget",
-                "aliases": [
-                    "A" * 320 + "one",
-                    "B" * 320 + "two",
-                    "C" * 320 + "three",
-                    "D" * 320 + "four",
-                ],
+                "aliases": [letter * size for letter in "ABCD"],
                 "attributes": {},
                 "relationships": [],
             }
@@ -1025,6 +1021,6 @@ class TestEntityExpansionBudgeting:
         assert _parentheses_balanced(expanded)
         assert "LongBudget" in expanded
         assert "needle" in expanded
-        assert "A" * 320 in expanded
-        assert "D" * 320 not in expanded
+        assert "A" * size in expanded
+        assert "D" * size not in expanded
         assert expanded.count('"') % 2 == 0

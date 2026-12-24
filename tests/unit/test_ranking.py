@@ -1,420 +1,114 @@
-#!/usr/bin/env python3
-"""
-Unit tests for tools/search_journals/ranking.py
+"""Ranking: text strength (BM25) decides; a named time adds evidence; nothing is dropped."""
 
-Tests cover:
-- merge_and_rank_results function
-- Score calculation and normalization
-- Tier-based ranking
-- FTS keyword result merging
-"""
-
-import pytest
+from tools.lib.search_constants import BM25_RELEVANCE_MIDPOINT, TIME_MATCH_WEIGHT
+from tools.search_journals.ranking import merge_and_rank_results
 
 
-class TestMergeAndRankResults:
-    """Tests for merge_and_rank_results function"""
+def _text(name: str, relevance: float, **fields) -> dict:
+    return {"path": name, "title": name, "relevance": relevance, **fields}
 
-    def test_empty_results(self):
-        """Test with empty input lists"""
-        from tools.search_journals.ranking import merge_and_rank_results
 
-        results = merge_and_rank_results([], [], [], query="test")
+def _meta(name: str, **fields) -> dict:
+    return {"path": name, "title": name, "metadata": {}, **fields}
 
-        assert results == []
 
-    def test_l3_results_priority(self):
-        """Test L3 results have highest priority"""
-        from tools.search_journals.ranking import merge_and_rank_results
+def _paths(rows: list[dict]) -> list[str]:
+    return [row["path"] for row in rows]
 
-        l1 = [{"path": "/test/doc.md", "title": "Doc"}]
-        l2 = [{"path": "/test/doc.md", "title": "Doc"}]
-        l3 = [{"path": "/test/doc.md", "title": "Doc", "relevance": 85}]
 
-        results = merge_and_rank_results(l1, l2, l3, query="test")
+def test_empty_results() -> None:
+    assert merge_and_rank_results([], [], [], query="test") == []
 
-        # L3 should be highest tier
-        assert len(results) == 1
-        assert results[0]["relevance_score"] >= 85
 
-    def test_l3_title_match_bonus(self):
-        """Test L3 results get bonus for title match"""
-        from tools.search_journals.ranking import merge_and_rank_results
+def test_text_matches_are_ordered_by_strength_whatever_the_metadata_says() -> None:
+    rows = merge_and_rank_results(
+        [],
+        [_meta("b.md", title="test", metadata={"abstract": "test", "tags": ["test"]})],
+        [_text("a.md", 60), _text("b.md", 40), _text("c.md", 80)],
+        query="test",
+    )
 
-        l3 = [
-            {
-                "path": "/test/doc.md",
-                "title": "Doc",
-                "relevance": 50,
-                "title_match": True,
-            }
+    assert _paths(rows) == ["c.md", "a.md", "b.md"]
+    assert [row["search_rank"] for row in rows] == [1, 2, 3]
+    assert [row["final_score"] for row in rows] == [80.0, 60.0, 40.0]
+
+
+def test_rows_without_a_text_match_follow_and_are_kept() -> None:
+    rows = merge_and_rank_results(
+        [{"path": "index.md", "date": "2026-03-14"}],
+        [_meta("meta.md")],
+        [_text("weak.md", 0.01)],
+        query="test",
+    )
+
+    assert _paths(rows) == ["weak.md", "meta.md", "index.md"]
+    assert [row["source"] for row in rows] == ["fts", "none", "none"]
+    assert [row["confidence"] for row in rows] == ["high", "low", "low"]
+
+
+def test_one_entry_seen_by_several_layers_is_one_row() -> None:
+    rows = merge_and_rank_results(
+        [{"path": "a.md"}], [_meta("a.md")], [_text("a.md", 50, snippet="x")], query="test"
+    )
+
+    assert len(rows) == 1
+    assert rows[0]["snippet"] == "x"
+
+
+def test_equal_rows_are_ordered_by_path_so_pages_never_overlap() -> None:
+    names = ["c.md", "a.md", "b.md"]
+    expected = sorted(names)
+
+    assert _paths(merge_and_rank_results([], [_meta(n) for n in names], [])) == expected
+    assert _paths(merge_and_rank_results([], [], [_text(n, 50) for n in names])) == expected
+
+
+def test_a_large_result_set_is_returned_whole() -> None:
+    rows = merge_and_rank_results([], [], [_text(f"{i:03d}.md", 90 - i / 10) for i in range(300)])
+
+    assert len(rows) == 300
+
+
+def test_only_an_explicit_threshold_drops_rows() -> None:
+    texts = [_text("strong.md", 90), _text("weak.md", 5)]
+
+    assert len(merge_and_rank_results([], [], texts)) == 2
+    assert _paths(merge_and_rank_results([], [], texts, min_score=25)) == ["strong.md"]
+
+
+class TestNamedTime:
+    MARCH = {"since": "2026-03-01", "until": "2026-03-31"}
+
+    def test_it_lifts_entries_of_that_time_among_similar_matches(self) -> None:
+        texts = [
+            _text("april.md", 50, date="2026-04-02"),
+            _text("march.md", 45, date="2026-03-31T23:00:00"),
         ]
 
-        results = merge_and_rank_results([], [], l3, query="test")
+        assert _paths(merge_and_rank_results([], [], texts)) == ["april.md", "march.md"]
+        rows = merge_and_rank_results([], [], texts, date_range=self.MARCH)
+        assert _paths(rows) == ["march.md", "april.md"]
 
-        # Should get 10 point bonus: 50 + 10 = 60
-        assert results[0]["relevance_score"] == 60
-
-    def test_l2_results_added(self):
-        """Test L2 results are added when not in L3"""
-        from tools.search_journals.ranking import merge_and_rank_results
-
-        l2 = [{"path": "/test/l2.md", "title": "L2 Doc", "metadata": {}}]
-
-        results = merge_and_rank_results([], l2, [], query=None, min_score=0)
-
-        assert len(results) == 1
-        assert results[0]["path"] == "/test/l2.md"
-
-    def test_l2_title_match_scoring(self):
-        """Test L2 results scoring with title match"""
-        from tools.search_journals.ranking import merge_and_rank_results
-
-        l2 = [{"path": "/test/doc.md", "title": "test document", "metadata": {}}]
-
-        results = merge_and_rank_results([], l2, [], query="test", min_score=0)
-
-        # Base 30 + title match 8 = 38
-        assert results[0]["relevance_score"] == 38
-
-    def test_l2_abstract_match_scoring(self):
-        """Test L2 results scoring with abstract match"""
-        from tools.search_journals.ranking import merge_and_rank_results
-
-        l2 = [
-            {
-                "path": "/test/doc.md",
-                "title": "Doc",
-                "metadata": {"abstract": "test abstract"},
-            }
+    def test_it_does_not_bury_a_much_better_match(self) -> None:
+        texts = [
+            _text("later.md", 80, date="2026-06-01"),
+            _text("march.md", 20, date="2026-03-02"),
         ]
 
-        results = merge_and_rank_results([], l2, [], query="test", min_score=0)
+        rows = merge_and_rank_results([], [], texts, date_range=self.MARCH)
 
-        # Base 30 + abstract match 4 = 34
-        assert results[0]["relevance_score"] == 34
+        assert _paths(rows) == ["later.md", "march.md"]
 
-    def test_l2_abstract_only_match_does_not_clear_default_threshold(self):
-        """With tiered thresholds, L2 abstract-only survives (NON_RRF_MIN_SCORE=10 <= 34)."""
-        from tools.search_journals.ranking import merge_and_rank_results
-
-        l2 = [
-            {
-                "path": "/test/doc.md",
-                "title": "Doc",
-                "metadata": {"abstract": "test abstract"},
-            }
-        ]
-
-        results = merge_and_rank_results([], l2, [], query="test")
-
-        # L2 uses NON_RRF_MIN_SCORE (=10) not FTS_MIN_RELEVANCE (=25).
-        # Base 30 + abstract 4 = 34 > 10, so it passes the tiered threshold.
-        assert len(results) == 1
-        assert results[0]["relevance_score"] == 34
-
-    def test_l2_tags_match_scoring(self):
-        """Test L2 results scoring with tags match"""
-        from tools.search_journals.ranking import merge_and_rank_results
-
-        l2 = [
-            {
-                "path": "/test/doc.md",
-                "title": "Doc",
-                "metadata": {"tags": ["test", "python"]},
-            }
-        ]
-
-        results = merge_and_rank_results([], l2, [], query="test", min_score=0)
-
-        # Base 30 + tags match 3 = 33
-        assert results[0]["relevance_score"] == 33
-
-    def test_l2_combined_scoring(self):
-        """Test L2 results with multiple matches"""
-        from tools.search_journals.ranking import merge_and_rank_results
-
-        l2 = [
-            {
-                "path": "/test/doc.md",
-                "title": "test",
-                "metadata": {"abstract": "test abstract", "tags": ["test"]},
-            }
-        ]
-
-        results = merge_and_rank_results([], l2, [], query="test", min_score=0)
-
-        # Base 30 + title 8 + abstract 4 + tags 3 = 45
-        assert results[0]["relevance_score"] == 45
-
-    def test_l1_results_added(self):
-        """Test L1 results are added when not in L2/L3"""
-        from tools.search_journals.ranking import merge_and_rank_results
-
-        l1 = [{"path": "/test/l1.md", "date": "2026-03-14"}]
-
-        results = merge_and_rank_results(l1, [], [], query="test", min_score=0)
-
-        assert len(results) == 1
-        assert results[0]["path"] == "/test/l1.md"
-        assert results[0]["relevance_score"] == 10
-
-    def test_results_sorted_by_score(self):
-        """Test results are sorted by relevance score"""
-        from tools.search_journals.ranking import merge_and_rank_results
-
-        l3_high = [{"path": "/test/high.md", "title": "High", "relevance": 90}]
-        l3_low = [{"path": "/test/low.md", "title": "Low", "relevance": 30}]
-
-        results = merge_and_rank_results([], [], l3_high + l3_low, query="test")
-
-        assert results[0]["path"] == "/test/high.md"
-        assert results[1]["path"] == "/test/low.md"
-
-    def test_search_rank_added(self):
-        """Test search_rank field is added to results"""
-        from tools.search_journals.ranking import merge_and_rank_results
-
-        l3 = [{"path": "/test/doc.md", "title": "Doc", "relevance": 50}]
-
-        results = merge_and_rank_results([], [], l3, query="test")
-
-        assert "search_rank" in results[0]
-        assert results[0]["search_rank"] == 1
-
-    def test_multiple_l3_results(self):
-        """Test multiple L3 results are handled correctly"""
-        from tools.search_journals.ranking import merge_and_rank_results
-
-        l3 = [
-            {"path": "/test/1.md", "title": "Doc1", "relevance": 80},
-            {"path": "/test/2.md", "title": "Doc2", "relevance": 60},
-            {"path": "/test/3.md", "title": "Doc3", "relevance": 70},
-        ]
-
-        results = merge_and_rank_results([], [], l3, query="test")
-
-        assert len(results) == 3
-        assert results[0]["path"] == "/test/1.md"  # Highest relevance
-        assert results[1]["path"] == "/test/3.md"  # Second highest
-        assert results[2]["path"] == "/test/2.md"  # Lowest
-
-    def test_no_query_scoring(self):
-        """Test scoring without query parameter"""
-        from tools.search_journals.ranking import merge_and_rank_results
-
-        l2 = [{"path": "/test/doc.md", "title": "Doc", "metadata": {}}]
-
-        results = merge_and_rank_results([], l2, [], query=None, min_score=0)
-
-        # Should use base score 30 without query matching
-        assert results[0]["relevance_score"] == 30
-
-
-class TestTierPriority:
-    """Tests for tier-based priority"""
-
-    def test_tier_ordering(self):
-        """Test tier ordering: L3 > L2 > L1"""
-        from tools.search_journals.ranking import merge_and_rank_results
-
-        l1 = [{"path": "/test/doc.md", "date": "2026-03-14"}]
-        l2 = [{"path": "/test/doc.md", "title": "Doc", "metadata": {}}]
-        l3 = [{"path": "/test/doc.md", "title": "Doc", "relevance": 15}]  # Low but in L3
-
-        results = merge_and_rank_results(l1, l2, l3, query="test", min_score=0)
-
-        # L3 result should be first even with lower score
-        assert len(results) == 1
-        assert results[0]["path"] == "/test/doc.md"
-
-
-class TestResultFields:
-    """Tests for result fields"""
-
-    def test_result_data_copied(self):
-        """Test original data is copied to result"""
-        from tools.search_journals.ranking import merge_and_rank_results
-
-        l3 = [{"path": "/test/doc.md", "title": "Original Title", "relevance": 50}]
-
-        results = merge_and_rank_results([], [], l3, query="test")
-
-        assert results[0]["title"] == "Original Title"
-        assert results[0]["path"] == "/test/doc.md"
-
-
-class TestRankingConstantInvariants:
-    """Task 0.8: Guard critical ranking constant relationships.
-
-    These tests ensure that the mathematical relationships between ranking
-    constants remain valid. If any constant changes, these tests will catch
-    unintended side effects before they reach production.
-    """
-
-    def test_l2_base_exceeds_fts_min_relevance(self):
-        """SCORE_L2_BASE must exceed FTS_MIN_RELEVANCE.
-
-        L2-only results must survive the non-hybrid merge threshold (which uses
-        FTS_MIN_RELEVANCE as floor). If L2 base drops below FTS threshold, all
-        L2 results would be silently filtered.
-        """
-        from tools.lib.search_constants import FTS_MIN_RELEVANCE, SCORE_L2_BASE
-
-        assert (
-            SCORE_L2_BASE > FTS_MIN_RELEVANCE
-        ), f"SCORE_L2_BASE ({SCORE_L2_BASE}) must exceed FTS_MIN_RELEVANCE ({FTS_MIN_RELEVANCE})"
-
-    def test_l1_base_exceeds_non_rrf_min(self):
-        """SCORE_L1_BASE must meet or exceed NON_RRF_MIN_SCORE.
-
-        L1 results use NON_RRF_MIN_SCORE as threshold. If L1 base drops below
-        this, all L1 results would be filtered.
-        """
-        from tools.lib.search_constants import NON_RRF_MIN_SCORE, SCORE_L1_BASE
-
-        assert (
-            SCORE_L1_BASE >= NON_RRF_MIN_SCORE
-        ), f"SCORE_L1_BASE ({SCORE_L1_BASE}) must >= NON_RRF_MIN_SCORE ({NON_RRF_MIN_SCORE})"
-
-    def test_high_freq_threshold_stricter_than_normal(self):
-        """HIGH_FREQUENCY_MIN_RELEVANCE must be stricter than FTS_MIN_RELEVANCE."""
-        from tools.lib.search_constants import (
-            FTS_MIN_RELEVANCE,
-            HIGH_FREQUENCY_MIN_RELEVANCE,
-        )
-
-        assert HIGH_FREQUENCY_MIN_RELEVANCE > FTS_MIN_RELEVANCE, (
-            f"HIGH_FREQUENCY_MIN_RELEVANCE ({HIGH_FREQUENCY_MIN_RELEVANCE}) "
-            f"must exceed FTS_MIN_RELEVANCE ({FTS_MIN_RELEVANCE})"
-        )
-
-    def test_entity_bonus_does_not_double_l2_score(self):
-        """Entity bonus should not more than double L2 base score."""
-        from tools.lib.search_constants import SCORE_ENTITY_BONUS, SCORE_L2_BASE
-
-        assert SCORE_ENTITY_BONUS < SCORE_L2_BASE, (
-            f"SCORE_ENTITY_BONUS ({SCORE_ENTITY_BONUS}) should be less than "
-            f"SCORE_L2_BASE ({SCORE_L2_BASE}) to avoid distorting L2 ranking"
-        )
-
-    def test_l2_with_all_bonuses_still_below_l3_ceil(self):
-        """L2 with all bonuses applied should not exceed a strong L3 match.
-
-        This ensures L3 (FTS content) results are never outranked by L2
-        (metadata-only) results, even when L2 has all possible bonuses.
-        """
-        from tools.lib.search_constants import (
-            SCORE_L2_BASE,
-            SCORE_TITLE_MATCH_BONUS_L2,
-            SCORE_ABSTRACT_MATCH_BONUS,
-            SCORE_TAGS_MATCH_BONUS,
-            SCORE_ENTITY_BONUS,
-            SCORE_LOCATION_MATCH_BONUS,
-            BM25_RELEVANCE_BASE,
-        )
-
-        max_l2 = (
-            SCORE_L2_BASE
-            + SCORE_TITLE_MATCH_BONUS_L2
-            + SCORE_ABSTRACT_MATCH_BONUS
-            + SCORE_TAGS_MATCH_BONUS
-            + SCORE_ENTITY_BONUS
-            + SCORE_LOCATION_MATCH_BONUS
-        )
-        # A typical strong L3 match has BM25 relevance around BM25_RELEVANCE_BASE (70)
-        # We allow max_l2 to be at most comparable to a strong L3, not exceed it
-        assert max_l2 < BM25_RELEVANCE_BASE + 10, (
-            f"Max L2 score ({max_l2}) should not far exceed "
-            f"BM25_RELEVANCE_BASE ({BM25_RELEVANCE_BASE})"
-        )
-
-
-class TestLocationMetadataRankingBonus:
-    """R2-A2C: L2 location metadata ranking bonus tests.
-
-    When a query token matches a candidate's metadata.location field, the
-    candidate should receive a bonus sufficient to rank above otherwise-equal
-    L2 candidates that only match weaker signals (e.g. common character in title).
-    """
-
-    def test_l2_location_match_ranks_above_title_match(self):
-        """L2 with location match should outrank L2 with only title match."""
-        from tools.search_journals.ranking import merge_and_rank_results
-        from tools.lib.search_constants import (
-            SCORE_L2_BASE,
-            SCORE_LOCATION_MATCH_BONUS,
-            SCORE_TITLE_MATCH_BONUS_L2,
-        )
-
-        l2_location_match = [
-            {
-                "path": "/test/location.md",
-                "title": "unrelated title",
-                "metadata": {"location": "Chongqing, China"},
-            }
-        ]
-        l2_title_match = [
-            {
-                "path": "/test/title.md",
-                "title": "Chongqing travel note",
-                "metadata": {},
-            }
-        ]
-
-        results = merge_and_rank_results(
+    def test_entries_known_only_by_their_time_get_that_evidence_alone(self) -> None:
+        rows = merge_and_rank_results(
             [],
-            l2_location_match + l2_title_match,
-            [],
-            query="Chongqing",
-            min_score=0,
+            [_meta("march.md", date="2026-03-02"), _meta("may.md", date="2026-05-02")],
+            [_text("later.md", 50, date="2026-06-01")],
+            date_range=self.MARCH,
         )
 
-        assert len(results) == 2
-        assert results[0]["path"] == "/test/location.md"
-        assert results[1]["path"] == "/test/title.md"
-        assert results[0]["relevance_score"] == SCORE_L2_BASE + SCORE_LOCATION_MATCH_BONUS
-        assert results[1]["relevance_score"] == SCORE_L2_BASE + SCORE_TITLE_MATCH_BONUS_L2
-
-    def test_l2_location_non_match_no_bonus(self):
-        """L2 candidate without location match should NOT receive location bonus."""
-        from tools.search_journals.ranking import merge_and_rank_results
-        from tools.lib.search_constants import SCORE_L2_BASE
-
-        l2 = [
-            {
-                "path": "/test/no-location.md",
-                "title": "unrelated",
-                "metadata": {"location": "Beijing, China"},
-            }
-        ]
-
-        results = merge_and_rank_results([], l2, [], query="Chongqing", min_score=0)
-
-        assert len(results) == 1
-        assert results[0]["relevance_score"] == SCORE_L2_BASE
-
-    def test_l2_location_bonus_multitoken_query(self):
-        """Location bonus is applied once for multi-token query matches."""
-        from tools.search_journals.ranking import merge_and_rank_results
-        from tools.lib.search_constants import (
-            SCORE_L2_BASE,
-            SCORE_LOCATION_MATCH_BONUS,
-        )
-
-        l2 = [
-            {
-                "path": "/test/location.md",
-                "title": "unrelated",
-                "metadata": {"location": "Chongqing, China"},
-            }
-        ]
-
-        results = merge_and_rank_results([], l2, [], query="Chongqing China", min_score=0)
-
-        assert len(results) == 1
-        assert results[0]["relevance_score"] == SCORE_L2_BASE + SCORE_LOCATION_MATCH_BONUS
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
+        assert _paths(rows) == ["later.md", "march.md", "may.md"]
+        evidence = TIME_MATCH_WEIGHT * BM25_RELEVANCE_MIDPOINT
+        expected = 100 * evidence / (evidence + BM25_RELEVANCE_MIDPOINT)
+        assert rows[1]["final_score"] == round(expected, 4)
+        assert rows[2]["final_score"] == 0

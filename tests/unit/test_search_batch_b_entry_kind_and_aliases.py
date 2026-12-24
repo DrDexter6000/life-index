@@ -252,8 +252,7 @@ def test_temporal_topic_query_people_augment_never_expands_candidates(sandbox: P
         l2_results,
         candidate_paths,
         plan,
-        "2026-03-01",
-        "2026-03-31",
+        {"since": "2026-03-01", "until": "2026-03-31"},
         result,
         use_metadata_cache=False,
     )
@@ -265,7 +264,7 @@ def test_temporal_topic_query_people_augment_never_expands_candidates(sandbox: P
         _norm(Path(p)) for p in added
     }
 
-    # Full hierarchical search with a temporal + topic query and --people 苏晴.
+    # Full hierarchical search with explicit dates and --people 苏晴.
     captured: dict[str, object] = {}
     real_pipeline = core_module.run_keyword_pipeline
 
@@ -278,7 +277,9 @@ def test_temporal_topic_query_people_augment_never_expands_candidates(sandbox: P
     with patch.object(core_module, "run_keyword_pipeline", side_effect=spy_pipeline):
         for use_index in (False, True):
             res = hierarchical_search(
-                query="2026年3月的工作",
+                query="复盘",
+                date_from="2026-03-01",
+                date_to="2026-03-31",
                 people=["苏晴"],
                 level=3,
                 use_index=use_index,
@@ -803,62 +804,3 @@ def test_entry_kind_digest_cannot_leak_even_with_digest_file_present(
 
 
 # ── P1-4 downstream chain: cleaned CJK snippet + literal query + ranking ──────
-
-
-def test_cleaned_cjk_snippet_literal_query_and_ranking_cooperate(sandbox: Path) -> None:
-    tmp_path = sandbox
-    from tools.lib.fts_search import _clean_fts_snippet, search_fts
-    from tools.search_journals.keyword_pipeline import (
-        _contains_literal_query,
-        _literal_query_forms,
-        _segment_query_for_fts,
-        run_keyword_pipeline,
-    )
-    from tools.search_journals.ranking import merge_and_rank_results
-
-    raw_query = "晴晴季度复盘"
-    segmented, was_segmented = _segment_query_for_fts(raw_query)
-    assert was_segmented is True
-    forms = _literal_query_forms(raw_query, segmented)
-
-    db_path = tmp_path / "journals_fts.db"
-    # Space-separated CJK tokens as stored by the jieba FTS index.
-    content = "晴晴 季度 工作 复盘 顺利 进行 中 大家 很 开心"
-    _create_fts_db(
-        db_path,
-        [_fts_row("Journals/2026/03/life-index_2026-03-01_001.md", "周报", content)],
-    )
-
-    fts_hits = search_fts(db_path, "晴晴 OR 复盘", min_relevance=0)
-    assert len(fts_hits) == 1
-    raw_snippet = fts_hits[0]["snippet"]
-    assert "<mark>" in raw_snippet
-    cleaned = _clean_fts_snippet(raw_snippet)
-    # Jieba spaces between CJK characters are gone, marks preserved.
-    assert "晴 晴" not in cleaned and "季 度" not in cleaned
-
-    literal_item = {
-        "path": "Journals/2026/03/life-index_2026-03-01_001.md",
-        "date": "2026-03-01",
-        "title": "周报",
-        # Cleaned snippet text with <mark> splitting the literal phrase.
-        "snippet": "<mark>晴晴</mark>季度复盘顺利",
-        "relevance": 60,
-        "source": "fts_index",
-    }
-    assert _contains_literal_query(literal_item, forms) is True
-    assert _contains_literal_query(literal_item, forms + ["完全不存在的短语"]) is True
-    assert _contains_literal_query({"title": "周报", "snippet": "无关内容"}, forms) is False
-
-    # Pipeline with the cleaned snippet survives min-hits / merge and ranks cleanly.
-    with patch("tools.lib.search_index.search_fts", return_value=[literal_item]):
-        l1, l2, l3, l2_trunc, l2_total, perf = run_keyword_pipeline(
-            query=raw_query,
-            use_index=True,
-            index_signature_current=True,
-            fts_min_relevance=0,
-        )
-    assert l3 and Path(l3[0]["path"]).name == "life-index_2026-03-01_001.md"
-    ranked = merge_and_rank_results(l1, l2, l3, raw_query)
-    assert len(ranked) == 1
-    assert Path(ranked[0]["path"]).name == "life-index_2026-03-01_001.md"

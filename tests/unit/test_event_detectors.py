@@ -437,7 +437,6 @@ class TestIndexStaleDetector:
     def _seed(tmp_path: Path, *, with_row: bool = True, tokenizer_version: int | None = None):
         import sqlite3
 
-        from tools.lib.chinese_tokenizer import get_dict_hash
         from tools.lib.search_constants import TOKENIZER_VERSION
         from tools.lib.search_index import FTS_SCHEMA_VERSION
 
@@ -480,10 +479,6 @@ class TestIndexStaleDetector:
             conn.execute(
                 "INSERT OR REPLACE INTO index_meta (key, value) VALUES (?, ?)",
                 ("schema_version", str(FTS_SCHEMA_VERSION)),
-            )
-            conn.execute(
-                "INSERT OR REPLACE INTO index_meta (key, value) VALUES (?, ?)",
-                ("dict_hash", get_dict_hash()),
             )
             conn.commit()
         finally:

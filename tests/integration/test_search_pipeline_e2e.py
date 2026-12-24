@@ -338,71 +338,24 @@ def test_english_cross_language_query_not_overfiltered_by_stopwords() -> None:
     ), f"Core English content words were filtered out: {filtered}"
 
 
-# ── Phase 4 title hard promotion (T4.4 / D12) ──────────────────────────
-
-
 def test_title_match_ranks_higher(core_search_func) -> None:
-    """Query matching a title should rank that result first via promotion."""
+    """The entry whose title is the query ranks first."""
     result = core_search_func(query="晴岚不认真吃饭", level=3)
     merged = result.get("merged_results", [])
 
     assert merged, "Expected results for exact-title query '晴岚不认真吃饭'"
-    top = merged[0]
-    # The exact-title journal must win rank 1...
-    assert top.get("title") == "晴岚不认真吃饭"
-    # ...and be title-promoted (query = title = 100% coverage).
-    assert top.get("title_promoted") is True
-
-
-def test_promotion_does_not_affect_confidence(core_search_func) -> None:
-    """Promoted results keep their original D10 confidence label."""
-    result = core_search_func(query="晴岚不认真吃饭", level=3)
-    merged = result.get("merged_results", [])
-
-    assert merged, "Expected results for exact-title query '晴岚不认真吃饭'"
-    promoted = [r for r in merged if r.get("title_promoted")]
-    assert promoted, "Expected at least one title-promoted result"
-    for r in promoted:
-        # Confidence should still follow D10 rules, not be artificially inflated
-        assert r["confidence"] in {"high", "medium", "low"}
-
-
-def test_all_results_have_title_promoted_field(core_search_func) -> None:
-    """Every merged result must have the title_promoted boolean field."""
-    result = core_search_func(query="重构搜索模块", level=3)
-    merged = result.get("merged_results", [])
-
-    assert merged, "Expected results for '重构搜索模块'"
-    for r in merged:
-        assert "title_promoted" in r, f"Missing title_promoted in {r.get('path')}"
-        assert isinstance(r["title_promoted"], bool)
+    assert merged[0].get("title") == "晴岚不认真吃饭"
 
 
 # ── Phase 4 e2e: weight + fields + title + reason ──────────────────────
 
 
-def test_claude_opus_title_promoted(phase4_search_func) -> None:
-    """T4.4: 'Claude Opus' query should promote the matching title."""
+def test_english_title_match_ranks_first(phase4_search_func) -> None:
     result = phase4_search_func(query="Claude Opus", level=3)
     merged = result.get("merged_results", [])
 
     assert merged, "Expected results for 'Claude Opus'"
-    claude_results = [r for r in merged if "Claude" in str(r.get("title", ""))]
-    assert claude_results, "Expected the Claude Opus journal among the results"
-    assert claude_results[0].get("title_promoted") is True
-
-
-def test_claude_opus_confidence_not_inflated(phase4_search_func) -> None:
-    """T4.4/D12: Title promotion must not inflate confidence beyond D10 rules."""
-    result = phase4_search_func(query="Claude Opus", level=3)
-    merged = result.get("merged_results", [])
-
-    assert merged, "Expected results for 'Claude Opus'"
-    promoted = [r for r in merged if r.get("title_promoted")]
-    assert promoted, "Expected at least one title-promoted result"
-    for r in promoted:
-        # Confidence must follow D10 rules, not be artificially high
-        assert r["confidence"] in {"high", "medium", "low"}
+    assert "Claude" in merged[0]["title"]
 
 
 def test_all_results_have_unified_fields(phase4_search_func) -> None:
@@ -428,18 +381,6 @@ def test_source_field_reflects_pipeline(phase4_search_func) -> None:
         assert r["source"] in allowed, f"Invalid source: {r['source']}"
 
 
-def test_final_score_geq_rrf_score(phase4_search_func) -> None:
-    """final_score >= rrf_score (title promotion can increase it)."""
-    result = phase4_search_func(query="晴岚不认真吃饭", level=3)
-    merged = result.get("merged_results", [])
-
-    assert merged, "Expected results for exact-title query '晴岚不认真吃饭'"
-    for r in merged:
-        assert (
-            r["final_score"] >= r["rrf_score"] - 1e-6
-        ), f"final_score ({r['final_score']}) < rrf_score ({r['rrf_score']})"
-
-
 def test_explain_mode_has_ranking_reason(phase4_search_func) -> None:
     """T4.5: --explain mode should add ranking_reason to every result."""
     result = phase4_search_func(query="重构搜索模块", level=3, explain=True)
@@ -460,17 +401,6 @@ def test_non_explain_mode_no_ranking_reason(phase4_search_func) -> None:
     assert merged, "Expected results for '重构搜索模块' in non-explain mode"
     for r in merged:
         assert "ranking_reason" not in r, "ranking_reason should not exist in non-explain mode"
-
-
-def test_title_promoted_field_on_all_results(phase4_search_func) -> None:
-    """T4.4: Every result should have the title_promoted boolean."""
-    result = phase4_search_func(query="晴岚", level=3)
-    merged = result.get("merged_results", [])
-
-    assert merged, "Expected results for '晴岚'"
-    for r in merged:
-        assert "title_promoted" in r
-        assert isinstance(r["title_promoted"], bool)
 
 
 def test_relevance_score_backward_compat(phase4_search_func) -> None:

@@ -1,56 +1,21 @@
-#!/usr/bin/env python3
-"""Tests for D10 confidence classification rules."""
+"""Confidence label: how much of a multi-word question an entry answers."""
 
-from importlib import import_module
+import pytest
 
-
-confidence = import_module("tools.search_journals.confidence")
-classify_confidence = confidence.classify_confidence
-compute_no_confident_match = confidence.compute_no_confident_match
+from tools.search_journals.confidence import classify_confidence, compute_no_confident_match
 
 
-class TestClassifyConfidence:
-    def test_high_dual_signal(self) -> None:
-        """fts=80, sem=60 → high (fts>=70 AND sem>=55)."""
-        assert (
-            classify_confidence(fts_score=80, semantic_score=60, rrf_score=0.005)
-            == "high"
-        )
-
-    def test_medium_fts_only(self) -> None:
-        """fts=55, sem=0 → medium (fts>=50)."""
-        assert (
-            classify_confidence(fts_score=55, semantic_score=0, rrf_score=0.005)
-            == "medium"
-        )
-
-    def test_low_weak_signals(self) -> None:
-        """fts=20, sem=42 → low (no medium threshold met)."""
-        assert (
-            classify_confidence(fts_score=20, semantic_score=42, rrf_score=0.005)
-            == "low"
-        )
-
-    def test_high_rrf_threshold(self) -> None:
-        """rrf=0.020 → high (rrf>=0.018)."""
-        assert (
-            classify_confidence(fts_score=0, semantic_score=0, rrf_score=0.020)
-            == "high"
-        )
-
-    def test_medium_rrf_threshold(self) -> None:
-        """rrf=0.012 → medium (rrf>=0.010)."""
-        assert (
-            classify_confidence(fts_score=0, semantic_score=0, rrf_score=0.012)
-            == "medium"
-        )
-
-    def test_medium_semantic_only(self) -> None:
-        """sem=48 → medium (sem>=45)."""
-        assert (
-            classify_confidence(fts_score=0, semantic_score=48, rrf_score=0.005)
-            == "medium"
-        )
+@pytest.mark.parametrize(
+    ("match_level", "share", "expected"),
+    [
+        ("literal", 1.0, "high"),
+        ("all_terms", 1.0, "high"),
+        ("partial", 0.5, "medium"),
+        ("partial", 0.49, "low"),
+    ],
+)
+def test_label_follows_the_share_of_words_found(match_level, share, expected) -> None:
+    assert classify_confidence(match_level, share) == expected
 
 
 class TestNoConfidentMatch:

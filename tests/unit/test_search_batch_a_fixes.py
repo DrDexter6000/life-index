@@ -9,7 +9,6 @@ from pathlib import Path
 
 import pytest
 
-from tools.lib.fts_search import _clean_fts_snippet, search_fts
 from tools.lib.metadata_cache import get_display_labels_for_keys
 from tools.lib.path_contract import build_journal_path_fields
 from tools.search_journals import core as core_module
@@ -382,64 +381,6 @@ def test_search_compact_schema_unchanged_no_people_field(sandbox: Path) -> None:
     }
 
 
-# ── Fix 2: _clean_fts_snippet ─────────────────────────────────────────────────
-
-
-@pytest.mark.parametrize(
-    "raw, expected",
-    [
-        ("今 天 <mark>张 三</mark> 来 了", "今天<mark>张三</mark>来了"),
-        ("去 找 <mark>张三</mark> 聊天", "去找<mark>张三</mark>聊天"),
-        ("<mark>张 三</mark> ， 好 久 不 见", "<mark>张三</mark>，好久不见"),
-        ("（ 今 天 ） 很 好 ！", "（今天）很好！"),
-        ("今\t天\t\t去 了", "今天去了"),
-        ("今 天\n明 天\n\n后 天", "今天\n明天\n\n后天"),
-        ("Claude Code 2026", "Claude Code 2026"),
-        ("<mark>Claude</mark> Code", "<mark>Claude</mark> Code"),
-        ("<mark>Claude</mark> <mark>Code</mark>", "<mark>Claude</mark> <mark>Code</mark>"),
-        ("和 Claude 一起写代码", "和 Claude 一起写代码"),
-        ("今 天 和 Claude 一 起 聊 天", "今天和 Claude 一起聊天"),
-        ("用 <mark>Python</mark> 写 代 码", "用 <mark>Python</mark> 写代码"),
-        ("", ""),
-        (None, ""),
-    ],
-)
-def test_clean_fts_snippet_cases(raw: str | None, expected: str) -> None:
-    cleaned = _clean_fts_snippet(raw)
-    assert isinstance(cleaned, str)
-    assert cleaned == expected
-    assert cleaned.count("\n") == (expected.count("\n"))
-
-
-def test_search_fts_primary_snippet_has_no_jieba_spaces(tmp_path: Path) -> None:
-    db_path = tmp_path / "journals_fts.db"
-    content = "今 天 去 见 张 三 聊 Claude Code 2026 的 事"
-    _create_fts_db(db_path, [_fts_row("Journals/2026/03/a.md", "T", content)])
-
-    results = search_fts(db_path, "三", min_relevance=0)
-
-    assert len(results) == 1
-    snippet = results[0]["snippet"]
-    assert "<mark>三</mark>" in snippet
-    assert "张<mark>三</mark>聊" in snippet
-    assert "Claude Code 2026" in snippet
-    assert " 三" not in snippet and "三 " not in snippet
-
-
-def test_search_fts_legacy_fallback_snippet_has_no_jieba_spaces(tmp_path: Path) -> None:
-    db_path = tmp_path / "journals_fts_legacy.db"
-    content = "去 找 张 三 聊 Claude Code"
-    row = _fts_row("Journals/2026/03/a.md", "T", content)[:10]
-    _create_fts_db(db_path, [row], legacy=True)
-
-    results = search_fts(db_path, "三", min_relevance=0)
-
-    assert len(results) == 1
-    snippet = results[0]["snippet"]
-    assert "找张<mark>三</mark>聊" in snippet
-    assert "Claude Code" in snippet
-
-
 # ── Fix 3: annotate_kind_and_display_label + get_display_labels_for_keys ──────
 
 
@@ -554,16 +495,6 @@ def test_get_display_labels_for_keys_does_not_modify_db_file(
     assert not (db_path.parent / (db_path.name + "-journal")).exists()
     assert not (db_path.parent / (db_path.name + "-wal")).exists()
     assert not (db_path.parent / (db_path.name + "-shm")).exists()
-
-
-def test_clean_fts_snippet_collapses_cjk_digit_spaces_and_keeps_latin_spaces() -> None:
-    assert _clean_fts_snippet("<mark>协议</mark> <mark>2026</mark> 启动") == (
-        "<mark>协议</mark><mark>2026</mark>启动"
-    )
-    assert _clean_fts_snippet("在 2026 年 3 月") == "在2026年3月"
-    assert _clean_fts_snippet("We verified <mark>Claude</mark> <mark>Code</mark> 2026") == (
-        "We verified <mark>Claude</mark> <mark>Code</mark> 2026"
-    )
 
 
 def test_readonly_backlink_query_leaves_no_wal_or_shm_sidecars(

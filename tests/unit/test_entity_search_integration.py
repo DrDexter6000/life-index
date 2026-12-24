@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import pytest
+
 
 def _entity_graph_payload() -> list[dict]:
     return [
@@ -390,106 +392,32 @@ class TestL3FallbackEntityExpandedQueries:
         results = search_l3_content(expanded)
         assert "重庆旧事" in {item["title"] for item in results}
 
-    def test_pipeline_l3_fallback_uses_original_and_expanded_queries(
-        self, isolated_data_dir: Path
+    @pytest.mark.parametrize("use_index", [True, False])
+    def test_other_names_are_searched_next_to_the_users_own_words(
+        self, isolated_data_dir: Path, use_index: bool
     ) -> None:
-        from unittest.mock import patch
-
+        """With and without an index: a known name adds entries, it never hides one."""
         from tools.lib.entity_graph import save_entity_graph
-        from tools.search_journals.core import expand_query_with_entity_graph
-        from tools.search_journals.keyword_pipeline import run_keyword_pipeline
-
-        save_entity_graph(_entity_graph_payload(), isolated_data_dir / "entity_graph.yaml")
-        _write_journal(
-            isolated_data_dir,
-            date="2026-04-06",
-            title="重庆旧事",
-            body="在重庆发生过的事，那天很开心。",
-        )
-
-        original_query = "在重庆发生过的事"
-        expanded = expand_query_with_entity_graph(original_query)
-        with (
-            patch(
-                "tools.search_journals.keyword_pipeline.search_l2_metadata",
-                return_value={"results": [], "truncated": False, "total_available": 0},
-            ),
-            patch("tools.lib.search_index.search_fts", return_value=[]),
-        ):
-            _, _, l3_results, _, _, _ = run_keyword_pipeline(
-                query=expanded,
-                entity_expanded=True,
-                fallback_query=original_query,
-                use_index=True,
-                fts_min_relevance=0,
-                index_signature_current=True,
-            )
-
-        assert "重庆旧事" in {item["title"] for item in l3_results}
-
-    def test_pipeline_l3_fallback_without_original_query_still_matches(
-        self, isolated_data_dir: Path
-    ) -> None:
-        from unittest.mock import patch
-
-        from tools.lib.entity_graph import save_entity_graph
-        from tools.search_journals.core import expand_query_with_entity_graph
-        from tools.search_journals.keyword_pipeline import run_keyword_pipeline
-
-        save_entity_graph(_entity_graph_payload(), isolated_data_dir / "entity_graph.yaml")
-        _write_journal(
-            isolated_data_dir,
-            date="2026-04-07",
-            title="山城旧事",
-            body="在山城发生过的事，同样很开心。",
-        )
-
-        expanded = expand_query_with_entity_graph("在重庆发生过的事")
-        with (
-            patch(
-                "tools.search_journals.keyword_pipeline.search_l2_metadata",
-                return_value={"results": [], "truncated": False, "total_available": 0},
-            ),
-            patch("tools.lib.search_index.search_fts", return_value=[]),
-        ):
-            _, _, l3_results, _, _, _ = run_keyword_pipeline(
-                query=expanded,
-                entity_expanded=True,
-                use_index=True,
-                fts_min_relevance=0,
-                index_signature_current=True,
-            )
-
-        assert "山城旧事" in {item["title"] for item in l3_results}
-
-    def test_hierarchical_search_passes_pre_expansion_query_for_fallback(
-        self, isolated_data_dir: Path
-    ) -> None:
-        from unittest.mock import patch
-
-        from tools.lib.entity_graph import save_entity_graph
+        from tools.lib.search_index import update_index
         from tools.search_journals.core import hierarchical_search
 
         save_entity_graph(_entity_graph_payload(), isolated_data_dir / "entity_graph.yaml")
-        captured: dict = {}
-
-        def recording_pipeline(**kwargs):
-            captured.update(kwargs)
-            return (
-                [],
-                [],
-                [],
-                False,
-                0,
-                {"l1_time_ms": 0.0, "l2_time_ms": 0.0, "l3_time_ms": 0.0},
-            )
-
-        with patch(
-            "tools.search_journals.core.run_keyword_pipeline", side_effect=recording_pipeline
+        for day, (title, body) in enumerate(
+            [
+                ("重庆旧事", "在重庆发生过的事，那天很开心。"),
+                ("山城旧事", "山城的夜景很美。"),
+                ("别处", "没有提到地名，只记得发生过的事。"),
+                ("无关", "写了一天代码。"),
+            ],
+            1,
         ):
-            hierarchical_search(query="在重庆发生过的事", level=3)
+            _write_journal(isolated_data_dir, date=f"2026-04-{day:02d}", title=title, body=body)
+        if use_index:
+            assert update_index(incremental=False)["success"] is True
 
-        assert captured["entity_expanded"] is True
-        assert captured["fallback_query"] == "在重庆发生过的事"
-        assert "AND" in captured["query"]
-        assert captured["query"] != captured["fallback_query"]
+        result = hierarchical_search(query="在重庆发生过的事", level=3, use_index=use_index)
+
+        titles = [row["title"] for row in result["merged_results"]]
+        assert titles[0] == "重庆旧事"
+        assert set(titles) == {"重庆旧事", "山城旧事", "别处"}
+        assert "山城" in result["query_params"]["expanded_query"]

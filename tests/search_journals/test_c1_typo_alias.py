@@ -10,7 +10,6 @@ from tools.search_journals.query_preprocessor import (
     _fuzzy_correct_typo,
     build_search_plan,
 )
-from tools.search_journals.ranking import merge_and_rank_results
 
 
 class TestTypoCorrections:
@@ -71,30 +70,6 @@ class TestL2MetadataMultiTokenOr:
     def test_single_token_still_exact(self) -> None:
         metadata = {"title": "晴岚", "tags": []}
         assert _matches_filters(metadata, query="晴岚")
-
-
-class TestRankingL2BonusStacking:
-    """L2 metadata bonus is added to existing L3 results."""
-
-    def test_l2_bonus_stacks_on_l3(self) -> None:
-        l3 = [
-            {
-                "path": "/a.md",
-                "title": "计划去海边给朋友过生日与生活反思",
-                "relevance": 83,
-            }
-        ]
-        l2 = [
-            {
-                "path": "/a.md",
-                "title": "计划去海边给朋友过生日与生活反思",
-                "metadata": {"tags": ["生日"]},
-            }
-        ]
-        merged = merge_and_rank_results([], l2, l3, query="晴岚 birthday 生日")
-        assert len(merged) == 1
-        # L3=83 + L2 tags match (+3) = 86, then title-promotion if applicable
-        assert merged[0]["final_score"] > 83
 
 
 class TestFuzzyTypoCorrection:

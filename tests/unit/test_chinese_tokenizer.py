@@ -10,7 +10,6 @@ from tools.lib.chinese_tokenizer import (
     CHINESE_STOP_WORDS,
     _process_text,
     count_cjk_words,
-    get_dict_hash,
     is_cjk,
     load_entity_dict,
     normalize_query,
@@ -321,73 +320,6 @@ class TestEntityDictionary:
         # Should still work with default jieba dictionary
         result = segment_for_fts("想念我的伙伴", mode="index")
         assert "想念" in result
-
-    def test_dict_hash_consistency(self):
-        """Dict hash is consistent for same entity graph."""
-        with TemporaryDirectory() as tmp:
-            graph_path = _make_entity_graph(
-                Path(tmp),
-                [
-                    {
-                        "id": "tuantuan",
-                        "type": "actor",
-                        "primary_name": "晴岚",
-                        "aliases": [],
-                        "attributes": {},
-                        "relationships": [],
-                    }
-                ],
-            )
-            reset_tokenizer_state()
-            load_entity_dict(graph_path)
-            hash1 = get_dict_hash()
-
-            reset_tokenizer_state()
-            load_entity_dict(graph_path)
-            hash2 = get_dict_hash()
-
-        assert hash1 == hash2
-        assert len(hash1) > 0
-
-    def test_dict_hash_changes_with_content(self):
-        """Dict hash changes when entity names change."""
-        with TemporaryDirectory() as tmp:
-            graph_a = _make_entity_graph(
-                Path(tmp) / "a",
-                [
-                    {
-                        "id": "a",
-                        "type": "actor",
-                        "primary_name": "晴岚",
-                        "aliases": [],
-                        "attributes": {},
-                        "relationships": [],
-                    }
-                ],
-            )
-            graph_b = _make_entity_graph(
-                Path(tmp) / "b",
-                [
-                    {
-                        "id": "b",
-                        "type": "actor",
-                        "primary_name": "豆豆",
-                        "aliases": [],
-                        "attributes": {},
-                        "relationships": [],
-                    }
-                ],
-            )
-
-            reset_tokenizer_state()
-            load_entity_dict(graph_a)
-            hash_a = get_dict_hash()
-
-            reset_tokenizer_state()
-            load_entity_dict(graph_b)
-            hash_b = get_dict_hash()
-
-        assert hash_a != hash_b
 
 
 class TestStopwordPreservesIntent:

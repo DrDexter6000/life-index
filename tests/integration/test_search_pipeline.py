@@ -483,47 +483,41 @@ class TestSearchWeights:
 
         assert result["success"] is True
 
-    def test_low_fts_recall_supplements_with_full_corpus_scan(self):
-        from tools.search_journals.core import hierarchical_search
+    def test_an_index_that_is_not_current_is_supplemented_by_a_file_scan(self):
+        from tools.search_journals.keyword_pipeline import run_keyword_pipeline
 
-        with patch(
-            "tools.search_journals.keyword_pipeline.search_l2_metadata",
-            return_value={"results": [], "truncated": False},
+        indexed = {
+            "date": "2026-03-10",
+            "title": "FTS 命中",
+            "path": "Journals/2026/03/a.md",
+            "relevance": 80,
+        }
+        scanned = [
+            {
+                "path": f"Journals/2026/03/{name}.md",
+                "journal_route_path": f"2026/03/{name}.md",
+                "title": "补搜命中",
+            }
+            for name in "ab"
+        ]
+        with (
+            patch(
+                "tools.search_journals.keyword_pipeline.search_l2_metadata",
+                return_value={"results": [], "truncated": False},
+            ),
+            patch("tools.lib.search_index.search_fts", return_value=[indexed]),
+            patch(
+                "tools.search_journals.keyword_pipeline.search_l3_content", return_value=scanned
+            ) as scan,
         ):
-            with patch(
-                "tools.lib.search_index.search_fts",
-                return_value=[
-                    {
-                        "date": "2026-03-10",
-                        "title": "FTS 命中",
-                        "path": "Journals/2026/03/a.md",
-                        "relevance": 80,
-                    }
-                ],
-                create=True,
-            ):
-                with patch(
-                    "tools.search_journals.keyword_pipeline.search_l3_content",
-                    return_value=[
-                        {
-                            "path": "Journals/2026/03/a.md",
-                            "journal_route_path": "2026/03/a.md",
-                            "title": "FTS 命中",
-                        },
-                        {
-                            "path": "Journals/2026/03/b.md",
-                            "journal_route_path": "2026/03/b.md",
-                            "title": "补搜命中",
-                        },
-                    ],
-                ) as mock_l3:
-                    result = hierarchical_search(query="补搜测试", level=3)
-
-        assert result["success"] is True
-        assert mock_l3.call_count == 1
-        paths = {item.get("journal_route_path") for item in result["l3_results"]}
-        assert "2026/03/a.md" in paths
-        assert "2026/03/b.md" in paths
+            results = run_keyword_pipeline(query="补搜测试", index_signature_current=False)[2]
+            assert scan.call_count == 1
+            assert {item["journal_route_path"] for item in results} == {
+                "2026/03/a.md",
+                "2026/03/b.md",
+            }
+            run_keyword_pipeline(query="补搜测试", index_signature_current=True)
+            assert scan.call_count == 1
 
 
 class TestPresentationLayerTruncation:

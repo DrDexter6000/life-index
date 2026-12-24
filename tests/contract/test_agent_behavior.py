@@ -285,6 +285,7 @@ def _run_search_scenario(scenario: dict) -> dict:
     l3_return = mocks.get("l3_return", [])
     freshness = MagicMock()
     freshness.overall_fresh = True
+    freshness.signature_checked = False
     freshness.issues = []
     freshness.to_dict.return_value = {"overall_fresh": True, "issues": []}
 

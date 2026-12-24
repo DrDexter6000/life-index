@@ -32,6 +32,7 @@ REASON_UNREAD_PAGE = "unread_page"  # more pages mechanically follow
 REASON_THRESHOLD_EXCLUDED = "threshold_excluded"  # explicit relevance threshold dropped >=1
 REASON_SOURCE_CAP = "source_cap"  # a retrieval cap truncated the observed set
 REASON_INDEX_NOT_FRESH = "index_not_fresh"  # un-refreshed stale / failed update
+REASON_QUERY_TOO_LONG = "query_too_long"  # terms beyond the cap were not searched for
 # A retrieval child failed, or answered without a valid ``retrieval_coverage.v1``
 # authority so completeness cannot be proven (Revision 4 closed vocabulary).
 REASON_CHILD_FAILED = "child_failed"
@@ -127,22 +128,12 @@ def _collect_threshold_signal(result: dict[str, Any]) -> tuple[list[str], list[s
     return reasons, applied
 
 
-def _collect_min_hits_signal(result: dict[str, Any]) -> tuple[list[str], list[str]]:
-    """Extract the FTS min-hits partial reason + applied limit, if any.
-
-    ``run_keyword_pipeline`` records ``fts_min_hits_excluded`` (count of
-    candidates the segmented-query min-hits post-filter dropped and that no
-    fallback recovered) and ``fts_min_hits_required`` (the required distinct
-    token hits) in ``performance``. Exclusions the fallback fully recovered are
-    not recorded there, so a recovered exclusion never double-reports a gap.
-    """
-    perf = result.get("performance") or {}
-    excluded = int(perf.get("fts_min_hits_excluded", 0) or 0)
-    if excluded <= 0:
+def _collect_query_length_signal(result: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """Report terms of an oversized query that were not searched for."""
+    dropped = int((result.get("performance") or {}).get("query_terms_dropped", 0) or 0)
+    if dropped <= 0:
         return [], []
-    required = perf.get("fts_min_hits_required")
-    applied = [f"fts_min_hits:{required}"] if required is not None else []
-    return [REASON_THRESHOLD_EXCLUDED], applied
+    return [REASON_QUERY_TOO_LONG], [f"query_terms_dropped:{dropped}"]
 
 
 def _collect_index_freshness_signal(result: dict[str, Any]) -> list[str]:
@@ -160,6 +151,8 @@ def _collect_index_freshness_signal(result: dict[str, Any]) -> list[str]:
     retrieval time, and only an index that stayed stale (no auto-update
     happened, or the update failed) makes the retrieval partial.
     """
+    if (result.get("performance") or {}).get("fts_error"):
+        return [REASON_INDEX_NOT_FRESH]  # the index could not answer at all
     index_status = result.get("index_status") or {}
     if index_status.get("signature_current") is False:
         return [REASON_INDEX_NOT_FRESH]
@@ -198,9 +191,9 @@ def collect_coverage_signals(result: dict[str, Any]) -> tuple[list[str], list[st
     reasons.extend(thr_reasons)
     applied.extend(thr_applied)
 
-    min_hits_reasons, min_hits_applied = _collect_min_hits_signal(result)
-    reasons.extend(min_hits_reasons)
-    applied.extend(min_hits_applied)
+    length_reasons, length_applied = _collect_query_length_signal(result)
+    reasons.extend(length_reasons)
+    applied.extend(length_applied)
 
     reasons.extend(_collect_index_freshness_signal(result))
 

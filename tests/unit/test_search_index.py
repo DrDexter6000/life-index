@@ -12,7 +12,7 @@ Tests cover:
 
 import os
 import pytest
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 import sqlite3
 
 
@@ -912,236 +912,6 @@ class TestSearchFtsEdgeCases:
                 results = search_index.search_fts("test")
                 assert results == []
 
-    def test_search_filters_low_relevance_results_by_default(self, tmp_path):
-        """Results below the specified minimum relevance are discarded."""
-        from tools.lib import search_index
-
-        db_path = tmp_path / "test_fts.db"
-        db_path.write_text("", encoding="utf-8")
-
-        mock_cursor = MagicMock()
-        # Mock rows must match the 12-column SELECT:
-        # path, title, date, location, weather, topic, project, tags,
-        # mood, people, snippet, rank(bm25)
-        # bm25=7.0 → relevance=35;  bm25=5.0 → relevance=45
-        mock_cursor.fetchall.return_value = [
-            (
-                "low.md",
-                "Low",
-                "2026-03-10",
-                "",
-                "",
-                None,
-                "",
-                None,
-                None,
-                None,
-                "low snippet",
-                7.0,
-            ),
-            (
-                "high.md",
-                "High",
-                "2026-03-11",
-                "",
-                "",
-                None,
-                "",
-                None,
-                None,
-                None,
-                "high snippet",
-                5.0,
-            ),
-        ]
-        mock_conn = MagicMock()
-        mock_conn.cursor.return_value = mock_cursor
-
-        with patch.object(search_index, "get_fts_db_path", lambda: db_path):
-            with patch.object(search_index.sqlite3, "connect", return_value=mock_conn):
-                # min_relevance=40 keeps bm25=5.0 (relevance 45) but rejects bm25=7.0 (relevance 35)
-                results = search_index.search_fts("Python", min_relevance=40)
-
-        assert [result["path"] for result in results] == ["high.md"]
-        assert results[0]["relevance"] == 45
-
-    def test_search_fts_accepts_custom_min_relevance(self, tmp_path):
-        """Custom minimum relevance should keep weaker results when configured."""
-        from tools.lib import search_index
-
-        db_path = tmp_path / "test_fts.db"
-        db_path.write_text("", encoding="utf-8")
-
-        mock_cursor = MagicMock()
-        # Mock rows must match the 12-column SELECT:
-        # path, title, date, location, weather, topic, project, tags,
-        # mood, people, snippet, rank(bm25)
-        mock_cursor.fetchall.return_value = [
-            (
-                "low.md",
-                "Low",
-                "2026-03-10",
-                "",
-                "",
-                None,
-                "",
-                None,
-                None,
-                None,
-                "low snippet",
-                7.0,
-            ),
-        ]
-        mock_conn = MagicMock()
-        mock_conn.cursor.return_value = mock_cursor
-
-        with patch.object(search_index, "get_fts_db_path", lambda: db_path):
-            with patch.object(search_index.sqlite3, "connect", return_value=mock_conn):
-                results = search_index.search_fts("Python", min_relevance=30)
-
-        assert [result["path"] for result in results] == ["low.md"]
-        assert results[0]["relevance"] == 35
-
-    def test_search_fts_raises_threshold_for_high_frequency_terms(self, tmp_path):
-        """High-frequency project terms should use a stricter default threshold."""
-        from tools.lib import search_index
-
-        db_path = tmp_path / "test_fts.db"
-        db_path.write_text("", encoding="utf-8")
-
-        mock_cursor = MagicMock()
-        mock_cursor.fetchall.return_value = [
-            (
-                "mid.md",
-                "Mid",
-                "2026-03-10",
-                "",
-                "",
-                None,
-                "",
-                None,
-                None,
-                None,
-                "mid snippet",
-                5.0,
-            ),
-        ]
-        mock_conn = MagicMock()
-        mock_conn.cursor.return_value = mock_cursor
-
-        with patch.object(search_index, "get_fts_db_path", lambda: db_path):
-            with patch.object(search_index.sqlite3, "connect", return_value=mock_conn):
-                normal_results = search_index.search_fts("晴岚")
-                high_freq_results = search_index.search_fts("OpenClaw")
-
-        assert [result["path"] for result in normal_results] == ["mid.md"]
-        assert high_freq_results == []
-
-    def test_search_fts_custom_min_relevance_overrides_high_frequency_default(self, tmp_path):
-        """Explicit min_relevance should still win over high-frequency defaults."""
-        from tools.lib import search_index
-
-        db_path = tmp_path / "test_fts.db"
-        db_path.write_text("", encoding="utf-8")
-
-        mock_cursor = MagicMock()
-        mock_cursor.fetchall.return_value = [
-            (
-                "mid.md",
-                "Mid",
-                "2026-03-10",
-                "",
-                "",
-                None,
-                "",
-                None,
-                None,
-                None,
-                "mid snippet",
-                5.0,
-            ),
-        ]
-        mock_conn = MagicMock()
-        mock_conn.cursor.return_value = mock_cursor
-
-        with patch.object(search_index, "get_fts_db_path", lambda: db_path):
-            with patch.object(search_index.sqlite3, "connect", return_value=mock_conn):
-                results = search_index.search_fts("OpenClaw", min_relevance=30)
-
-        assert [result["path"] for result in results] == ["mid.md"]
-
-    def test_high_freq_term_variant_triggers_strict_threshold(self, tmp_path):
-        """B-5: 'Life Index 2026' should trigger high-freq threshold via containment."""
-        from tools.lib import search_index
-
-        db_path = tmp_path / "test_fts.db"
-        db_path.write_text("", encoding="utf-8")
-
-        mock_cursor = MagicMock()
-        # bm25=5.0 → relevance=45, which passes normal threshold (25) but NOT
-        # the strict high-frequency threshold (50).
-        mock_cursor.fetchall.return_value = [
-            (
-                "mid.md",
-                "Mid",
-                "2026-03-10",
-                "",
-                "",
-                None,
-                "",
-                None,
-                None,
-                None,
-                "mid snippet",
-                5.0,
-            ),
-        ]
-        mock_conn = MagicMock()
-        mock_conn.cursor.return_value = mock_cursor
-
-        with patch.object(search_index, "get_fts_db_path", lambda: db_path):
-            with patch.object(search_index.sqlite3, "connect", return_value=mock_conn):
-                # "Life Index" alone is already in the frozenset
-                exact_results = search_index.search_fts("Life Index")
-                # "Life Index 2026" should also trigger via containment (B-5)
-                variant_results = search_index.search_fts("Life Index 2026")
-
-        assert exact_results == []
-        assert variant_results == []
-
-    def test_high_freq_term_openclaw_cron_triggers_strict(self, tmp_path):
-        """B-5: 'OpenClaw cron' should trigger high-freq threshold via containment."""
-        from tools.lib import search_index
-
-        db_path = tmp_path / "test_fts.db"
-        db_path.write_text("", encoding="utf-8")
-
-        mock_cursor = MagicMock()
-        mock_cursor.fetchall.return_value = [
-            (
-                "mid.md",
-                "Mid",
-                "2026-03-10",
-                "",
-                "",
-                None,
-                "",
-                None,
-                None,
-                None,
-                "mid snippet",
-                5.0,
-            ),
-        ]
-        mock_conn = MagicMock()
-        mock_conn.cursor.return_value = mock_cursor
-
-        with patch.object(search_index, "get_fts_db_path", lambda: db_path):
-            with patch.object(search_index.sqlite3, "connect", return_value=mock_conn):
-                results = search_index.search_fts("OpenClaw cron")
-
-        assert results == []
-
 
 class TestGetStatsEdgeCases:
     """Extended tests for get_stats (lines 378-383)"""
@@ -1262,17 +1032,13 @@ class TestVersionMarker:
                     "INSERT INTO index_meta (key, value) VALUES (?, ?)",
                     ("tokenizer_version", str(TOKENIZER_VERSION - 1)),
                 )
-                cursor.execute(
-                    "INSERT INTO index_meta (key, value) VALUES (?, ?)",
-                    ("dict_hash", "abc123"),
-                )
                 conn.commit()
 
                 assert search_index.check_needs_rebuild(conn) is True
                 conn.close()
 
     def test_version_match_allows_incremental(self, tmp_path):
-        """Matching tokenizer_version + dict_hash means no rebuild needed."""
+        """Matching versions mean no rebuild needed."""
         from tools.lib import search_index
         from tools.lib.chinese_tokenizer import reset_tokenizer_state
 
@@ -1281,7 +1047,6 @@ class TestVersionMarker:
         with patch.object(search_index, "get_fts_db_path", lambda: db_path):
             with patch.object(search_index, "get_index_dir", lambda: tmp_path):
                 conn = search_index.init_fts_db()
-                # Write current version + current dict hash
                 search_index.write_index_meta(conn)
 
                 assert search_index.check_needs_rebuild(conn) is False
@@ -1298,56 +1063,6 @@ class TestVersionMarker:
                 # Don't write any meta — simulates pre-v2 index
 
                 assert search_index.check_needs_rebuild(conn) is True
-                conn.close()
-
-    def test_dict_hash_mismatch_triggers_rebuild(self, tmp_path):
-        """Changed dict_hash causes needs_rebuild=True."""
-        from tools.lib import search_index
-        from tools.lib.search_constants import TOKENIZER_VERSION
-        from tools.lib.chinese_tokenizer import reset_tokenizer_state
-
-        reset_tokenizer_state()
-        db_path = tmp_path / "test_fts.db"
-        with patch.object(search_index, "get_fts_db_path", lambda: db_path):
-            with patch.object(search_index, "get_index_dir", lambda: tmp_path):
-                conn = search_index.init_fts_db()
-                cursor = conn.cursor()
-                # Correct version but stale dict hash
-                cursor.execute(
-                    "INSERT INTO index_meta (key, value) VALUES (?, ?)",
-                    ("tokenizer_version", str(TOKENIZER_VERSION)),
-                )
-                cursor.execute(
-                    "INSERT INTO index_meta (key, value) VALUES (?, ?)",
-                    ("dict_hash", "stale_hash_12345"),
-                )
-                conn.commit()
-
-                # dict_hash won't match the current one from entity_graph
-                assert search_index.check_needs_rebuild(conn) is True
-                conn.close()
-
-    def test_dict_hash_match_allows_incremental(self, tmp_path):
-        """Matching dict_hash means no rebuild from dict changes."""
-        from tools.lib import search_index
-        from tools.lib.chinese_tokenizer import (
-            load_entity_dict,
-            reset_tokenizer_state,
-        )
-
-        reset_tokenizer_state()
-        # Use a non-existent path so no entity dict is loaded (hash="")
-        graph_path = tmp_path / "nonexistent_entity_graph.yaml"
-        load_entity_dict(graph_path)
-
-        db_path = tmp_path / "test_fts2.db"
-        with patch.object(search_index, "get_fts_db_path", lambda: db_path):
-            with patch.object(search_index, "get_index_dir", lambda: tmp_path):
-                conn = search_index.init_fts_db()
-                search_index.write_index_meta(conn)
-
-                # After write, check should pass
-                assert search_index.check_needs_rebuild(conn) is False
                 conn.close()
 
 

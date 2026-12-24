@@ -12,7 +12,6 @@ from pathlib import Path
 import pytest
 
 from tools.search_journals.core import hierarchical_search
-from tools.search_journals.ranking import merge_and_rank_results
 
 
 @pytest.fixture
@@ -81,24 +80,19 @@ class TestStructuredRetrieval:
         titles = [r.get("title", "") for r in structured]
         assert "Carloha Wiki AI Chat Bot 项目" in titles
 
-    def test_structured_candidates_not_added_when_topic_hints_missing(
+    def test_a_question_that_is_only_a_time_lists_every_entry_of_it(
         self, structured_retrieval_data_dir: Path, monkeypatch
     ):
         monkeypatch.setenv("LIFE_INDEX_TIME_ANCHOR", "2026-05-04")
         monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(structured_retrieval_data_dir))
 
-        # "2026年03月" has date_range but no topic_hints
-        result = hierarchical_search(
-            query="2026年03月",
-            semantic=False,
-            level=3,
-            explain=False,
-        )
+        rows = hierarchical_search(query="2026年03月", level=3)["merged_results"]
 
-        warnings = result.get("warnings", [])
-        assert not any(
-            "structured_metadata" in w for w in warnings
-        ), "Did not expect structured_metadata warning for query without topic_hints"
+        listed = {Path(row["path"]).name for row in rows}
+        of_march = {
+            path.name for path in (structured_retrieval_data_dir / "Journals/2026/03").glob("*.md")
+        }
+        assert of_march and of_march <= listed
 
     def test_structured_candidates_not_added_when_date_range_missing(
         self, structured_retrieval_data_dir: Path, monkeypatch
@@ -137,54 +131,3 @@ class TestStructuredRetrieval:
             "Expected structured candidate to survive filtering and appear in merged, got "
             f"{merged_titles}"
         )
-
-    def test_structured_intent_bonus_applied_keyword_path(
-        self, structured_retrieval_data_dir: Path, monkeypatch
-    ):
-        """Keyword path: structured-intent matches receive bonus on top of L2 base score."""
-        monkeypatch.setenv("LIFE_INDEX_TIME_ANCHOR", "2026-05-04")
-        monkeypatch.setenv("LIFE_INDEX_DATA_DIR", str(structured_retrieval_data_dir))
-
-        result = hierarchical_search(
-            query="三月份的工作日志",
-            semantic=False,
-            level=3,
-            explain=False,
-        )
-
-        carloha = [r for r in result["merged_results"] if "Carloha" in r.get("title", "")]
-        assert len(carloha) >= 1
-        # L2 base 30 + keyword bonus 50 = 80
-        assert (
-            carloha[0]["final_score"] >= 80
-        ), f"Expected structured candidate final_score >= 80, got {carloha[0].get('final_score')}"
-
-
-class TestStructuredIntentBonus:
-    """R1: Ranking-layer structured-intent bonus behaviour."""
-
-    def test_non_structured_candidate_no_bonus(self) -> None:
-        """Candidates outside date_range+topic_hints must not receive bonus."""
-        l2_outside = {
-            "path": "outside.md",
-            "title": "Outside",
-            "date": "2026-04-15",
-            "topic": ["learn"],
-            "metadata": {},
-        }
-
-        merged = merge_and_rank_results(
-            [],
-            [l2_outside],
-            [],
-            query="test",
-            min_score=0,
-            date_range={"since": "2026-03-01", "until": "2026-03-31"},
-            topic_hints=["work"],
-        )
-
-        assert len(merged) == 1
-        # L2 base score is 30; without bonus final_score stays well below 80
-        assert (
-            merged[0]["final_score"] < 80
-        ), f"Non-structured candidate should not receive bonus, got {merged[0]['final_score']}"

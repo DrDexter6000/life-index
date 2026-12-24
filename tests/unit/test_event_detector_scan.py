@@ -303,7 +303,6 @@ class TestDetectorResultsUnchanged:
         )
 
     def test_index_version_mismatch_still_reported(self, tmp_path: Path):
-        from tools.lib.chinese_tokenizer import get_dict_hash
         from tools.lib.search_constants import TOKENIZER_VERSION
         from tools.lib.search_index import FTS_SCHEMA_VERSION
 
@@ -333,7 +332,6 @@ class TestDetectorResultsUnchanged:
         for key, value in (
             ("tokenizer_version", str(TOKENIZER_VERSION - 1)),
             ("schema_version", str(FTS_SCHEMA_VERSION)),
-            ("dict_hash", get_dict_hash()),
         ):
             conn.execute(
                 "INSERT OR REPLACE INTO index_meta (key, value) VALUES (?, ?)", (key, value)

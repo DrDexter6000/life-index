@@ -560,9 +560,7 @@ class TestHierarchicalSearch:
         assert result["success"] is True
         assert result["semantic_results"] == []
         assert result["semantic_available"] is False
-        assert result["merged_results"] == [
-            {"path": "keyword.md", "score": 0.88, "title_promoted": False, "search_rank": 1}
-        ]
+        assert result["merged_results"] == [{"path": "keyword.md", "score": 0.88}]
         assert "disabled" in result["semantic_note"]
         assert "semantic_degraded" not in result["performance"]
 
@@ -678,7 +676,7 @@ class TestHierarchicalSearch:
                         )
 
         assert result["success"] is True
-        assert result["l3_results"] == [{"path": "scan.md", "relevance": 77}]
+        assert [(r["path"], r["relevance"]) for r in result["l3_results"]] == [("scan.md", 77)]
         mock_l3.assert_called_once()
 
     def test_search_level3_fallback_results_do_not_get_default_relevance_50(self):
@@ -765,9 +763,7 @@ class TestHierarchicalSearch:
 
         assert result["success"] is True
         assert result["l3_results"] == []
-        assert result["merged_results"] == [
-            {"path": "meta.md", "score": 1.0, "title_promoted": False, "search_rank": 1}
-        ]
+        assert result["merged_results"] == [{"path": "meta.md", "score": 1.0}]
 
     def test_search_level3_project_and_tags_filter_through_the_metadata_layer(self):
         """Level 3 filters project/tags from the entries, not the index pages."""
@@ -832,7 +828,7 @@ class TestHierarchicalSearch:
                     )
 
         assert result["success"] is True
-        assert mock_fts.call_args[0][0] == "python"
+        assert mock_fts.call_args[0][0] == '"python"'
 
 
 class TestSearchWarnings:
@@ -1155,16 +1151,6 @@ class TestMinRelevanceZeroDefault:
         from tools.search_journals.core import hierarchical_search
 
         assert inspect.signature(hierarchical_search).parameters["fts_min_relevance"].default == 0
-
-    def test_zero_min_relevance_bypasses_high_frequency_dynamic_threshold(self):
-        """An explicit 0 override bypasses the legacy high-frequency threshold."""
-        from tools.lib.fts_search import _effective_min_relevance
-        from tools.lib.search_constants import FTS_MIN_RELEVANCE
-
-        assert _effective_min_relevance("Life Index 2026", 0) == 0
-        assert (
-            _effective_min_relevance("Life Index 2026", FTS_MIN_RELEVANCE) > FTS_MIN_RELEVANCE
-        ), "the legacy default still raises the threshold for high-frequency terms"
 
     def test_keyword_pipeline_passes_zero_min_relevance_to_fts(self, tmp_path, monkeypatch):
         """The default search path retrieves with min_relevance=0 and no SQL cap."""
