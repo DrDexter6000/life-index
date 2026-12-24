@@ -20,14 +20,11 @@ user query or journal content.
 
 from __future__ import annotations
 
-import calendar
 import inspect
 import logging
-import math
-import re
 import time
 from dataclasses import dataclass, field
-from typing import Any, TypedDict, cast
+from typing import Any, Sequence, TypedDict, cast
 
 from ..lib.search_constants import ORCHESTRATOR_MAX_CANDIDATES
 from ..lib.planner_types import (
@@ -47,9 +44,7 @@ from .coverage import (
     build_retrieval_coverage,
     project_legacy_from_coverage,
 )
-
-_MAX_SMART_SEARCH_SUB_QUERIES = 3
-_MAX_SMART_SEARCH_SUB_QUERY_LENGTH = 120
+from .overview import build_overview, searched_wordings
 
 # The closed Revision 4 partial-reason vocabulary, built from the centralized
 # ``coverage.py`` constants — an authority object may carry no other reason.
@@ -65,11 +60,11 @@ _CLOSED_PARTIAL_REASONS = frozenset(
 )
 
 _SUBQUERY_FAILED_WARNING = (
-    "subquery_failed: %d sub-quer%s returned failure envelopes; the fused set "
+    "subquery_failed: 1 sub-query returned a failure envelope; the result set "
     "is partial and total_available is an observed lower bound."
 )
 _SUBQUERY_COVERAGE_MISSING_WARNING = (
-    "subquery_coverage_missing: %d sub-quer%s returned no valid "
+    "subquery_coverage_missing: 1 sub-query returned no valid "
     "retrieval_coverage.v1; completeness cannot be proven and total_available "
     "is an observed lower bound."
 )
@@ -184,25 +179,19 @@ class SmartSearchResult:
 
 
 class _RewrittenPlan(TypedDict, total=False):
-    core_terms: str
-    expanded_terms: list[str]
-    time_range: Any
-    intent_type: str
+    query: str
+    also: list[str]
     rewritten_query: str
-    sub_queries: list[str]
-    semantic_fallback_query: str | None
-    search_plan: dict[str, Any]
+    names_a_time: bool
 
 
 class _SearchExecution(TypedDict):
     raw_results: dict[str, Any]
     candidates: list[dict[str, Any]]
     total_available: int
-    sub_queries: list[str]
     strategy: str
-    semantic_fallback_used: bool
-    semantic_fallback_query: str | None
     retrieval_coverage: dict[str, Any]
+    overview: dict[str, Any]
 
 
 @dataclass(frozen=True)
@@ -219,12 +208,18 @@ def _build_agent_instructions(mode: str) -> dict[str, Any]:
         "role": "calling_agent",
         "mode": mode,
         "steps": [
-            "Use filtered_results as bounded evidence; do not cite outside returned results.",
-            "If filtered_results is empty, say that this search did not find enough evidence.",
-            "Prefer concise synthesis with file/date citations from returned results.",
             (
-                "For broader interpretation, run another explicit smart-search query "
-                "rather than inventing evidence."
+                "Read overview first: how many entries match, how fully, in which years. "
+                "One page is not the whole answer; next_offset fetches the next one."
+            ),
+            "Use filtered_results as bounded evidence; do not cite outside returned results.",
+            (
+                "Not found yet: search again with the user's own words plus other wordings "
+                "(--also: synonyms, colloquial names, another language)."
+            ),
+            (
+                "Stop when a round brings nothing new, at most after three rounds. Then say "
+                "which wordings were tried and ask the user; never invent evidence."
             ),
         ],
     }
@@ -245,148 +240,20 @@ def _build_answer_scaffold(query: str, results: list[dict[str, Any]]) -> dict[st
     }
 
 
-def _child_rank(item: dict[str, Any]) -> float:
-    """Position the search child gave this candidate; last when it gave none."""
-    rank = item.get("search_rank")
-    return float(rank) if rank else math.inf
-
-
-def _result_identity(item: dict[str, Any]) -> str:
-    """Return a stable deduplication key for search candidates."""
-    for key in ("rel_path", "path", "title"):
-        value = item.get(key)
-        if value:
-            return str(value)
-    return ""
-
-
 class SmartSearchOrchestrator:
     """Build a deterministic smart-search scaffold."""
 
-    @staticmethod
-    def _bounded_unique_strings(values: list[str]) -> list[str]:
-        """Return bounded, de-duplicated non-empty strings preserving order."""
-        normalized: list[str] = []
-        for item in values:
-            value = item.strip()
-            if not value or value in normalized:
-                continue
-            normalized.append(value[:_MAX_SMART_SEARCH_SUB_QUERY_LENGTH])
-            if len(normalized) >= _MAX_SMART_SEARCH_SUB_QUERIES:
-                break
-        return normalized
-
-    def _deterministic_rewrite_query(self, query: str) -> _RewrittenPlan:
-        """Build the smart-search scaffold from the shared deterministic plan."""
+    def rewrite_query(self, query: str, also: Sequence[str] = ()) -> _RewrittenPlan:
+        """Describe how the question is understood; it is searched as asked."""
         from .query_preprocessor import build_search_plan
 
         plan = build_search_plan(query)
-        plan_dict = plan.to_dict()
-        keywords = [kw for kw in plan.keywords if isinstance(kw, str) and kw.strip()]
-        query_mode = plan_dict.get("query_mode")
-        base_query = plan.expanded_query or plan.normalized_query or plan.raw_query or query
-
-        if query_mode in {"natural_language", "mixed"} and keywords:
-            sub_queries = self._bounded_unique_strings(keywords)
-        else:
-            sub_queries = self._bounded_unique_strings([base_query])
-        if not sub_queries:
-            sub_queries = [query[:_MAX_SMART_SEARCH_SUB_QUERY_LENGTH]]
-
         return {
-            "core_terms": " ".join(keywords) if keywords else base_query,
-            "expanded_terms": [],
-            "time_range": plan_dict.get("date_range"),
-            "intent_type": plan_dict.get("intent_type", "unknown"),
-            "rewritten_query": base_query,
-            "sub_queries": sub_queries,
-            "semantic_fallback_query": None,
-            "search_plan": plan_dict,
+            "query": query,
+            "also": list(also),
+            "rewritten_query": plan.expanded_query or plan.normalized_query or query,
+            "names_a_time": plan.date_range is not None,
         }
-
-    def rewrite_query(self, query: str) -> _RewrittenPlan:
-        """Build a deterministic structured query plan."""
-        return self._deterministic_rewrite_query(query)
-
-    def _normalize_sub_queries(self, rewritten: _RewrittenPlan) -> list[str]:
-        """Clamp deterministic query decomposition to a bounded list."""
-        base_query = str(
-            rewritten.get("rewritten_query") or rewritten.get("core_terms") or ""
-        ).strip()
-        raw = rewritten.get("sub_queries")
-        if not isinstance(raw, list) or not raw:
-            raw = [base_query]
-        normalized = self._bounded_unique_strings([item for item in raw if isinstance(item, str)])
-        return normalized or [base_query[:_MAX_SMART_SEARCH_SUB_QUERY_LENGTH]]
-
-    @staticmethod
-    def _coerce_iso_date(value: Any) -> str | None:
-        """Accept only exact ISO calendar dates."""
-        if not isinstance(value, str):
-            return None
-        candidate = value.strip()
-        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", candidate):
-            return candidate
-        return None
-
-    @classmethod
-    def _resolve_time_range(cls, rewritten: _RewrittenPlan) -> dict[str, str]:
-        """Map deterministic time-range metadata to search date filters."""
-        raw = rewritten.get("time_range")
-        if raw is None:
-            return {}
-        if isinstance(raw, dict):
-            date_from = (
-                cls._coerce_iso_date(raw.get("date_from"))
-                or cls._coerce_iso_date(raw.get("since"))
-                or cls._coerce_iso_date(raw.get("start"))
-            )
-            date_to = (
-                cls._coerce_iso_date(raw.get("date_to"))
-                or cls._coerce_iso_date(raw.get("until"))
-                or cls._coerce_iso_date(raw.get("end"))
-            )
-            return {
-                key: value
-                for key, value in {"date_from": date_from, "date_to": date_to}.items()
-                if value
-            }
-        if not isinstance(raw, str):
-            return {}
-        value = raw.strip()
-        range_match = re.fullmatch(r"(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})", value)
-        if range_match:
-            return {"date_from": range_match.group(1), "date_to": range_match.group(2)}
-        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
-            return {"date_from": value, "date_to": value}
-        month_match = re.fullmatch(r"(\d{4})-(\d{2})", value)
-        if month_match:
-            year = int(month_match.group(1))
-            month = int(month_match.group(2))
-            if 1 <= month <= 12:
-                last_day = calendar.monthrange(year, month)[1]
-                return {
-                    "date_from": f"{year:04d}-{month:02d}-01",
-                    "date_to": f"{year:04d}-{month:02d}-{last_day:02d}",
-                }
-        year_match = re.fullmatch(r"(\d{4})", value)
-        if year_match:
-            year = int(year_match.group(1))
-            return {"date_from": f"{year:04d}-01-01", "date_to": f"{year:04d}-12-31"}
-        return {}
-
-    @staticmethod
-    def _select_search_strategy(
-        rewritten: _RewrittenPlan,
-        sub_queries: list[str],
-        search_kwargs: dict[str, str],
-    ) -> str:
-        """Select a truthful deterministic QueryPlan strategy label."""
-        if len(sub_queries) > 1:
-            return "keyword_multi_pass"
-        if search_kwargs:
-            return "keyword_temporal"
-        return "keyword_only"
 
     @staticmethod
     def _child_accepts_offset(search_fn: Any) -> bool:
@@ -489,7 +356,7 @@ class SmartSearchOrchestrator:
         )
 
     def execute_search(self, rewritten: _RewrittenPlan, offset: int = 0) -> _SearchExecution:
-        """Execute bounded search using deterministic primitives.
+        """Ask the one search engine the whole question and deliver one window of it.
 
         ``offset`` is the public continuation cursor: the delivered window is
         ``[offset, offset + ORCHESTRATOR_MAX_CANDIDATES)`` of the same
@@ -498,183 +365,55 @@ class SmartSearchOrchestrator:
         ``retrieval_coverage`` authority scoped to that window.
         """
         search_fn = _get_search_fn()
-        sub_queries = self._normalize_sub_queries(rewritten)
-        search_kwargs = self._resolve_time_range(rewritten)
-        strategy = self._select_search_strategy(rewritten, sub_queries, search_kwargs)
-
-        if len(sub_queries) == 1:
-            child_kwargs: dict[str, Any] = dict(search_kwargs)
-            forwarded_offset = False
-            if offset > 0 and self._child_accepts_offset(search_fn):
-                child_kwargs["offset"] = offset
-                forwarded_offset = True
-            result = search_fn(query=sub_queries[0], **child_kwargs)
-            child_items = result.get("merged_results", [])
-            window_reasons, applied, observed_total, failed, authority_missing = (
-                self._consume_child_coverage(result, child_items)
-            )
-            window_warnings = [str(warning) for warning in result.get("warnings", []) if warning]
-            if failed:
-                window_warnings.append(_SUBQUERY_FAILED_WARNING % (1, "y"))
-            elif authority_missing:
-                window_warnings.append(_SUBQUERY_COVERAGE_MISSING_WARNING % (1, "y"))
-            if forwarded_offset:
-                # The backend already applied the window semantics itself.
-                merged = child_items[:ORCHESTRATOR_MAX_CANDIDATES]
-            else:
-                merged = child_items[offset : offset + ORCHESTRATOR_MAX_CANDIDATES]
-            coverage = self._build_window_coverage(
-                observed_total=observed_total,
-                returned=len(merged),
-                offset=offset,
-                reasons=window_reasons,
-                limits=applied,
-            )
-            raw_results = dict(result)
-            raw_results["merged_results"] = merged
-            raw_results["warnings"] = window_warnings
-            raw_results["retrieval_coverage"] = coverage
-            # Revision 4: legacy compatibility fields are projections of the
-            # coverage authority — has_more only means a mechanical next page.
-            raw_results.update(project_legacy_from_coverage(coverage))
-            return {
-                "raw_results": raw_results,
-                "candidates": merged,
-                "total_available": observed_total,
-                "sub_queries": sub_queries,
-                "strategy": strategy,
-                "semantic_fallback_used": False,
-                "semantic_fallback_query": None,
-                "retrieval_coverage": coverage,
-            }
-
-        raw_query_results: list[dict[str, Any]] = []
-        fused_by_key: dict[str, dict[str, Any]] = {}
-        reasons: list[str] = []
-        applied_limits: list[str] = []
-        failed_children = 0
-        authority_missing_children = 0
-        total_time_ms = 0.0
-        warnings: list[str] = []
-        # Children are always queried for their full observed set (no offset is
-        # forwarded): the fused, ranked union is then windowed locally, which
-        # is the only way multi-query pages stay free of repeats and gaps
-        # without a persistent cursor authority.
-        for sub_query in sub_queries:
-            result = search_fn(query=sub_query, **search_kwargs)
-            raw_query_results.append({"query": sub_query, "result": result})
-            total_time_ms += float(result.get("performance", {}).get("total_time_ms", 0) or 0)
-            warnings.extend(str(warning) for warning in result.get("warnings", []) if warning)
-            child_items = result.get("merged_results", [])
-            child_reasons, child_limits, _child_total, failed, authority_missing = (
-                self._consume_child_coverage(result, child_items)
-            )
-            if failed:
-                failed_children += 1
-            elif authority_missing:
-                authority_missing_children += 1
-            for reason in child_reasons:
-                if reason not in reasons:
-                    reasons.append(reason)
-            for limit in child_limits:
-                if limit not in applied_limits:
-                    applied_limits.append(limit)
-            for item in child_items:
-                key = _result_identity(item)
-                if not key:
-                    continue
-                candidate = dict(item)
-                candidate["source_queries"] = [sub_query]
-                existing = fused_by_key.get(key)
-                if existing is None:
-                    fused_by_key[key] = candidate
-                    continue
-                existing["source_queries"] = sorted(
-                    set(existing.get("source_queries", []) + [sub_query])
-                )
-                if _child_rank(candidate) < _child_rank(existing):
-                    existing["search_rank"] = candidate["search_rank"]
-                existing_score = float(existing.get("rrf_score", 0) or 0)
-                candidate_score = float(candidate.get("rrf_score", 0) or 0)
-                if candidate_score > existing_score:
-                    for field_name in (
-                        "title",
-                        "display_label",
-                        "kind",
-                        "entry_kind",
-                        "date",
-                        "abstract",
-                        "snippet",
-                        "path",
-                        "rel_path",
-                    ):
-                        if candidate.get(field_name):
-                            existing[field_name] = candidate[field_name]
-                    existing["rrf_score"] = candidate_score
-
-        if failed_children:
-            warnings.append(
-                _SUBQUERY_FAILED_WARNING % (failed_children, "y" if failed_children == 1 else "ies")
-            )
-        if authority_missing_children:
-            warnings.append(
-                _SUBQUERY_COVERAGE_MISSING_WARNING
-                % (authority_missing_children, "y" if authority_missing_children == 1 else "ies")
-            )
-
-        observed_unique = len(fused_by_key)
-        # Deterministic ordering: rrf_score descending, then the best rank any
-        # search child gave the candidate (keyword search reports no rrf_score,
-        # so this is what carries its relevance order into the window), then
-        # the stable journal identity. None of them depends on child iteration
-        # order, so page boundaries stay repeatable.
-        ranked = sorted(
-            fused_by_key.values(),
-            key=lambda item: (
-                -float(item.get("rrf_score", 0) or 0),
-                _child_rank(item),
-                _result_identity(item),
-            ),
+        child_kwargs: dict[str, Any] = {}
+        if rewritten.get("also"):
+            child_kwargs["also"] = rewritten["also"]
+        forwarded_offset = offset > 0 and self._child_accepts_offset(search_fn)
+        if forwarded_offset:
+            child_kwargs["offset"] = offset
+        result = search_fn(query=rewritten["query"], **child_kwargs)
+        child_items = result.get("merged_results", [])
+        reasons, applied, observed_total, failed, authority_missing = self._consume_child_coverage(
+            result, child_items
         )
-        merged = ranked[offset : offset + ORCHESTRATOR_MAX_CANDIDATES]
+        warnings = [str(warning) for warning in result.get("warnings", []) if warning]
+        if failed:
+            warnings.append(_SUBQUERY_FAILED_WARNING)
+        elif authority_missing:
+            warnings.append(_SUBQUERY_COVERAGE_MISSING_WARNING)
+        # A backend that takes the offset has already applied the window itself.
+        start = 0 if forwarded_offset else offset
+        window = child_items[start : start + ORCHESTRATOR_MAX_CANDIDATES]
         coverage = self._build_window_coverage(
-            observed_total=observed_unique,
-            returned=len(merged),
+            observed_total=observed_total,
+            returned=len(window),
             offset=offset,
             reasons=reasons,
-            limits=applied_limits,
+            limits=applied,
         )
         raw_results = {
-            "success": True,
-            "query_params": {
-                "query": rewritten.get("rewritten_query") or " ".join(sub_queries),
-                "semantic": False,
-            },
-            "merged_results": merged,
-            "semantic_results": [],
-            "no_confident_match": observed_unique == 0,
-            "performance": {"total_time_ms": round(total_time_ms, 2)},
+            "query_params": {"query": rewritten["query"]},
+            **result,
+            "merged_results": window,
             "warnings": warnings,
-            "search_plan": rewritten.get("search_plan"),
-            "semantic_policy": "deprecated_noop",
-            "semantic_effective_policy": "off",
-            "semantic_fallback_used": False,
-            "semantic_fallback_query": None,
-            "multi_query_results": raw_query_results,
             "retrieval_coverage": coverage,
+            # Revision 4: legacy compatibility fields are projections of the
+            # coverage authority — has_more only means a mechanical next page.
+            **project_legacy_from_coverage(coverage),
         }
-        # Revision 4: legacy compatibility fields are projections of the
-        # coverage authority — has_more only means a mechanical next page.
-        raw_results.update(project_legacy_from_coverage(coverage))
         return {
             "raw_results": raw_results,
-            "candidates": merged,
-            "total_available": observed_unique,
-            "sub_queries": sub_queries,
-            "strategy": strategy,
-            "semantic_fallback_used": False,
-            "semantic_fallback_query": None,
+            "candidates": window,
+            "total_available": observed_total,
+            "strategy": "keyword_temporal" if rewritten.get("names_a_time") else "keyword_only",
             "retrieval_coverage": coverage,
+            "overview": build_overview(
+                child_items,
+                coverage,
+                offset=offset,
+                performance=result.get("performance"),
+                wordings=searched_wordings(result),
+            ),
         }
 
     @staticmethod
@@ -811,7 +550,7 @@ class SmartSearchOrchestrator:
         result["query_plan"] = QueryPlan(
             raw_query=query,
             expanded_query=rewritten.get("rewritten_query"),
-            sub_queries=search_result.get("sub_queries", [query]),
+            sub_queries=[query, *rewritten.get("also", [])],
             strategy=search_result.get("strategy", "keyword_only"),
             fallback_decision=False,
         ).to_dict()
@@ -824,7 +563,8 @@ class SmartSearchOrchestrator:
         elif include_evidence:
             result["performance"]["evidence_build_ms"] = round(evidence.elapsed_ms, 2)
             result["performance"]["evidence_error"] = evidence.error
-        return result
+        # Ahead of the results: a host may cut a long output.
+        return {"success": result["success"], "overview": search_result["overview"], **result}
 
     def search(
         self,
@@ -833,8 +573,12 @@ class SmartSearchOrchestrator:
         include_evidence: bool = False,
         synthesize: bool = False,
         offset: int = 0,
+        also: Sequence[str] = (),
     ) -> dict[str, Any]:
         """Execute deterministic smart-search; ``synthesize`` is a compatibility no-op.
+
+        ``also`` holds other wordings of the same question from the host agent.
+        They are searched together with ``query`` and never replace it.
 
         ``offset`` is the public continuation cursor: pass the previous
         response's ``retrieval_coverage.next_offset`` to fetch the next window
@@ -850,7 +594,7 @@ class SmartSearchOrchestrator:
         if aggregate_result is not None:
             return self._build_aggregate_envelope(query, aggregate_result, start_time)
 
-        rewritten = self.rewrite_query(query)
+        rewritten = self.rewrite_query(query, also)
         planner_stages = [
             StageRecord(
                 name="rewrite",

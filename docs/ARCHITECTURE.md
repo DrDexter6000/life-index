@@ -1663,7 +1663,7 @@ CHARTER APEX 定义了"确定性 vs 智能"的边界：CLI Core 层执行确定�
 
 smart-search 架构：
 - **CLI 入口**：`life-index smart-search`（注册于 `tools/__main__.py`，实现于 `tools/smart_search/__main__.py`）
-- **默认工具流程**：无 provider/client 注入面，不读取 LLM key，返回确定性检索 scaffold、`agent_instructions`、`answer_scaffold` 与 `query_plan`；自然语言查询复用 SearchPlan 已抽取关键词作为 bounded 子查询。关键词选择、二次检索、过滤与总结由宿主 agent 完成。显式 `--synthesize` 仅发出一次 stderr 弃用警告，不改变 JSON/domain 输出；兼容契约细节以 `docs/API.md` 的 `PLATFORM-SSOT:SYNTHESIZE-TRANSITION` 命名块为唯一权威
+- **默认工具流程**：无 provider/client 注入面，不读取 LLM key，返回确定性检索 scaffold、`agent_instructions`、`answer_scaffold` 与 `query_plan`；完整问句（及宿主给出的其他说法）一次交给与 `search` 相同的检索引擎，不拆词、不推断过滤条件。换说法、二次检索、过滤与总结由宿主 agent 完成。显式 `--synthesize` 仅发出一次 stderr 弃用警告，不改变 JSON/domain 输出；兼容契约细节以 `docs/API.md` 的 `PLATFORM-SSOT:SYNTHESIZE-TRANSITION` 命名块为唯一权威
 - **宿主流程**：宿主 agent 可基于 scaffold 继续调用 search / smart-search / index navigation / read tools，完成 query 拆解、结果判断与总结
 - **Data Minimization**：工具输出 bounded evidence；是否继续读取由宿主 agent 决定并受调用边界约束
 
@@ -1683,6 +1683,8 @@ smart-search 架构：
 - **Bilingual Alias Expansion**（C1-b）：`query_preprocessor.py` 内置确定性中英别名映射；公开契约不引用私有 query ID、标题或语料样本。
 - **召回**：普通问句的词与相邻两字一律作为 `OR` 证据送入 FTS5（`query_terms.py` → `fts_query.py`），多一个词只会多一份证据，不会排除任何条目；已识别人物或地点的其他名称同样作为证据加入。不设最低命中数，不先 `AND` 再放宽（CHARTER §1.11）。
 - **排序**：先按包含问句的多少（`match_level`），同级按 FTS5 原生 BM25（标题、标签、人物等列权重高于正文）。不叠加针对个别情形的手工加分。
+- **先给全貌**：每个检索入口的响应都以 `overview`（总数、下一页、按命中程度/年份的分布、范围外命中数）开头，由 `overview.py` 唯一生成；页大小只限制展示，不隐藏“还有更多”。
+- **宿主给出的其他说法（`also`）**：只作为补充证据带来条目，命中程度仍按用户原话判断，避免猜测的同义词排到原话之前。
 - **时间说法只影响排序**：问句中的时间（如“第一天上学”里的“第一天”）是对意图的猜测，只提高该时段条目的名次；只有显式日期参数才过滤。问句除时间外没有别的内容时，该时段的条目全部列出。
 - **Broad/private eval advisory**：Broad/private quality metrics remain observable and advisory; weak or errored broad metrics do not enter blocking failures or override exact Core results. 私有查询数、阈值、指标与语料事实仅存于公开制品之外的 operator evidence。
 

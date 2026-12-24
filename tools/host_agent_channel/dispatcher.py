@@ -138,7 +138,7 @@ def _validate_search(params: SearchParams) -> None:
         value = getattr(params, field_name)
         if value is not None and not isinstance(value, str):
             raise InvalidParameters(f"search {field_name} must be a string or null.")
-    for field_name in ("tags", "mood", "people"):
+    for field_name in ("also", "tags", "mood", "people"):
         value = getattr(params, field_name)
         if value is not None and (
             not isinstance(value, (list, tuple)) or any(not isinstance(item, str) for item in value)
@@ -258,6 +258,7 @@ def _dispatch_registered(
         assert isinstance(params, SearchParams)
         return run_search(
             query=params.query,
+            also=params.also,
             topic=params.topic,
             project=params.project,
             tags=params.tags,

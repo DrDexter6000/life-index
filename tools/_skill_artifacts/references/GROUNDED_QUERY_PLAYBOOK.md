@@ -116,14 +116,24 @@ For ordinary discovery, map the user's intent to deterministic parameters:
 | Last year's entries | `--date-from 2025-01-01 --date-to 2025-12-31` |
 | Entries about a person | `--people NAME` |
 | Entries containing a term | `--query "TERM"` |
-| Concept / multi-synonym recall (avoid serial single-word loops) | `--query "TERM1 OR TERM2 OR TERM3" --limit 0` (uppercase `OR` is passed directly to FTS5 and skips `min_hits` filtering, so one call covers a synonym group with a single `retrieval_coverage` check) |
+| Concept / several wordings | `--query "the user's words" --also "TERM1" --also "TERM2"`: one call, one ranked list, one `retrieval_coverage` check. Wordings only add entries; the user's own words decide the order |
+| Entries that must contain several words | `--query "TERM1 AND TERM2"`, only when the user set that condition; `overview` cannot show what it excluded |
 | Entries with a mood | `--mood MOOD` |
 | Entries for a project | `--project PROJECT` |
 | Literal / exact wording claim | `--query "TERM"` to locate candidates, then verify the exact text with `life-index journal get` / `journal batch-get` (`search` expands via the Entity Graph; `--no-semantic` is a deprecated no-op and does not disable expansion) |
 
 `search` and `smart-search` execute retrieval; they do not decide the user's
-conclusion. `smart-search --include-evidence` returns a deterministic scaffold
-and reuses its extracted keywords as bounded subqueries.
+conclusion. The search procedure (understand, one call with several wordings,
+read `overview`, at most three rounds, read the originals) is in `SKILL.md`.
+`smart-search --include-evidence` uses the same engine as `search` and adds an
+evidence pack.
+
+The number of entries that match is not the number that answer the question:
+`overview.by_match_level.partial` counts entries sharing only some of the words.
+Results are ordered by match level, so when all entries containing something are
+wanted, page until the first `partial` entry that has no `matched_wordings` (an entry
+answering only another wording is `partial` too), then judge whether going on is
+worthwhile, and say where you stopped.
 Inspect `query_plan.sub_queries`, `query_plan.strategy`, `agent_instructions`,
 `answer_scaffold`, `filtered_results`, and `evidence_pack`, then perform query
 rewrite, multi-hop calls, interpretation, and synthesis in the host agent.
@@ -153,10 +163,10 @@ set.
 
 Mechanical full-set consumption for the host agent:
 
-1. When the full set is needed, prefer re-running the same deterministic query/filter/level/min_relevance as `search --limit 0`.
+1. When the full set is needed, prefer re-running the same deterministic query/filter/level/min_relevance as `search --limit 0`. If `overview.total_matches` is in the hundreds or more, page instead (step 2) with `--compact`, or narrow by year using `overview.by_year`.
 2. If you paginate instead, change only `offset` to the returned `next_offset` on each call,
    deduplicate the accumulated set by the stable journal `rel_path`, and
-   stop only when `next_offset` is null. A live cursor or any single page never proves completeness.
+   stop only when `next_offset` is null. If `overview.result_set` changes between pages, entries were added or moved: start again from the first page. A live cursor or any single page never proves completeness.
    For `smart-search`, continue with the same query plus the public `--offset`
    parameter set to the returned `next_offset` (identical deterministic
    query/filter/date semantics), and disclose `partial_reasons` entries such as

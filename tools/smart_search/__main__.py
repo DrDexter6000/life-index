@@ -57,6 +57,15 @@ def main() -> None:
         help="Natural language search query",
     )
     parser.add_argument(
+        "--also",
+        action="append",
+        default=None,
+        help=(
+            "Another wording of the same question (synonym, colloquial name, another "
+            "language); repeatable. Searched together with --query, it only adds results"
+        ),
+    )
+    parser.add_argument(
         "--explain",
         action="store_true",
         default=False,
@@ -113,6 +122,8 @@ def main() -> None:
     }
     if args.offset:
         search_kwargs["offset"] = args.offset
+    if args.also:
+        search_kwargs["also"] = args.also
     result = orch.search(args.query, **search_kwargs)
 
     # Opt-in deterministic evidence formatter (additive only)
@@ -178,6 +189,7 @@ def main() -> None:
         "smart-search",
         params={
             "query": args.query,
+            "also": args.also,
             "include_evidence": args.include_evidence,
             "synthesize": args.synthesize,
             "offset": args.offset,

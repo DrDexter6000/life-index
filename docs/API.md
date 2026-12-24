@@ -203,7 +203,8 @@ MCP responses serialize the canonical JSON dict as compact single-line UTF-8
 `TextContent` (omitting `indent=2` whitespace without altering fields or
 `isError` semantics). `search` accepts opt-in `compact: bool = False` (CLI
 `--compact`) for a single-array primary-level projection (`merged_results` /
-`l2_results` / `l1_results`), while `write` accepts opt-in `--compact`
+`l2_results` / `l1_results`) and `also` (CLI `--also`) for other wordings of
+the same question, while `write` accepts opt-in `--compact`
 (auto-expanding to the full envelope on any failure, degraded status, or
 attachment error) and fail-closes malformed `attachments` items with `E0001`
 before any persistence or download side effect.
@@ -367,8 +368,8 @@ JSON 输出生成命令携带三层可观测性契约，全部 additive，不破
 | `schema_version` | string | 固定为 `"v1.1.1"` |
 | `raw_query` | string | 原始查询文本 |
 | `expanded_query` | string \| null | 实体/别名扩展后的查询 |
-| `sub_queries` | string[] | 分解后的子查询（空列表表示未分解） |
-| `strategy` | string | 信号组合策略；当前运行时发出 `"keyword_only"` 或确定性多关键词策略。旧 semantic strategy 值不再由工具生成 |
+| `sub_queries` | string[] | 实际搜索的说法：完整原话，加上调用方给出的 `also` |
+| `strategy` | string | 信号组合策略；当前运行时发出 `"keyword_only"`；问句中含时间说法时为 `"keyword_temporal"`（时间只影响排序）。旧 semantic strategy 值不再由工具生成 |
 | `fallback_decision` | bool | 是否选择了降级路径 |
 | `semantic_fallback_query` | string \| null | Deprecated legacy 字段；当前恒为 `null` |
 

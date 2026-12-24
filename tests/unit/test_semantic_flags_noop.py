@@ -84,19 +84,9 @@ def test_smart_search_does_not_request_semantic_fallback(monkeypatch: pytest.Mon
     monkeypatch.setattr("tools.search_journals.orchestrator._get_search_fn", lambda: fake_search)
     orch = SmartSearchOrchestrator()
 
-    result = orch.execute_search(
-        {
-            "rewritten_query": "女儿回忆",
-            "sub_queries": ["女儿", "回忆"],
-            "semantic_fallback_query": "女儿回忆",
-            "search_plan": {},
-        }
-    )
+    orch.search("女儿回忆")
 
-    assert calls
-    assert all(call.get("semantic") is not True for call in calls)
-    assert result["semantic_fallback_used"] is False
-    assert result["semantic_fallback_query"] is None
+    assert calls == [{"query": "女儿回忆"}]
 
 
 def test_index_semantic_options_do_not_build_vectors(

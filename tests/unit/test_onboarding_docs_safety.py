@@ -1289,7 +1289,7 @@ def test_skill_and_playbooks_route_user_profile_session_view() -> None:
     for token in ("亲密模式", "克制模式", "相处模式", "严禁标“推荐”", "轻量快速模型"):
         assert token in onboarding, f"ONBOARDING_PLAYBOOK.md missing onboarding token: {token}"
     grounded = _read("references/GROUNDED_QUERY_PLAYBOOK.md")
-    assert "TERM1 OR TERM2 OR TERM3" in grounded
+    assert '--also "TERM1" --also "TERM2"' in grounded
     assert "not `candidates`" in grounded
     assert "life-index entity profile --id <self_entity_id> --json" in onboarding
     assert "冷启动" in onboarding

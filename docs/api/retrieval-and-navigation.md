@@ -16,6 +16,7 @@
 | `schema_version` | string | yes | `"v1.1.1"` — top-level output schema version (replaces `m16.search.v0`) |
 | `provenance` | object | yes | Provenance envelope；详见 [v1.1.1 Observability Contract](../API.md#v111-observability-contract) |
 | `diagnostics` | object | no | 仅 `--explain` 时出现；详见 [v1.1.1 Observability Contract](../API.md#v111-observability-contract) |
+| `overview` | object | on success | What the search found as a whole; always the first field after `success`, see *Overview* below |
 | `query_params` | object | yes | Echo of all input parameters |
 | `merged_results` | array | yes | Unified result list across all levels |
 | `l1_results` | array | yes | Level-1 (index-only) results |
@@ -111,7 +112,8 @@ python -m tools.search_journals [options]
 
 | 名称 | 类型 | 必填 | 默认值 | 说明 |
 |------|------|------|--------|------|
-| query | string | ❌ | - | 搜索关键词 |
+| query | string | ❌ | - | 搜索的问题或词，按用户原话 |
+| --also | string | ❌ | - | 同一问题的另一种说法（同义词、口语、别名、另一种语言；可重复）。与 `query` 一次搜完，只增加结果：排序仍以原话为准，条目的 `matched_wordings` 列出它完整答上的说法。仅 `--level 3` 使用 |
 | topic | string | ❌ | - | 按主题过滤：匹配条目自身 frontmatter 的 `topic` 字段（不读 `by-topic/` 派生页）；没有任何条目携带该 topic 时返回零结果 |
 | project | string | ❌ | - | 按项目过滤：匹配条目自身 frontmatter 的 `project` 字段（不读派生页） |
 | tags | string | ❌ | - | 按标签过滤（逗号分隔；匹配条目自身 frontmatter 的 `tags` 字段，不读派生页） |
@@ -190,6 +192,30 @@ python -m tools.search_journals [options]
   "performance": {"total_time_ms": 45}
 }
 ```
+
+### Overview (`overview`)
+
+A page shows a few entries while thousands may match. Every successful `search`
+(CLI, `--compact`, MCP) and `smart-search` response therefore opens with
+`overview`, ahead of any result, so a caller whose host cuts a long output still
+learns how many entries match and how to get the rest.
+
+| Field | Meaning |
+|---|---|
+| `total_matches` | All matching entries |
+| `returned`, `offset` | The part on this page |
+| `next_offset` | Offset of the next page of the same search; `null` when nothing follows |
+| `hint` | The same in one sentence, including what lies outside the filters or could not be searched |
+| `result_set` | Name of this exact ranked list. A different value on a later page means entries were added or moved in between: start again from the first page |
+| `outside_filters` | Entries that match the words but were excluded by the given filters. Present only when filters were given and the index answered |
+| `by_match_level` | Entries per `match_level`; `other` counts entries found only by their metadata |
+| `by_wording` | With `also`: how many entries answer the question, and each other wording, in full |
+| `by_year` | Entries per year |
+
+The counts in `by_match_level` and `by_year` add up to `total_matches`. `partial`
+entries contain only some of the words, so the number of entries that contain
+everything asked for is `literal` + `all_terms`. Completeness is still decided by
+`retrieval_coverage`; `overview` takes its totals from it.
 
 ### `retrieval_coverage` Authority (`retrieval_coverage.v1`)
 
@@ -421,11 +447,9 @@ L3 Invocation-Time Hints，提供与本次调用相关的局部提示。**不变
 - `agent_instructions` / `answer_scaffold`: the v1 agent-ready contract. Calling agents should synthesize from returned evidence and cite only returned results.
 - `query_plan.strategy`: `keyword_only` for default search; deterministic
   strategy names may be added for bounded tool-side routing.
-- In deterministic scaffold mode, natural-language queries reuse the shared
-  `SearchPlan` keywords as bounded `query_plan.sub_queries` instead of sending
-  only the whole sentence to keyword search. Each sub-query calls keyword +
-  Entity Graph search. Legacy semantic fallback fields remain present as
-  disabled/no-op compatibility fields.
+- The whole question is searched once, as asked, by the same engine as `search`,
+  together with any `--also` wordings; `query_plan.sub_queries` lists what was
+  searched. Nothing is cut out of the question and no date filter is derived from it.
 - `agent_unavailable`: current product CLI returns `true`; the Host Agent owns synthesis.
 - `performance`: non-stable; sub-fields may expand. Consumers should tolerate unknown keys.
 - `answer.*`: not emitted by the product CLI; consumers synthesize from returned evidence in the Host Agent.
@@ -471,6 +495,7 @@ python -m tools.smart_search --query "..." [options]
 | 名称 | 类型 | 必填 | 默认值 | 说明 |
 |------|------|------|--------|------|
 | query | string | ✅ | - | 自然语言搜索查询 |
+| also | string | ❌ | - | 同一问题的另一种说法（可重复）；含义与 `search --also` 相同 |
 | explain | flag | ❌ | false | 保留稳定兼容字段并输出确定性 `diagnostics` / provenance；不表示工具内 Agent 或 LLM 决策 |
 | include-evidence | flag | ❌ | false | 在输出中包含 evidence pack |
 | format-entity-annotated | flag | ❌ | false | 与 `--include-evidence` 同用时，增加人类可读的 `formatted_evidence` |
@@ -484,6 +509,7 @@ python -m tools.smart_search --query "..." [options]
 ```json
 {
   "success": true,
+  "overview": {"total_matches": 3, "returned": 3, "offset": 0, "next_offset": null, "hint": "...", "result_set": "...", "by_match_level": {"all_terms": 1, "partial": 2}, "by_year": {"2026": 3}},
   "query": "我和女儿之间有哪些珍贵的回忆？",
   "rewritten_query": "我和女儿之间有哪些珍贵的回忆？",
   "filtered_results": [
@@ -562,16 +588,16 @@ python -m tools.smart_search --query "..." [options]
 
 `smart-search` 在 `deterministic_scaffold` 路径上始终输出顶层 `retrieval_coverage`（`retrieval_coverage.v1`），它是本响应窗口完整性的**唯一权威**。字段结构与 `search` 的 `retrieval_coverage` Authority 一节完全相同（`schema_version` / `status` / `observed_total` / `returned` / `next_offset` / `partial_reasons` / `limits_applied`）；区别仅在语义范围：
 
-- **窗口语义**：`filtered_results` 交付的是同一确定性 ranked list 的 `[offset, offset+15)` 窗口（15 = `ORCHESTRATOR_MAX_CANDIDATES`）。`observed_total` 是 admitted set 全量大小（单查询为 search child 的 `observed_total`；多查询为融合去重后的唯一候选数——任一 child 不完整时它是观察下界）。窗口被截断时 `partial_reasons` 必含 `unread_page`，`limits_applied` 记录 `result_limit:15`（仅当窗口、而非 offset，真正约束了本响应）。
-- **child 权威消费**：每个 search child 的 `retrieval_coverage.v1` 是唯一完整性输入。任一 child `partial`（无论其 legacy `has_more` / `total_*` 投影是否看起来完整、fused unique 是否 < 15），父级即 `partial` 并继承该 child 的 `partial_reasons` / `limits_applied`。全部 child `complete` 且融合唯一候选 ≤ 15 时父级才是 `complete`。
-- **`partial_reasons` 封闭词表（Revision 4）**：smart-search 层与检索层共用同一封闭词表，集中在 `tools/search_journals/coverage.py`，共五个词条：`unread_page` / `source_cap` / `threshold_excluded` / `child_failed` / `index_not_fresh`。不发明、不发布其它词条。
-  - `child_failed` — 任一 search child 返回失败 envelope，**或** child 响应没有/带有无效的 `retrieval_coverage.v1` 权威对象（旧 mock / 旧调用方兼容输入）。两种情况都无法证明完整性：响应保留已有安全结果（不伪造 success+complete），fail closed 为 `partial`，并发出**安全 warning**（失败 envelope 为 `subquery_failed: N sub-quer(y|ies) returned failure envelopes; ...`；权威缺失为 `subquery_coverage_missing: N sub-quer(y|ies) returned no valid retrieval_coverage.v1; ...`），这些 warning 只携带计数，不含子查询文本或任何用户内容。legacy `has_more` / `total_*` 只是兼容投影，`has_more=true` 或 `total > 已观察` 时额外记 `unread_page`。
+- **窗口语义**：`filtered_results` 交付的是同一确定性 ranked list 的 `[offset, offset+15)` 窗口（15 = `ORCHESTRATOR_MAX_CANDIDATES`）。`observed_total` 是 admitted set 全量大小（即 search child 的 `observed_total`；child 不完整时它是观察下界）。窗口被截断时 `partial_reasons` 必含 `unread_page`，`limits_applied` 记录 `result_limit:15`（仅当窗口、而非 offset，真正约束了本响应）。
+- **child 权威消费**：每个 search child 的 `retrieval_coverage.v1` 是唯一完整性输入。child `partial`（无论其 legacy `has_more` / `total_*` 投影是否看起来完整）时，父级即 `partial` 并继承其 `partial_reasons` / `limits_applied`。child `complete` 且候选 ≤ 15 时父级才是 `complete`。
+- **`partial_reasons` 封闭词表（Revision 4）**：smart-search 层与检索层共用同一封闭词表，集中在 `tools/search_journals/coverage.py`，词条为 `unread_page` / `source_cap` / `threshold_excluded` / `child_failed` / `index_not_fresh` / `query_too_long`。不发明、不发布其它词条。
+  - `child_failed` — 任一 search child 返回失败 envelope，**或** child 响应没有/带有无效的 `retrieval_coverage.v1` 权威对象（旧 mock / 旧调用方兼容输入）。两种情况都无法证明完整性：响应保留已有安全结果（不伪造 success+complete），fail closed 为 `partial`，并发出**安全 warning**（失败 envelope 为 `subquery_failed: ...`；权威缺失为 `subquery_coverage_missing: ...`），这些 warning 不含查询文本或任何用户内容。legacy `has_more` / `total_*` 只是兼容投影，`has_more=true` 或 `total > 已观察` 时额外记 `unread_page`。
 - **Continuation（机械可执行）**：`next_offset` 是非空整数时，用同一 query（确定性 query/filter/date 语义不变）+ 公开 continuation 参数取下一页：
   - Python 入口：`SmartSearchOrchestrator().search(query, offset=next_offset)`
   - CLI 入口：`life-index smart-search --query "..." --offset <next_offset>`
   - 页间按稳定 journal `rel_path` 去重累计，直到 `next_offset` 为 null。最终页（非零 offset）仍是 `partial`（`unread_page`）——它不携带全集，只有累计后的消费方才能宣称看全。`status=complete` 的单响应才自带完整性证明。
-  - 工具不持有 snapshot/cursor/session 状态：语料在页间变化时每页按当前 admitted set 重算并保持诚实。offset 传给声明了显式 `offset` 参数的检索后端；生产后端（`hierarchical_search`）返回全量 admitted set，窗口由 smart-search 层本地应用。多查询 continuation 不向 child 转发 offset——融合排序在本地开窗是唯一无重复/无遗漏且无需持久 authority 的方式。
-  - 融合排序对同分（equal `rrf_score`）候选先按各 search child 给出的最佳 `search_rank`，再按稳定 journal identity（`rel_path`/`path`/`title`）排序；关键词检索的 `rrf_score` 恒为 0，因此窗口顺序由各子查询的相关性名次决定。排序不依赖 child 迭代顺序，页边界可重复执行。
+  - 工具不持有 snapshot/cursor/session 状态：语料在页间变化时每页按当前 admitted set 重算并保持诚实。offset 传给声明了显式 `offset` 参数的检索后端；生产后端（`hierarchical_search`）返回全量 admitted set，窗口由 smart-search 层本地应用。
+  - 窗口顺序就是 `search` 的顺序（`search_rank`），页边界可重复执行。
 - **兼容投影同源（Revision 4）**：`total_matches` / `total_available` / `total_found` / `has_more`（含 `evidence_pack.has_more` 与内部 raw envelope）全部由 `project_legacy_from_coverage(retrieval_coverage)` 投影：`total_matches = total_available = observed_total`，`total_found = returned`，**`has_more` 仅表示存在机械下一页（`next_offset is not None`）**，不表示 partial 状态。不可续页的 `partial`（如 `child_failed`、权威缺失）诚实地 `has_more=false`；完整性只由 `retrieval_coverage.status` / `partial_reasons` 判定，`has_more=false` 与 `status=partial` 并存不矛盾。
 - `deterministic_aggregate` 短路路径不执行检索、不携带 `retrieval_coverage`；其完整性契约由 `aggregate` 自身负责。
 
@@ -583,7 +609,7 @@ python -m tools.smart_search --query "..." [options]
 | `rewrite_time_ms` | float | 始终 | 当前确定性产品 CLI 路径固定为 `0` |
 | `filter_time_ms` | float | 始终 | 当前确定性产品 CLI 路径固定为 `0` |
 | `search_time_ms` | float | 始终 | 底层检索耗时 |
-| `total_available` | int | 始终 | 单查询为 Core 报告的可用总数；多子查询为合并前已观察到的唯一候选数下界，不对可能已截断的子结果集合宣称未知的精确并集总数 |
+| `total_available` | int | 始终 | Core 报告的可用总数 |
 | `evidence_build_ms` | float | 仅传递 `--include-evidence` 时 | Evidence pack 构建耗时；`--synthesize` 单独使用不触发构建 |
 | `evidence_error` | string | evidence 构建失败且 `--include-evidence` 时 | 构建失败错误信息 |
 

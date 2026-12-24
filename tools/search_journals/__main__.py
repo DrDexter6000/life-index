@@ -247,7 +247,8 @@ def _apply_presentation_layer(result: dict, *, limit: int | None, offset: int = 
         return
 
     total_matches = result.get("total_matches", len(result[results_key]))
-    all_results = result[results_key]
+    matches = result[results_key]
+    all_results = matches
 
     if offset and offset > 0:
         all_results = all_results[offset:]
@@ -270,11 +271,19 @@ def _apply_presentation_layer(result: dict, *, limit: int | None, offset: int = 
     # ``next_offset`` signal only whether the same deterministic query can
     # mechanically continue, and never repeat a non-advancing cursor.
     from .coverage import build_coverage_for_result, project_legacy_from_coverage
+    from .overview import build_overview, searched_wordings
 
     result["retrieval_coverage"] = build_coverage_for_result(
         result, returned=displayed, offset=offset, presentation_limit=limit
     )
     result.update(project_legacy_from_coverage(result["retrieval_coverage"]))
+    result["overview"] = build_overview(
+        matches,
+        result["retrieval_coverage"],
+        offset=offset,
+        performance=result.get("performance"),
+        wordings=searched_wordings(result),
+    )
 
     if total_matches > 0:
         result["display_summary"] = f"Showing {displayed} of {total_matches} results"
@@ -288,6 +297,7 @@ _COMPACT_ITEM_OPTIONAL_FIELDS = (
     "snippet",
     "matched_in",
     "match_level",
+    "matched_wordings",
     "search_rank",
     "final_score",
     "confidence",
@@ -327,6 +337,7 @@ def _project_compact_search_result(result: dict) -> dict:
     compact: dict[str, Any] = {}
     for field_name in (
         "success",
+        "overview",
         "schema_version",
         "query_params",
         "total_found",
@@ -354,6 +365,12 @@ def _project_compact_search_result(result: dict) -> dict:
     items: list[Any] = primary_items if isinstance(primary_items, list) else []
     compact[primary_key] = [_compact_search_item(item) for item in items if isinstance(item, dict)]
     return compact
+
+
+def _overview_first(result: dict) -> dict:
+    """Put the overview ahead of the results: a host may cut a long output."""
+    first = {key: result[key] for key in ("success", "overview") if key in result}
+    return {**first, **result}
 
 
 def _attach_events(payload: dict) -> None:
@@ -408,6 +425,7 @@ def run_search(
     include_events: bool = True,
     source_safe: bool = False,
     entry_kind: tuple[str, ...] | list[str] | None = None,
+    also: tuple[str, ...] | list[str] | None = None,
 ) -> dict:
     """Run the canonical search application function without CLI parsing.
 
@@ -460,6 +478,7 @@ def run_search(
                 use_metadata_cache=not source_safe,
                 derived_index_only=source_safe,
                 entry_kind=normalized_entry_kind,
+                also=list(also or ()),
             )
 
     _apply_presentation_layer(result, limit=limit, offset=offset)
@@ -481,6 +500,7 @@ def run_search(
             "search",
             params={
                 "query": query,
+                "also": list(also) if also else None,
                 "topic": topic,
                 "project": project,
                 "tags": normalized_tags,
@@ -514,7 +534,7 @@ def run_search(
     # and events) and never runs for a failed result or an explain request.
     if compact and not explain and result.get("success") is not False:
         result = _project_compact_search_result(result)
-    return result
+    return _overview_first(result)
 
 
 def main() -> None:
@@ -525,7 +545,7 @@ def main() -> None:
         epilog="""
 Examples:
     life-index search --query "重构"
-    life-index search --query "回国 OR 回家 OR 航班" --limit 0
+    life-index search --query "回国的航班" --also "回家的飞机" --also "flight home"
     life-index search --query "重构" --level 3
     life-index search --topic work --project Life-Index
     life-index search --date-from 2026-01-01 --date-to 2026-03-04
@@ -537,6 +557,15 @@ Examples:
     parser.add_argument(
         "--query",
         help='搜索关键词（支持大写 FTS5 布尔操作符，如 "词A OR 词B OR 词C" 做单次多词联合召回）',
+    )
+    parser.add_argument(
+        "--also",
+        action="append",
+        default=None,
+        help=(
+            "同一问题的另一种说法（同义词、口语、别名、另一种语言；可重复传入）；"
+            "与 --query 一起搜索，只增加结果，不替换原话"
+        ),
     )
     parser.add_argument("--topic", help="按主题过滤 (如 work, learn, life)")
     parser.add_argument("--year", type=int, help="L0 prefilter: restrict to year")
@@ -677,6 +706,7 @@ Examples:
 
     result = run_search(
         query=args.query,
+        also=args.also,
         topic=args.topic,
         project=args.project,
         tags=tags,

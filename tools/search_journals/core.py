@@ -13,7 +13,7 @@ import time
 from datetime import date
 from importlib import import_module
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, Sequence
 
 from ..lib.entity_graph import load_entity_graph_for_search
 from ..lib.entity_runtime import (
@@ -1159,6 +1159,7 @@ def hierarchical_search(  # noqa: C901 - unified orchestrator over pipeline bran
     use_metadata_cache: bool = True,
     derived_index_only: bool = False,
     entry_kind: Optional[List[str]] = None,
+    also: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     """
     分层搜索（keyword/entity only；--semantic* 已废弃为空操作）
@@ -1167,7 +1168,13 @@ def hierarchical_search(  # noqa: C901 - unified orchestrator over pipeline bran
 
     当 level=1 或 level=2 时，按原逻辑提前返回（向后兼容）。
     level=3（默认）运行关键词 + Entity Graph 管道。semantic 参数保留为兼容 no-op。
+
+    ``also`` 是同一问题的其他说法（同义词、口语、别名、另一种语言），由调用方给出；
+    它们与原话一起搜索，只增加结果，不替换原话。
     """
+    also = [text.strip() for text in also or () if text and text.strip()]
+    if also and not (query and query.strip()):
+        query, also = also[0], also[1:]
     try:
         entry_kind = normalize_entry_kind_filter(entry_kind)
     except LifeIndexError as exc:
@@ -1229,6 +1236,8 @@ def hierarchical_search(  # noqa: C901 - unified orchestrator over pipeline bran
     }
     if entry_kind:
         result["query_params"]["entry_kind"] = entry_kind
+    if also:
+        result["query_params"]["also"] = also
 
     # Round 10 T1.2: Expose entity graph status
     from ..lib.entity_graph import check_graph_status
@@ -1565,6 +1574,7 @@ def hierarchical_search(  # noqa: C901 - unified orchestrator over pipeline bran
             candidate_paths=candidate_paths,
             fallback_query=_user_query if _user_query != query else None,
             also_terms=_other_names,
+            wordings=also,
             use_metadata_cache=use_metadata_cache,
             index_signature_current=_index_fallback_verdict,
             entry_kind=entry_kind,

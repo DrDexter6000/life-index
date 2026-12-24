@@ -75,10 +75,17 @@ triggers:
 | Query shape | Route |
 |:---|:---|
 | Literal / exact wording claim（逐字/原文主张） | `life-index search --query "..."` 定位候选（`search` 经 Entity Graph 扩展，`--no-semantic` 为弃用 no-op）；原文主张**必须**经 `journal get` / `journal batch-get` 核实 |
-| 日常关键词/实体/过滤检索 | `life-index search --query "..." --compact`（或 MCP `search(compact=true)`；可加 `--entry-kind journal\|fragment` 过滤类型）；按返回顺序看，`match_level: partial` 只命中部分查询词，靠前的若都是它，说明没有完整命中，别当成找到了原话 |
-| 开放式回忆 / 证据发现 | `life-index smart-search --query "..." --include-evidence` |
+| 日常检索、回忆往事 | 按下方「搜索五步」：`life-index search --query "用户原话" --also "另一种说法" --compact`（或 MCP `search(compact=true)`；可加 `--entry-kind journal\|fragment` 过滤类型） |
+| 要附证据包 | `life-index smart-search --query "..." --also "..." --include-evidence`（引擎与步骤相同） |
 | 时间范围、分面、计数、枚举、跨分面 | 加载 [Full grounded query playbook](references/GROUNDED_QUERY_PLAYBOOK.md)，走 `index-tree ensure`，按 `ensure` -> `discover` -> `navigate` 再有界读原文（人物关系查询用 `index-tree navigate --entity-neighbors`） |
 | 杂志式分析或显式 `GROUNDED`/`PARTIAL`/`UNGROUNDED` | 加载同一个 [Full grounded query playbook](references/GROUNDED_QUERY_PLAYBOOK.md) |
+
+**搜索五步**
+1. **先理解**：要某一篇、要全部，还是要个数（走 `aggregate`）？谁、何时、何事？
+2. **一次搜全**：用户原话整句放进 `--query`，不替换、不删减；同义、口语、别名、另一种语言等说法各用一个 `--also` 带上，只增加结果。大写 `AND`、日期等过滤会排除条目，只在用户明确限定时用，你推测的不算。
+3. **先看 `overview`**：总数、下一页（`next_offset`）、按命中程度/年份/说法的篇数、过滤范围外几篇。`literal` / `all_terms` 含原话或全部词；靠前的若都是 `partial`（只含部分词），就是没有找到原话。
+4. **不够再来**：换说法、调整范围或翻页。找到即停，一轮没有新的相关条目也停，最多三轮；仍没把握就告诉用户搜过哪些说法，问要不要继续。用户要“全部”时逐页取完，翻页不算轮数。
+5. **读原文再答**：用 `journal get` / `journal batch-get` 核实，说明共几篇、看了几篇。
 
 - **整理稿通道**：`navigate` 中 `digests[]` 与 `entry_pointers` 分列；分页列出整理稿用 `life-index digest list [--limit N --offset M]`，读单篇用 `life-index digest show --date YYYY-MM-DD`，**绝不把整理稿路径传给 `journal batch-get` 或 `--entry-kind digest`**。
 - **计数 vs 观测序列选择**：`aggregate` owns counts, buckets, and claim envelopes（`life-index aggregate --range ... --unit ... --predicate ... --json`）；`trajectory` owns typed observation series（`life-index trajectory --field ... --range YYYY-MM..YYYY-MM`）。Do not use `trajectory` as a hidden counter, and do not use `aggregate` to extract field-value time series.

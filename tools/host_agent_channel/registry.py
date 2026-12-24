@@ -56,7 +56,19 @@ class JournalGetParams:
 class SearchParams:
     """Typed, deterministic query inputs accepted by the channel search method."""
 
-    query: str | None = field(default=None, metadata={"description": "Search query."})
+    query: str | None = field(
+        default=None,
+        metadata={"description": "The user's question or words, as they said them."},
+    )
+    also: tuple[str, ...] | None = field(
+        default=None,
+        metadata={
+            "description": (
+                "Other wordings of the same question (synonyms, colloquial names, "
+                "another language). Searched together with query; they only add results."
+            )
+        },
+    )
     topic: str | None = field(default=None, metadata={"description": "Topic filter."})
     project: str | None = field(default=None, metadata={"description": "Project filter."})
     tags: tuple[str, ...] | None = field(

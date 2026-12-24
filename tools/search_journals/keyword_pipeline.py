@@ -470,6 +470,7 @@ def _annotate_match_levels(
     l2_results: list[dict[str, Any]],
     l3_results: list[dict[str, Any]],
     bodies: dict[str, str],
+    wordings: Sequence[str] = (),
 ) -> None:
     """Attach ``match_level`` to every candidate of a multi-word plain query.
 
@@ -477,11 +478,16 @@ def _annotate_match_levels(
     non-stopword term, ``partial`` contains only some. It explains a result; it
     never removes one (CHARTER §1.11). Queries with explicit operators or quotes
     state their own matching rule and are left alone.
+
+    The level is always judged by the user's own words. The caller's other
+    ``wordings`` are guesses about them: they bring in entries, and
+    ``matched_wordings`` names the ones an entry answers in full, but they never
+    lift an entry above one that contains what the user said.
     """
     if '"' in query:
         return
-    terms = smallest_words(query_words(query))
-    if len(terms) < 2:
+    terms = {text: smallest_words(query_words(text)) for text in (query, *wordings)}
+    if len(terms[query]) < 2 and not wordings:
         return
 
     # An entry can surface through both layers: judge it once, by everything
@@ -492,17 +498,27 @@ def _annotate_match_levels(
         text = _match_level_text(item, bodies.get(key))
         texts[key] = f"{texts[key]}\0{text}" if key in texts else text
 
-    judged: dict[str, tuple[str, float]] = {}
+    judged: dict[str, tuple[str, float, list[str]]] = {}
     for key, text in texts.items():
-        if _contains_literal_query(text, query):
-            judged[key] = ("literal", 1.0)
-            continue
-        share = _count_distinct_token_hits(text, terms) / len(terms)
-        judged[key] = ("all_terms" if share == 1 else "partial", share)
+        shares = {
+            wording: (
+                1.0
+                if _contains_literal_query(text, wording)
+                else _count_distinct_token_hits(text, words) / (len(words) or 1)
+            )
+            for wording, words in terms.items()
+        }
+        level = "all_terms" if shares[query] == 1 else "partial"
+        if level == "all_terms" and _contains_literal_query(text, query):
+            level = "literal"
+        answered = [wording for wording, share in shares.items() if share == 1]
+        judged[key] = (level, max(shares.values()), answered)
     for item in [*l2_results, *l3_results]:
-        level, share = judged[_l3_item_identity(item)]
+        level, share, matched = judged[_l3_item_identity(item)]
         item["match_level"] = level
         item["confidence"] = classify_confidence(level, share)
+        if wordings:
+            item["matched_wordings"] = matched
 
 
 def run_keyword_pipeline(
@@ -522,6 +538,7 @@ def run_keyword_pipeline(
     candidate_paths: set[str] | None = None,
     fallback_query: str | None = None,
     also_terms: Sequence[str] = (),
+    wordings: Sequence[str] = (),
     use_metadata_cache: bool = True,
     index_signature_current: bool | None = None,
     entry_kind: list[str] | None = None,
@@ -543,7 +560,8 @@ def run_keyword_pipeline(
         use_index: 是否使用 FTS 索引加速
         fts_min_relevance: FTS 最低相关性阈值
         fallback_query: 用户的原始问句（纠错、展开之前）；它的词总会被搜索
-        also_terms: 按原文一并搜索的其他说法（实体别名、宿主给出的同义说法）
+        also_terms: 按原文一并搜索的其他名称（已识别实体的别名）
+        wordings: 宿主给出的同一问题的其他说法；与原话一起搜索，不替换原话
         index_signature_current: 搜索 preflight 的签名检查结论；``None`` 时
             本函数自行做一次只读签名检查
 
@@ -556,6 +574,7 @@ def run_keyword_pipeline(
     normalized_fallback_query = (
         normalize_query(fallback_query) if fallback_query is not None else None
     )
+    wordings = list(dict.fromkeys(filter(None, map(normalize_query, wordings))))
     l3_fallback_scan_query = normalized_fallback_query or normalized_query
     # The file scan looks for the same terms as the index query, so a search
     # without a usable index finds the same entries.
@@ -671,8 +690,13 @@ def run_keyword_pipeline(
             wanted = _structured_query(normalized_query)
             fts_query = _enforce_fts_budget(wanted)
             dropped_terms = len(_lex_fts_query(wanted)) - len(_lex_fts_query(fts_query))
+            if wordings:
+                other, dropped_too = build_plain_query(" ".join(wordings))
+                fts_query, dropped_terms = f"({fts_query}) OR {other}", dropped_terms + dropped_too
         else:
-            asked = " ".join(q for q in (normalized_fallback_query, normalized_query) if q)
+            asked = " ".join(
+                q for q in (normalized_fallback_query, normalized_query, *wordings) if q
+            )
             fts_query, dropped_terms = build_plain_query(asked, also_terms)
         l3_alternate_scan_query = fts_query or None
         if dropped_terms:
@@ -690,13 +714,9 @@ def run_keyword_pipeline(
                 # threshold. The explicit ``fts_min_relevance`` threshold is
                 # applied (and counted) AFTER retrieval, below, making this
                 # pipeline the single threshold authority.
-                fts_results = search_fts(
-                    fts_query,
-                    date_from,
-                    date_to,
-                    limit=0,
-                    min_relevance=0,
-                )
+                # Filters are applied below, so that what they leave out can be
+                # counted and reported.
+                fts_results = search_fts(fts_query, limit=0, min_relevance=0)
                 fts_error = get_last_fts_error()
                 if fts_error:
                     perf["fts_error"] = 1.0
@@ -779,7 +799,10 @@ def run_keyword_pipeline(
                 perf["fts_error"] = 1.0
                 logger.error("FTS search exception; falling back to content scan: %s", e)
 
+        matched_anywhere = len(l3_results)
         l3_results = _filter_candidate_items(l3_results)
+        if candidate_paths is not None and use_index and not perf.get("fts_error"):
+            perf["matches_outside_filters"] = matched_anywhere - len(l3_results)
 
         # The index covers every metadata field too, so once it is known to be
         # current a metadata row it did not return is no match (the L2 filter
@@ -809,6 +832,7 @@ def run_keyword_pipeline(
                 l2_results,
                 l3_results,
                 indexed_bodies,
+                wordings,
             )
 
     # Phase 1: high-cardinality fail-closed backstop. With full materialization
