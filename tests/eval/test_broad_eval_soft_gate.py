@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import importlib
-import os
 from pathlib import Path
 
 import pytest
@@ -28,9 +27,8 @@ def _make_temp_gold_set(tmp_path: Path, queries: list[dict]) -> Path:
 
 
 @pytest.fixture(autouse=True)
-def _anchor():
-    os.environ["LIFE_INDEX_TIME_ANCHOR"] = "2026-05-04"
-    yield
+def _anchor(monkeypatch):
+    monkeypatch.setenv("LIFE_INDEX_TIME_ANCHOR", "2026-05-04")
 
 
 @pytest.fixture

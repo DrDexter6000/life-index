@@ -149,7 +149,7 @@ def frontmatter_rewrite_blocker(content: str) -> Optional[str]:
     metadata, body, unreadable = _read_frontmatter(content)
     if unreadable:
         return "unreadable"
-    if _physical_content_key(content):
+    if has_physical_content_key(content):
         return "content_key_in_frontmatter"
 
     try:
@@ -162,7 +162,7 @@ def frontmatter_rewrite_blocker(content: str) -> Optional[str]:
     return None if same else "not_round_trippable"
 
 
-def _physical_content_key(content: str) -> bool:
+def has_physical_content_key(content: str) -> bool:
     """Whether the raw frontmatter block physically holds a dropped ``content``.
 
     True when the raw block's YAML maps ``content`` to a string (the reader
@@ -188,6 +188,9 @@ def _physical_content_key(content: str) -> bool:
     if isinstance(loaded, dict):
         return isinstance(loaded.get("content"), str)
     return False
+
+
+_physical_content_key = has_physical_content_key
 
 
 def rewrite_form(metadata: Dict[Any, Any]) -> Dict[Any, Any]:

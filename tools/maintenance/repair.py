@@ -103,7 +103,7 @@ def _archive_destination(root: Path, rel_path: str, source_bytes: bytes) -> Path
     return base.with_name(f"{stem}.{digest}{suffix}")
 
 
-def _archive_destination_under(
+def archive_destination_under(
     root: Path, archive_root: str, rel_path: str, source_bytes: bytes
 ) -> Path:
     base = root / archive_root / rel_path
@@ -118,6 +118,9 @@ def _archive_destination_under(
         candidate = base.with_name(f"{stem}.{digest}-{counter}{suffix}")
         counter += 1
     return candidate
+
+
+_archive_destination_under = archive_destination_under
 
 
 def _is_symlink_or_reparse_existing(path: Path) -> bool:
@@ -160,7 +163,7 @@ def _journals_lock_path(root: Path) -> Path:
     return root / ".cache" / "journals.lock"
 
 
-def _orphan_attachment_source(root: Path, orphan_rel: str) -> tuple[Path | None, str]:
+def orphan_attachment_source(root: Path, orphan_rel: str) -> tuple[Path | None, str]:
     pure = PurePosixPath(orphan_rel)
     if (
         not orphan_rel
@@ -184,6 +187,9 @@ def _orphan_attachment_source(root: Path, orphan_rel: str) -> tuple[Path | None,
     if not source.is_file():
         return None, "Orphan attachment is no longer a regular file."
     return source, ""
+
+
+_orphan_attachment_source = orphan_attachment_source
 
 
 def _orphan_attachment_precheck(root: Path, orphan_rel: str) -> str | None:

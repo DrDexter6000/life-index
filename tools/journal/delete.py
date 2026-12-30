@@ -49,20 +49,20 @@ from tools.lib.workflow_signals import (
     derive_write_statuses,
     record_side_effect,
 )
-from tools.maintenance.audit import _collect_markdown_attachment_refs, _iter_live_markdown
+from tools.maintenance.audit import collect_markdown_attachment_refs, iter_live_markdown
 from tools.maintenance.repair import (
     ArchivedBytesDiffer,
-    _archive_destination_under,
-    _orphan_attachment_source,
+    archive_destination_under,
     archive_file,
+    orphan_attachment_source,
 )
 from tools.maintenance.restore import (
-    _archive_manifest_path,
-    _is_symlink_or_reparse,
-    _load_manifest,
-    _original_target,
-    _validate_manifest_against_archive,
-    _write_json_atomic,
+    archive_manifest_path,
+    is_symlink_or_reparse,
+    load_manifest,
+    original_target,
+    validate_manifest_against_archive,
+    write_json_atomic,
 )
 from tools.write_journal.index_updater import refresh_index_b
 
@@ -201,7 +201,7 @@ def _plan(root: Path, rel_path: str) -> tuple[dict[str, Any], bytes]:
     used_by: dict[str, list[str]] = {}
     unlisted: list[Path] = []
     unread: list[str] = []
-    for other in _iter_live_markdown(root, unlisted):
+    for other in iter_live_markdown(root, unlisted):
         if other == path:
             continue
         other_rel = other.relative_to(root).as_posix()
@@ -226,7 +226,7 @@ def _plan(root: Path, rel_path: str) -> tuple[dict[str, Any], bytes]:
             kept.append({"rel_path": rel, "reason": "shared", "used_by": used_by[rel]})
         elif not (root / rel).exists():
             kept.append({"rel_path": rel, "reason": "missing", "used_by": []})
-        elif _orphan_attachment_source(root, rel)[0] is None:
+        elif orphan_attachment_source(root, rel)[0] is None:
             kept.append({"rel_path": rel, "reason": "not_a_regular_file", "used_by": []})
         elif unread:
             # A file nobody could read may use it too.
@@ -271,13 +271,13 @@ def _plan_restore(root: Path, rel_path: str) -> tuple[dict[str, Any], bytes, lis
         )
     if not archived.is_file():
         raise EntryDeletionError("JOURNAL_NOT_FOUND", "No deleted entry has this path.")
-    if _is_symlink_or_reparse(archived) or _original_target(root, rel_path) is None:
+    if is_symlink_or_reparse(archived) or original_target(root, rel_path) is None:
         raise EntryDeletionError("JOURNAL_PATH_INVALID", "The deleted entry is a link.")
     raw = archived.read_bytes()
-    manifest, problem = _load_manifest(_archive_manifest_path(archived))
+    manifest, problem = load_manifest(archive_manifest_path(archived))
     if manifest is not None:
         archive_rel = archived.relative_to(root).as_posix()
-        _original, _code, problem = _validate_manifest_against_archive(manifest, archive_rel, raw)
+        _original, _code, problem = validate_manifest_against_archive(manifest, archive_rel, raw)
     if problem is not None:
         raise EntryDeletionError("JOURNAL_RESTORE_FAILED", problem, {"rel_path": rel_path})
 
@@ -316,7 +316,7 @@ def _used_in(text: str, attachments: list[str], path: Path, root: Path) -> list[
     rest = [rel for rel in attachments if rel not in used]
     if any("\\" in text or _folded(rel.rsplit("/", 1)[-1]) in folded for rel in rest):
         refs: dict[str, list[dict[str, Any]]] = {}
-        _collect_markdown_attachment_refs(path, text, root, refs)
+        collect_markdown_attachment_refs(path, text, root, refs)
         used += [rel for rel in rest if rel in refs]
     return used
 
@@ -329,11 +329,11 @@ def _folded(text: str) -> str:
 def _attachments_of(path: Path, raw: bytes, root: Path) -> list[str]:
     """The attachment paths an entry at ``path`` refers to."""
     refs: dict[str, list[dict[str, Any]]] = {}
-    _collect_markdown_attachment_refs(path, raw.decode("utf-8", errors="replace"), root, refs)
+    collect_markdown_attachment_refs(path, raw.decode("utf-8", errors="replace"), root, refs)
     return sorted(
         rel
         for rel in refs
-        if rel.startswith("attachments/") and _original_target(root, rel) is not None
+        if rel.startswith("attachments/") and original_target(root, rel) is not None
     )
 
 
@@ -381,14 +381,14 @@ def _set_aside_older_copy(root: Path, rel_path: str, destination: Path) -> None:
     """Keep a copy left by an earlier deletion (put back by hand, not restored)."""
     if not destination.exists():
         return
-    aside = _archive_destination_under(
+    aside = archive_destination_under(
         root, DELETED_ENTRIES_ROOT, rel_path, destination.read_bytes()
     )
-    manifest, _problem = _load_manifest(_archive_manifest_path(destination))
+    manifest, _problem = load_manifest(archive_manifest_path(destination))
     destination.replace(aside)
     if manifest is not None:
         manifest["archive_path"] = aside.relative_to(root).as_posix()
-        _write_json_atomic(_archive_manifest_path(aside), manifest)
+        write_json_atomic(archive_manifest_path(aside), manifest)
 
 
 def _move_attachments(root: Path, result: dict[str, Any]) -> None:
@@ -414,13 +414,13 @@ def _bring_back(root: Path, rel_path: str) -> None:
     archived = deleted_counterpart(target, root)
     target.parent.mkdir(parents=True, exist_ok=True)
     archived.replace(target)
-    manifest_path = _archive_manifest_path(archived)
-    manifest, _problem = _load_manifest(manifest_path)
+    manifest_path = archive_manifest_path(archived)
+    manifest, _problem = load_manifest(manifest_path)
     if manifest is not None:
         manifest["status"] = "restored"
         manifest["restored_at"] = datetime.now(timezone.utc).isoformat()
         try:
-            _write_json_atomic(manifest_path, manifest)
+            write_json_atomic(manifest_path, manifest)
         except OSError:
             pass  # The file is back; only the record of it is behind.
 
@@ -514,7 +514,7 @@ class _journals_lock:
 
 
 def _deleted_at(archived: Path) -> str:
-    manifest, _problem = _load_manifest(_archive_manifest_path(archived))
+    manifest, _problem = load_manifest(archive_manifest_path(archived))
     return str((manifest or {}).get("archived_at") or "")
 
 

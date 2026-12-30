@@ -149,7 +149,7 @@ def _detect_layout(data_dir: Path) -> list[Issue]:
     ]
 
 
-def _iter_live_markdown(data_dir: Path, unreadable: list[Path] | None = None) -> list[Path]:
+def iter_live_markdown(data_dir: Path, unreadable: list[Path] | None = None) -> list[Path]:
     """Enumerate live Markdown content files, never dot-directories or indexes.
 
     Live content is fragments and digests under ``Journals/`` through the
@@ -182,6 +182,9 @@ def _iter_live_markdown(data_dir: Path, unreadable: list[Path] | None = None) ->
     if entities_dir.is_dir():
         paths.extend(sorted(p for p in entities_dir.glob("*.md") if p.is_file()))
     return paths
+
+
+_iter_live_markdown = iter_live_markdown
 
 
 def _iter_markdown(data_dir: Path) -> list[Path]:
@@ -243,16 +246,16 @@ def _body_start_offset(text: str) -> int:
     are never missed.
     """
     from tools.lib.frontmatter import (
-        _physical_content_key,
         frontmatter_is_unreadable,
         frontmatter_opens_block,
+        has_physical_content_key,
         is_frontmatter_delimiter_line,
     )
 
     if (
         not frontmatter_opens_block(text)
         or frontmatter_is_unreadable(text)
-        or _physical_content_key(text)
+        or has_physical_content_key(text)
     ):
         return 0
     lines = text.splitlines(keepends=True)
@@ -618,7 +621,7 @@ def _link_points_into_attachments(
     return False
 
 
-def _collect_markdown_attachment_refs(
+def collect_markdown_attachment_refs(
     path: Path,
     text: str,
     data_dir: Path,
@@ -678,6 +681,9 @@ def _collect_markdown_attachment_refs(
             location="body",
             line=line,
         )
+
+
+_collect_markdown_attachment_refs = collect_markdown_attachment_refs
 
 
 def _iter_revision_markdown(data_dir: Path) -> list[Path]:

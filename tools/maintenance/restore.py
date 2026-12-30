@@ -52,7 +52,7 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _is_symlink_or_reparse(path: Path) -> bool:
+def is_symlink_or_reparse(path: Path) -> bool:
     try:
         if path.is_symlink():
             return True
@@ -60,6 +60,9 @@ def _is_symlink_or_reparse(path: Path) -> bool:
     except OSError:
         return False
     return bool(getattr(stat_result, "st_file_attributes", 0) & _FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+_is_symlink_or_reparse = is_symlink_or_reparse
 
 
 def _journals_lock_path(root: Path) -> Path:
@@ -75,11 +78,14 @@ def _journals_lock_path(root: Path) -> Path:
     return root / ".cache" / "journals.lock"
 
 
-def _archive_manifest_path(archive_file: Path) -> Path:
+def archive_manifest_path(archive_file: Path) -> Path:
     return archive_file.with_name(archive_file.name + ARCHIVE_MANIFEST_SUFFIX)
 
 
-def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+_archive_manifest_path = archive_manifest_path
+
+
+def write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     """Atomically replace one JSON sidecar; the staging temp is dot-prefixed."""
     temp_path = path.with_name(f".{path.name}.tmp")
     try:
@@ -94,6 +100,9 @@ def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
         except OSError:
             pass
         raise
+
+
+_write_json_atomic = write_json_atomic
 
 
 def _normalize_relative_posix(raw_path: Any) -> str | None:
@@ -135,7 +144,7 @@ def _archive_candidate(root: Path, archive_rel: str) -> Path | None:
     return candidate
 
 
-def _original_target(root: Path, original_rel: str) -> Path | None:
+def original_target(root: Path, original_rel: str) -> Path | None:
     if not _is_valid_original_relative(original_rel):
         return None
     candidate = root.joinpath(*PurePosixPath(original_rel).parts)
@@ -149,6 +158,9 @@ def _original_target(root: Path, original_rel: str) -> Path | None:
     return candidate
 
 
+_original_target = original_target
+
+
 def _infer_original_path(archive_rel: str) -> str | None:
     """Strip the ``.trash/maintenance/<category>/`` prefix from a legacy archive."""
     parts = PurePosixPath(archive_rel).parts
@@ -160,7 +172,7 @@ def _infer_original_path(archive_rel: str) -> str | None:
     return under_maintenance[0]
 
 
-def _load_manifest(manifest_path: Path) -> tuple[dict[str, Any] | None, str | None]:
+def load_manifest(manifest_path: Path) -> tuple[dict[str, Any] | None, str | None]:
     if not manifest_path.is_file():
         return None, None
     try:
@@ -172,7 +184,10 @@ def _load_manifest(manifest_path: Path) -> tuple[dict[str, Any] | None, str | No
     return payload, None
 
 
-def _validate_manifest_against_archive(
+_load_manifest = load_manifest
+
+
+def validate_manifest_against_archive(
     manifest: dict[str, Any],
     archive_rel: str,
     archive_bytes: bytes,
@@ -211,6 +226,9 @@ def _validate_manifest_against_archive(
             "Archived file size does not match the archive manifest size.",
         )
     return manifest_original, None, None
+
+
+_validate_manifest_against_archive = validate_manifest_against_archive
 
 
 def _historical_refs_for(

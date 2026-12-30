@@ -54,8 +54,9 @@ def seed() -> int:
 
 
 def test_the_day_itself_comes_before_entries_that_mention_it(
-    isolated_data_dir: Path, seed: int
+    isolated_data_dir: Path, seed: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.delenv("LIFE_INDEX_TIME_ANCHOR", raising=False)
     today = date.today()
     # Any day of this year that has passed: "12月21日" without a year means it.
     passed = (today - date(today.year, 1, 1)).days

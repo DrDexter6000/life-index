@@ -1482,9 +1482,10 @@ def run_evaluation(
         use_overlay = False
     elif use_overlay is None:
         use_overlay = True
-    # F1: Deterministic eval anchor injection
+    # F1: Deterministic eval anchor injection (restored after evaluation so
+    # in-process callers and pytest workers never see a leaked anchor).
+    _prev_anchor = os.environ.get("LIFE_INDEX_TIME_ANCHOR")
     _anchor = _get_eval_anchor_date()
-    _inject_eval_anchor(_anchor)
 
     eval_data_available = eval_query_set_available(queries_path)
     all_queries, overlay_applied_count, overlay_warnings, applied_query_ids = (
@@ -1509,32 +1510,39 @@ def run_evaluation(
 
     context = _live_data_dir() if live else _temporary_data_dir(data_dir)
 
-    with context:
-        all_docs = _collect_all_indexed_docs()
-        per_query, failures = _evaluate_queries(
-            queries,
-            use_semantic=use_semantic,
-            all_docs=all_docs,
-            applied_query_ids=applied_query_ids,
-        )
-        aggregate_diagnostic = data_dir is None or live
-        aggregate_eval = _evaluate_aggregate_queries(
-            aggregate_queries,
-            diagnostic_only=aggregate_diagnostic,
-        )
-        smart_aggregate_eval = _evaluate_smart_aggregate_queries(
-            smart_aggregate_queries,
-            diagnostic_only=aggregate_diagnostic,
-        )
-        timeline_eval = _evaluate_timeline_queries(
-            timeline_queries,
-            diagnostic_only=aggregate_diagnostic,
-        )
+    try:
+        _inject_eval_anchor(_anchor)
+        with context:
+            all_docs = _collect_all_indexed_docs()
+            per_query, failures = _evaluate_queries(
+                queries,
+                use_semantic=use_semantic,
+                all_docs=all_docs,
+                applied_query_ids=applied_query_ids,
+            )
+            aggregate_diagnostic = data_dir is None or live
+            aggregate_eval = _evaluate_aggregate_queries(
+                aggregate_queries,
+                diagnostic_only=aggregate_diagnostic,
+            )
+            smart_aggregate_eval = _evaluate_smart_aggregate_queries(
+                smart_aggregate_queries,
+                diagnostic_only=aggregate_diagnostic,
+            )
+            timeline_eval = _evaluate_timeline_queries(
+                timeline_queries,
+                diagnostic_only=aggregate_diagnostic,
+            )
 
-        # M4-A1: Collect doc catalog for IR eval artifacts
-        from tools.eval.eval_doc_catalog import collect_eval_doc_catalog
+            # M4-A1: Collect doc catalog for IR eval artifacts
+            from tools.eval.eval_doc_catalog import collect_eval_doc_catalog
 
-        _ir_doc_catalog = collect_eval_doc_catalog()
+            _ir_doc_catalog = collect_eval_doc_catalog()
+    finally:
+        if _prev_anchor is None:
+            os.environ.pop("LIFE_INDEX_TIME_ANCHOR", None)
+        else:
+            os.environ["LIFE_INDEX_TIME_ANCHOR"] = _prev_anchor
 
     by_category: dict[str, list[dict[str, Any]]] = {}
     for item in per_query:
@@ -1823,15 +1831,22 @@ def compare_against_baseline(
 ) -> dict[str, Any]:
     """Run evaluation and compare current results against a saved baseline."""
     baseline = json.loads(Path(baseline_path).read_text(encoding="utf-8"))
-    # F1: Pin current eval to the same anchor as the baseline
+    # F1: Pin current eval to the same anchor as the baseline (and restore on exit)
+    _prev_anchor = os.environ.get("LIFE_INDEX_TIME_ANCHOR")
     _baseline_anchor = baseline.get("frozen_at") or baseline.get("anchor_date")
     if _baseline_anchor:
         os.environ["LIFE_INDEX_TIME_ANCHOR"] = _baseline_anchor
-    current = run_evaluation(
-        data_dir=data_dir,
-        use_semantic=use_semantic,
-        queries_path=queries_path,
-    )
+    try:
+        current = run_evaluation(
+            data_dir=data_dir,
+            use_semantic=use_semantic,
+            queries_path=queries_path,
+        )
+    finally:
+        if _prev_anchor is None:
+            os.environ.pop("LIFE_INDEX_TIME_ANCHOR", None)
+        else:
+            os.environ["LIFE_INDEX_TIME_ANCHOR"] = _prev_anchor
 
     metric_deltas: dict[str, dict[str, float]] = {}
     for metric_name in ("mrr_at_5", "recall_at_5", "precision_at_5", "ndcg_at_5"):
