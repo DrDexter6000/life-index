@@ -220,3 +220,43 @@ def test_bare_tricky_attachment_refs_and_md_anchor_agree_across_verify_and_audit
     assert by_name["attachment_refs"]["status"] == "ok"
     assert by_name["attachment_refs"]["issues"] == []
     assert audit["issues"] == []
+
+
+def test_frontmatter_attachment_with_spaces_produces_no_phantom_ref(
+    isolated_data_dir: Path,
+) -> None:
+    """Frontmatter attachments containing spaces are never truncated by bare-body scan."""
+    from tools.maintenance.audit import _attachment_refs, run_audit
+    from tools.verify.core import run_verify
+
+    att_dir = isolated_data_dir / "attachments" / "2026" / "03"
+    att_dir.mkdir(parents=True, exist_ok=True)
+    (att_dir / "shared photo.txt").write_bytes(b"photo bytes")
+
+    journal_dir = isolated_data_dir / "Journals" / "2026" / "03"
+    journal_dir.mkdir(parents=True, exist_ok=True)
+    (journal_dir / f"life-index_{DATE}_005.md").write_text(
+        "---\n"
+        "title: Space Attachment Fixture\n"
+        f"date: {DATE}\n"
+        "topic: testing\n"
+        "attachments:\n"
+        "- filename: shared photo.txt\n"
+        "  rel_path: ../../../attachments/2026/03/shared photo.txt\n"
+        "---\n\n"
+        "Body without inline attachment link.\n",
+        encoding="utf-8",
+    )
+
+    refs = _attachment_refs(isolated_data_dir)
+    assert set(refs) == {"attachments/2026/03/shared photo.txt"}
+    assert all(
+        entry["location"] == "frontmatter" for entry in refs["attachments/2026/03/shared photo.txt"]
+    )
+
+    verify = run_verify()
+    audit = run_audit(data_dir=isolated_data_dir, domains=["attachments", "links"])
+    by_name = {check["name"]: check for check in verify["checks"]}
+    assert by_name["attachment_refs"]["status"] == "ok"
+    assert by_name["attachment_refs"]["issues"] == []
+    assert audit["issues"] == []

@@ -352,6 +352,36 @@ def test_a_reference_in_frontmatter_keeps_a_shared_attachment(
     assert {"rel_path": photo, "reason": "shared", "used_by": [B]} in kept
 
 
+def test_delete_preview_has_no_phantom_attachment_for_spaced_frontmatter_names(
+    isolated_data_dir: Path, capsys
+) -> None:
+    solo = "attachments/2026/05/solo photo.txt"
+    shared = "attachments/2026/05/shared photo.txt"
+    _put(isolated_data_dir, solo, "solo bytes")
+    _put(isolated_data_dir, shared, "shared bytes")
+    _put(
+        isolated_data_dir,
+        A,
+        "---\ntitle: 带空格附件\ndate: 2026-05-20\nattachments:\n"
+        "- filename: solo photo.txt\n  rel_path: ../../../attachments/2026/05/solo photo.txt\n"
+        "- filename: shared photo.txt\n  rel_path: ../../../attachments/2026/05/shared photo.txt\n"
+        "---\n\n正文无内联链接。\n",
+    )
+    _put(
+        isolated_data_dir,
+        B,
+        "---\ntitle: 共用方\ndate: 2026-05-21\n---\n\n"
+        "![](<../../../attachments/2026/05/shared photo.txt>)\n",
+    )
+
+    seen = _ok(capsys, "delete", "--path", A, "--dry-run")
+
+    assert seen["attachments"] == {
+        "moves": [solo],
+        "kept": [{"rel_path": shared, "reason": "shared", "used_by": [B]}],
+    }
+
+
 def test_restore_never_replaces_another_file(archive: Path, capsys) -> None:
     _delete(capsys, A)
     _put(archive, OWN, "somebody else's file")

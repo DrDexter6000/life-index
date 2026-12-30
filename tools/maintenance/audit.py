@@ -230,6 +230,40 @@ def _text_without_notes(text: str) -> str:
     return text[:start]
 
 
+def _body_start_offset(text: str) -> int:
+    """Character offset where the Markdown body begins after readable frontmatter.
+
+    Body link and bare-attachment scans must not re-parse a readable YAML
+    frontmatter block that ``_collect_frontmatter_attachment_refs`` has already
+    parsed — otherwise a frontmatter attachment path containing spaces (e.g.
+    ``shared photo.txt``) gets truncated at the first space by the bare-body
+    pattern into a phantom missing attachment. Files without a frontmatter
+    block, with unreadable frontmatter, or with legacy frontmatter-embedded
+    ``content:`` fall back to offset 0 so references in damaged or legacy text
+    are never missed.
+    """
+    from tools.lib.frontmatter import (
+        _physical_content_key,
+        frontmatter_is_unreadable,
+        frontmatter_opens_block,
+        is_frontmatter_delimiter_line,
+    )
+
+    if (
+        not frontmatter_opens_block(text)
+        or frontmatter_is_unreadable(text)
+        or _physical_content_key(text)
+    ):
+        return 0
+    lines = text.splitlines(keepends=True)
+    offset = len(lines[0])
+    for line in lines[1:]:
+        offset += len(line)
+        if is_frontmatter_delimiter_line(line.rstrip("\r\n")):
+            return offset
+    return 0
+
+
 def _detect_search_index(data_dir: Path) -> list[Issue]:
     index_dir = data_dir / ".index"
     if index_dir.exists():
@@ -393,10 +427,12 @@ def _detect_links(data_dir: Path) -> list[Issue]:
         if text is None:
             continue
         text = _text_without_notes(text)
+        body_start = _body_start_offset(text)
+        body_slice = text[body_start:]
         rel = _rel_path(data_dir, path)
         broken_lines: dict[str, list[int]] = {}
         target_order: list[str] = []
-        for match in MARKDOWN_INLINE_LINK_PATTERN.finditer(text):
+        for match in MARKDOWN_INLINE_LINK_PATTERN.finditer(body_slice):
             raw_target = clean_markdown_link_target(match.group("target"))
             if (
                 not raw_target
@@ -405,7 +441,7 @@ def _detect_links(data_dir: Path) -> list[Issue]:
             ):
                 continue
             if _link_target_exists(path, raw_target, data_dir) is False:
-                line = text.count("\n", 0, match.start()) + 1
+                line = text.count("\n", 0, body_start + match.start()) + 1
                 if raw_target not in broken_lines:
                     broken_lines[raw_target] = []
                     target_order.append(raw_target)
@@ -603,7 +639,9 @@ def _collect_markdown_attachment_refs(
         source_path=effective_source_path,
     )
     body_text = _text_without_notes(text)
-    for match in MARKDOWN_INLINE_LINK_PATTERN.finditer(body_text):
+    body_start = _body_start_offset(body_text)
+    body_slice = body_text[body_start:]
+    for match in MARKDOWN_INLINE_LINK_PATTERN.finditer(body_slice):
         full = match.group(0)
         target = clean_markdown_link_target(match.group("target"))
         if not target or _is_external_link(target):
@@ -612,7 +650,7 @@ def _collect_markdown_attachment_refs(
             path, target, data_dir, entry_dir=effective_entry_dir
         ):
             continue
-        line = body_text.count("\n", 0, match.start()) + 1
+        line = body_text.count("\n", 0, body_start + match.start()) + 1
         _add_attachment_refs(
             refs,
             target,
@@ -626,11 +664,11 @@ def _collect_markdown_attachment_refs(
     # link) come from the one shared extractor, exactly as ``verify`` reads
     # them. Markdown image/attachment links were consumed above; the ``plain``
     # group here only adds references those matches did not cover.
-    for match in ATTACHMENT_REF_PATTERN.finditer(body_text):
+    for match in ATTACHMENT_REF_PATTERN.finditer(body_slice):
         plain_ref = match.group("plain") or ""
         if not plain_ref:
             continue
-        line = body_text.count("\n", 0, match.start()) + 1
+        line = body_text.count("\n", 0, body_start + match.start()) + 1
         _add_attachment_refs(
             refs,
             plain_ref,
