@@ -326,7 +326,9 @@ class TestNewFormFragmentClosedAllowlist:
         assert result["error"]["details"]["field"] == "expressed_at"
         assert path.read_bytes() == before
 
-    def test_the_allowlist_itself_is_exactly_the_three_factual_fields(self):
+    def test_the_allowlist_itself_is_exactly_the_five_factual_operations(self):
         from tools.edit_journal import _NEW_FORM_FRAGMENT_ALLOWED_EDIT_FIELDS
 
-        assert _NEW_FORM_FRAGMENT_ALLOWED_EDIT_FIELDS == frozenset({"location", "date", "links"})
+        assert _NEW_FORM_FRAGMENT_ALLOWED_EDIT_FIELDS == frozenset(
+            {"location", "date", "links", "add_attachments", "remove_attachments"}
+        )

@@ -37,7 +37,7 @@ from ..lib.metadata_cache import upsert_journal_cache_row
 from ..lib.path_contract import build_journal_path_fields
 from ..lib.paths import get_journals_dir
 from ..lib.pending_writes import mark_pending
-from ..lib.photo_exif import inspect_image_file
+from ..lib.photo_exif import compact_attachment_exif, inspect_image_file
 from ..lib.search_index import upsert_fts_row
 from ..lib.staging import stage_bytes
 from ..lib.timing import Timer
@@ -820,48 +820,8 @@ def _conflict_error(matches: List[Dict[str, Any]], *, different: str = "text") -
 
 
 def _attachment_exif_compact(probe: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """The compact factual ``exif`` dict for one staged attachment, or ``None``.
-
-    Only readable EXIF with at least one of capture time / GPS produces an
-    entry. The offset is appended only when EXIF itself is its authority; a
-    naive capture time is stored naive — the timezone is never guessed. Photo
-    GPS stays an attachment fact: it is never promoted into the fragment's
-    ``place`` / ``location``.
-    """
-    exif = probe.get("exif")
-    if not isinstance(exif, dict) or not exif.get("exif_readable"):
-        return None
-    capture_time = exif.get("capture_time_iso")
-    gps = exif.get("gps")
-    has_gps = (
-        isinstance(gps, dict)
-        and gps.get("latitude") is not None
-        and gps.get("longitude") is not None
-    )
-    if not capture_time and not has_gps:
-        return None
-    compact: Dict[str, Any] = {}
-    if capture_time:
-        offset = exif.get("offset")
-        if exif.get("timezone_authority") == "exif_offset" and offset:
-            compact["capture_time"] = f"{capture_time}{offset}"
-        else:
-            compact["capture_time"] = capture_time
-    if has_gps and isinstance(gps, dict):
-        gps_entry: Dict[str, Any] = {
-            "lat": round(float(gps["latitude"]), 6),
-            "lon": round(float(gps["longitude"]), 6),
-        }
-        altitude = gps.get("altitude")
-        if isinstance(altitude, (int, float)) and not isinstance(altitude, bool):
-            gps_entry["altitude"] = round(float(altitude), 1)
-        compact["gps"] = gps_entry
-    camera_model = str(exif.get("camera_model") or "").strip()
-    camera_make = str(exif.get("camera_make") or "").strip()
-    camera = camera_model or camera_make
-    if camera:
-        compact["camera"] = camera
-    return compact
+    """Delegate compact EXIF shaping to the shared photo_exif helper."""
+    return compact_attachment_exif(probe)
 
 
 def _collect_attachment_exif(

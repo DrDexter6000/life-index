@@ -122,8 +122,9 @@ For the exact flag behavior of an installed command, run `life-index smart-searc
 <!-- PLATFORM-SSOT:SYNTHESIZE-TRANSITION:END -->
 
 - **编辑日志（`edit`）**：`life-index edit --append-content` receives a literal string and does not expand `@file` arguments.
-  - **结构化日志（`write` 生成，无 `kind: fragment`）**（`entry_kind == "journal"`）：改地点须先 `life-index weather --location "<新地点>" --date YYYY-MM-DD` 联动更新天气；**补挂附件（仅结构化日志）**：用 `life-index edit --journal "<path>" --add-attachment "<local_path>"` 或 `--remove-attachment`，孤儿/坏附件隔离走 `maintenance audit` → `maintenance repair --ack --apply`。
-  - **原始碎片（`kind: fragment`）**（`entry_kind == "fragment"`）：`edit` 仅允许 `--set-location` / `--set-date` / `--set-links`，**禁止传 `--set-weather`** 或解释性字段（报 `E0505`）；更正原话改用 `life-index fragment note`；不可改附件（报 `E0505`，用带 `reply_to` 的新碎片归档）。
+  - **结构化日志（`write` 生成，无 `kind: fragment`）**（`entry_kind == "journal"`）：改地点先 `life-index weather` 联动天气；坏附件走 `maintenance audit` → `repair --ack --apply`。
+  - **原始碎片（`kind: fragment`）**（`entry_kind == "fragment"`）：`edit` 仅允许 `--set-location` / `--set-date` / `--set-links` 与 `--add-attachment` / `--remove-attachment`（正文与批注区逐字节不变），**禁止传 `--set-weather`**、解释性字段与整表覆盖 `attachments`（`E0505`）；更正原话用 `life-index fragment note`。
+  - **增删附件（日志与碎片均支持）**：`life-index edit --journal "<path>" --add-attachment "<local>"` / `--remove-attachment "<ref>"`（仅移引用、不删盘）。
   - **`E0202` fail-closed**：原因属 `unreadable` / `not_round_trippable` / `content_key_in_frontmatter` / `no_frontmatter_block` 时如实报告、绝不重试或绕过修复。
 - **删除与找回**：仅当用户本轮点名要删某篇日志或碎片。先 `life-index journal delete --path "<rel_path>" --dry-run`，说清哪篇、影响什么、能找回；用户确认后才 `--apply --expected-sha256 <file_sha256>`。找回：`journal list --deleted` → `journal restore`。
 - **实体维护速查**：先跑 `life-index health --json`（若 `data.upgrade_freshness.suggested_refresh_step` 存在，只运行该只读 `life-index upgrade --plan --json` 指针），黄/红灯再跑 `life-index entity audit --json`；**写入必须有人判**，完整访谈见 [Entity maintenance playbook](references/ENTITY_MAINTENANCE_PLAYBOOK.md)。

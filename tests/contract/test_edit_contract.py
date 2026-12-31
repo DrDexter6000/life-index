@@ -198,27 +198,56 @@ def test_edit_remove_attachment_reports_removed_and_keeps_disk_file(
     assert metadata["attachments"] == []
 
 
-def test_edit_remove_attachment_on_new_form_fragment_is_E0505(
+def test_edit_remove_attachment_on_new_form_fragment_keeps_body_and_disk_file(
     isolated_data_dir: Path,
 ) -> None:
     fragment = isolated_data_dir / "Journals" / "2026" / "03" / "life-index_2026-03-06_001.md"
     fragment.parent.mkdir(parents=True, exist_ok=True)
+    boundary = "0123456789abcdef0123456789abcdef"
+    note_header = (
+        '{"id":"fedcba9876543210fedcba9876543210",'
+        '"noted_at":"2026-03-07T09:00:00+08:00","by":"alfred","based_on":[]}'
+    )
+    suffix = (
+        "\n\nraw words — untouched\n\n"
+        f"<!-- life-index:note {boundary} {note_header} -->\n"
+        "note text — untouched\n"
+        f"<!-- /life-index:note {boundary} -->\n"
+    )
     fragment.write_text(
         "---\n"
         "kind: fragment\n"
         'id: "' + "b" * 32 + '"\n'
         "date: 2026-03-06\n"
-        "---\n\nraw words\n",
+        f"notes_boundary: {boundary}\n"
+        'attachments: ["attachments/2026/03/legacy.png"]\n'
+        "---" + suffix,
         encoding="utf-8",
     )
+    archived = isolated_data_dir / "attachments" / "2026" / "03" / "legacy.png"
+    archived.parent.mkdir(parents=True, exist_ok=True)
+    archived.write_bytes(b"legacy-bytes")
     original = fragment.read_bytes()
 
-    result = edit_journal(
-        journal_path=fragment,
-        frontmatter_updates={"remove_attachments": ["attachments/2026/03/legacy.png"]},
-    )
+    with patch("tools.edit_journal.refresh_index_b", return_value=_index_b_refresh_fixture()):
+        result = edit_journal(
+            journal_path=fragment,
+            frontmatter_updates={"remove_attachments": ["attachments/2026/03/legacy.png"]},
+        )
 
-    assert result["success"] is False
-    assert result["error"]["code"] == "E0505"
-    assert result["error"]["details"]["field"] == "remove_attachments"
-    assert fragment.read_bytes() == original
+    assert result["success"] is True, result.get("error")
+    assert result["content_modified"] is False
+    assert result["attachments_removed"] == ["attachments/2026/03/legacy.png"]
+    assert archived.read_bytes() == b"legacy-bytes"
+    assert result["revision_path"] is not None
+    assert Path(result["revision_path"]).read_bytes() == original
+    from tools.lib.journal_rewrite import split_journal_bytes
+
+    before_split = split_journal_bytes(original)
+    after_split = split_journal_bytes(fragment.read_bytes())
+    assert before_split is not None and after_split is not None
+    assert after_split.suffix == before_split.suffix
+    from tools.lib.frontmatter import parse_frontmatter
+
+    metadata, _body = parse_frontmatter(fragment.read_text(encoding="utf-8"))
+    assert metadata["attachments"] == []

@@ -581,10 +581,12 @@ kind)` 按文件种类给出必需字段；**读取分类由文件名决定**（
 里声明的 `kind` 决定一个 fragment 受到哪种**写入保护**：`tools/lib/journal_files.py`
 的 `is_new_form_fragment(path, frontmatter)`（文件名判定为 fragment、frontmatter
 `kind: fragment`、`id` 为非空字符串，三者同时成立）认定这是**新形态原始碎片**，
-`edit` 对它采用**封闭白名单**：只有事实字段 `location` / `date` / `links`（恰为 CLI
-为新形态碎片暴露的 `--set-location` / `--set-date` / `--set-links`）可改，正文、身份
-字段、解释性字段、`weather` 回填、`attachments` 与任何未知键一律
-`E0505` 拒绝（契约在
+`edit` 对它采用**封闭白名单**：只有事实字段 `location` / `date` / `links` 与增量附件操作
+`add_attachments` / `remove_attachments`（恰为 CLI 为新形态碎片暴露的
+`--set-location` / `--set-date` / `--set-links` / `--add-attachment` /
+`--remove-attachment`；仅改 frontmatter，原话正文与 `fragment note` 批注区逐字节不变）
+可改，正文、身份字段、解释性字段、`weather` 回填、整表覆盖 `attachments` 与任何未知键
+一律 `E0505` 拒绝（契约在
 `docs/API.md` 的 edit_journal 一节）；白名单内的值也在锁内、任何重写之前校验：
 `date` 是 fragment 唯一必需字段，不能清空/删除，也不能改成非真实日历日期
 （`tools/lib/schema.py` 的 `fragment_date_problem` 是这条值规则的唯一实现），

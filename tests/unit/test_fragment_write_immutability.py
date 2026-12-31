@@ -184,10 +184,12 @@ class TestFragmentLinksValueRule:
 
 
 class TestFragmentScopeAlignment:
-    """CLI and Python expose the exact same three factual fields."""
+    """CLI and Python expose the exact same factual fields and incremental attachment ops."""
 
-    def test_allowlist_is_exactly_the_three_cli_factual_fields(self):
-        assert _NEW_FORM_FRAGMENT_ALLOWED_EDIT_FIELDS == frozenset({"location", "date", "links"})
+    def test_allowlist_is_exactly_the_cli_fragment_scope(self):
+        assert _NEW_FORM_FRAGMENT_ALLOWED_EDIT_FIELDS == frozenset(
+            {"location", "date", "links", "add_attachments", "remove_attachments"}
+        )
 
     def test_attachments_is_refused_with_E0505_matching_the_cli_scope(self, data_dir):
         path = _new_form_fragment(data_dir)

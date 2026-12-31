@@ -21,7 +21,7 @@ GUI 进程对 Life Index 数据目录只拥有**经 CLI 的间接访问**。以�
 | 路径 | 归属 | GUI 访问方式 |
 |---|---|---|
 | `Journals/` | 用户数据真相源 | `fragment add` / `write` / `edit`（写）、`journal delete` / `journal restore`（删除与恢复）、`journal get` / `digest show` / `search`（读） |
-| `attachments/` | 用户数据真相源 | `fragment add` 的 `attachments[].source_path`（入账）、`attachment media` / `--info` / `--export`（读） |
+| `attachments/` | 用户数据真相源 | `fragment add` 的 `attachments[].source_path`、`edit --add-attachment` / `--remove-attachment`（入账与移除引用，结构化日志与原始碎片均支持）、`attachment media` / `--info` / `--export`（读） |
 | `entity_graph.yaml` | 用户数据真相源 | `entity` 命令族 |
 | `.index/`（SQLite 派生态） | CLI 拥有 | 由 CLI 在写入热路径自动刷新；GUI 只经 `search` / `journal get` 读取投影 |
 | `.life-index/index-b/`（Index B 派生态） | CLI 拥有 | 由 CLI 写入热路径自动刷新；GUI 只经 `index-tree` / `journal list` 读取投影 |
@@ -290,6 +290,23 @@ life-index journal list --deleted --limit N --offset M --json
 - 能力判定：`life-index journal --help` 的子命令中有 `delete`；没有时不显示删除入口。
 
 字段与错误码全表见 [capture-and-archive](./api/capture-and-archive.md) 的*删除与恢复*。
+
+### 4.7 给既有日志或原始碎片增删附件（`edit --add-attachment` / `--remove-attachment`）
+
+```bash
+life-index edit --journal <rel_path> --add-attachment <local_file_path> [--dry-run] --json
+life-index edit --journal <rel_path> --remove-attachment <attachment_ref_or_filename> [--dry-run] --json
+```
+
+- **同时适用于结构化日志（`entry_kind == "journal"`）与原始碎片（`entry_kind == "fragment"`）**：
+  碎片原话正文与 `fragment note` 批注区**逐字节不可变**（`content_modified: false`）；
+  `--append-content` / `--replace-content`、解释性字段、`weather` 与整表覆盖 `attachments`
+  在原始碎片上仍以 `E0505` 拒绝。
+- `--add-attachment` 可重复，先做崩溃安全暂存再原子替换 frontmatter，保存 `.revisions/`
+  原字节快照，可读图片自动写入紧凑 `attachments[].exif`（响应非空时附 `attachment_exif[]`），
+  并同步刷新 SQLite `metadata_cache.attachment_count` 与 Index B。
+- `--remove-attachment` 可重复，**只移除 frontmatter `attachments` 中的引用，绝不删除磁盘附件文件，
+  也绝不改写碎片正文中的行内链接**；目标缺失或有歧义报 `E0001`、零改动。
 
 ---
 

@@ -50,7 +50,9 @@ life-index fragment add --data-file fragment.json   # Windows 推荐：UTF-8 文
    本地附件时**，去重仍不落库、但响应会诚实点名：`unapplied_attachments_count > 0`、
    `unapplied_attachments`（来源路径列表）与 `dedupe_warning`（去重绝不改动已存
    碎片；此时响应自动放弃 `--compact` 精简、回全量诊断）——把这些新附件路径如实
-   告诉用户，按"原话另记一条带 `reply_to` 的碎片"归档附件，绝不当成已保存。
+   告诉用户，可直接用 `life-index edit --journal "<rel_path>" --add-attachment "<local_path>"`
+   补挂到该碎片（碎片原话正文与批注区逐字节不变；移除引用用 `--remove-attachment`，
+   只改 frontmatter 不删磁盘文件），绝不当成已保存。
 5. **读回**：用返回的 `rel_path` 执行 `journal get --path <rel_path>`（或用
    `journal get --id <id>`）；返回的 `id` 是这条碎片的持久身份，文件移动或改名
    后仍可取回，供以后 `reply_to` 引用。带更正 note 的碎片：

@@ -68,6 +68,7 @@ from ..lib.workflow_signals import (
 )
 from ..lib.revisions import save_revision_bytes
 from ..lib.pending_writes import mark_pending
+from ..lib.photo_exif import compact_attachment_exif, inspect_image_file
 from ..lib.schema import fragment_date_problem
 from ..lib.text_normalize import normalize_text_list
 from ..lib.topics import topic_warnings
@@ -757,16 +758,21 @@ def _attachment_processing_refusal(
 
 
 # A new-form fragment's editable surface is a **closed allowlist**: exactly the
-# factual fields the CLI exposes for it (`--set-location` / `--set-date` /
-# `--set-links`). Everything else — identity, words, interpretation, weather,
-# or any unknown key — is refused with ``E0505``: a correction is added as a
-# note (`fragment note`), and interpretation or the day's weather belongs to
-# the digest, never to an in-place edit of the user's own words. Keeping this
-# closed (not a blocklist) and identical on both callers means CLI and Python
-# callers cannot drift apart, and a malformed value cannot sneak in under a
-# key the blocklist never anticipated (values and deletion rules are validated
-# inside the lock by :func:`_locked_request_refusal`).
-_NEW_FORM_FRAGMENT_ALLOWED_EDIT_FIELDS = frozenset({"location", "date", "links"})
+# factual fields and incremental attachment mutations the CLI exposes for it
+# (`--set-location` / `--set-date` / `--set-links` / `--add-attachment` /
+# `--remove-attachment`). Raw bulk ``attachments`` overwrite, body edits,
+# identity, interpretation, weather, or any unknown key remain refused with
+# ``E0505``: a fragment's original words (and notes region) stay byte-immutable,
+# corrections are added as notes (`fragment note`), and interpretation or the
+# day's weather belongs to the digest. Keeping this closed (not a blocklist)
+# and identical on both callers means CLI and Python callers cannot drift apart,
+# and a malformed value cannot sneak in under a key the blocklist never
+# anticipated (values and deletion rules are validated inside the lock by
+# :func:`_locked_request_refusal`, :func:`_validate_add_attachments`, and
+# :func:`_plan_remove_attachments`).
+_NEW_FORM_FRAGMENT_ALLOWED_EDIT_FIELDS = frozenset(
+    {"location", "date", "links", "add_attachments", "remove_attachments"}
+)
 
 # Disallowed keys that spell one of these names get the refusal that names
 # their proper route (the digest) instead of the generic allowlist refusal.
@@ -999,25 +1005,61 @@ def _fragment_field_value_refusal(
     return None
 
 
+def _collect_staged_attachment_exif(
+    staging: Optional[AttachmentStaging],
+) -> List[Dict[str, Any]]:
+    """Best-effort compact EXIF facts on staged/reused ``--add-attachment`` bytes."""
+    if staging is None:
+        return []
+    collected: List[Dict[str, Any]] = []
+    for entry in staging.processed:
+        if entry.get("error"):
+            continue
+        rel_path = entry.get("rel_path")
+        filename = entry.get("filename")
+        if not isinstance(filename, str) or not filename:
+            continue
+        if filename in staging.reused_in_place:
+            target_path = staging.final_dir / filename
+        elif staging.staged_dir is not None:
+            target_path = staging.staged_dir / filename
+        else:
+            continue
+        try:
+            probe = inspect_image_file(target_path, rel_label=str(rel_path or target_path))
+            compact = compact_attachment_exif(probe)
+        except Exception:  # noqa: BLE001 - EXIF probe never blocks attachment add
+            logger.debug("edit attachment EXIF probe failed: %s", target_path, exc_info=True)
+            continue
+        if compact is None:
+            continue
+        entry["exif"] = compact
+        collected.append({"rel_path": str(rel_path), "exif": compact})
+    return collected
+
+
 def _fragment_field_refusal(journal_path: Path, field: Any) -> Dict[str, Any]:
     """The E0505 envelope for any key outside a raw fragment's editable allowlist.
 
-    The allowlist is closed (``location`` / ``date`` / ``links`` — exactly the
-    factual fields the CLI exposes), so this catches identity fields, stored
-    bookkeeping the tools own, attachments, and any unknown key alike: a raw
-    fragment keeps its original words and facts, corrections are notes, and
-    interpretation belongs in the digest.
+    The allowlist is closed (``location`` / ``date`` / ``links`` /
+    ``add_attachments`` / ``remove_attachments`` — exactly the factual fields
+    and incremental attachment operations the CLI exposes), so this catches
+    identity fields, stored bookkeeping the tools own, raw bulk ``attachments``
+    replacement, and any unknown key alike: a raw fragment keeps its original
+    words byte-immutable, corrections are notes, and interpretation belongs in
+    the digest.
     """
     logger.warning(f"拒绝编辑原始 fragment 的不可编辑字段：{field!r}")
     return create_error_response(
         ErrorCode.FRAGMENT_WORDS_IMMUTABLE,
         f"The '{field}' field of a raw fragment cannot be edited: a raw fragment"
-        " accepts only its factual fields (location, date, links);"
+        " accepts only its factual fields (location, date, links) and incremental"
+        " attachment edits (--add-attachment / --remove-attachment);"
         f" {_FRAGMENT_NOTE_HINT}, and interpretation and the day's weather belong"
         " in the day's `digest`",
         {"path": str(journal_path), "field": field},
-        "Edit only the fragment's factual fields; add corrections with"
-        " `fragment note` and interpretation with `digest write`",
+        "Edit only the fragment's factual fields or incremental attachments; add"
+        " corrections with `fragment note` and interpretation with `digest write`",
     )
 
 
@@ -1548,6 +1590,7 @@ def edit_journal(  # noqa: C901 - flat commit + post-commit ladder
                 # zero attachment bytes.
                 add_attachments_processed: Optional[List[Dict[str, Any]]] = None
                 attachment_staging: Optional[AttachmentStaging] = None
+                added_attachment_exif: List[Dict[str, Any]] = []
                 if add_attachments_requested:
                     attachment_date = _attachment_target_date(fragment_updates, locked_frontmatter)
                     requested_sources = [item["source_path"] for item in resolved_add_attachments]
@@ -1588,6 +1631,8 @@ def edit_journal(  # noqa: C901 - flat commit + post-commit ladder
                         return _attachment_processing_refusal(
                             journal_path, processed_attachments, requested_sources
                         )
+                    if attachment_staging is not None:
+                        added_attachment_exif = _collect_staged_attachment_exif(attachment_staging)
                     add_attachments_processed = processed_attachments
 
                 try:
@@ -1606,6 +1651,8 @@ def edit_journal(  # noqa: C901 - flat commit + post-commit ladder
                         )
                     )
                     result.update(computed_result)
+                    if added_attachment_exif:
+                        result["attachment_exif"] = added_attachment_exif
                     if "topic" in frontmatter_updates:
                         result.update(
                             topic_warnings(

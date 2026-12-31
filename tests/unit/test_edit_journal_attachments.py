@@ -271,17 +271,29 @@ def test_fail_closed_on_directory_url_and_blank_paths(
     _assert_no_attachment_side_effects(isolated_data_dir, journal, original)
 
 
-def test_raw_fragment_refuses_add_attachment_with_E0505(
+def test_raw_fragment_allows_add_attachment_and_preserves_body_and_notes(
     isolated_data_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fragment = isolated_data_dir / "Journals" / "2026" / "03" / "life-index_2026-03-05_001.md"
     fragment.parent.mkdir(parents=True, exist_ok=True)
+    boundary = "0123456789abcdef0123456789abcdef"
+    note_header = (
+        '{"id":"fedcba9876543210fedcba9876543210",'
+        '"noted_at":"2026-03-06T09:00:00+08:00","by":"alfred","based_on":[]}'
+    )
+    suffix = (
+        "\n\n原话一字不改\n第二行也一字不改\n\n"
+        f"<!-- life-index:note {boundary} {note_header} -->\n"
+        "批注区原样保留\n"
+        f"<!-- /life-index:note {boundary} -->\n"
+    )
     fragment.write_text(
         "---\n"
         "kind: fragment\n"
         'id: "' + "a" * 32 + '"\n'
         f"date: {DATE}\n"
-        "---\n\n原话一字不改\n",
+        f"notes_boundary: {boundary}\n"
+        "---" + suffix,
         encoding="utf-8",
     )
     original = fragment.read_bytes()
@@ -295,11 +307,80 @@ def test_raw_fragment_refuses_add_attachment_with_E0505(
         str(source),
     )
 
-    assert code == 1
-    assert payload["success"] is False
-    assert payload["error"]["code"] == "E0505"
-    assert payload["error"]["details"]["field"] == "add_attachments"
-    _assert_no_attachment_side_effects(isolated_data_dir, fragment, original)
+    assert code == 0, payload
+    assert payload["success"] is True
+    assert payload["content_modified"] is False
+    assert payload["attachments_processed"] == 1
+    assert payload["attachments_added"] == ["../../../attachments/2026/03/photo.jpg"]
+    archived = isolated_data_dir / "attachments" / "2026" / "03" / "photo.jpg"
+    assert archived.read_bytes() == b"jpg-bytes"
+    assert payload["revision_path"] is not None
+    assert Path(payload["revision_path"]).read_bytes() == original
+    from tools.lib.journal_rewrite import split_journal_bytes
+
+    before_split = split_journal_bytes(original)
+    after_split = split_journal_bytes(fragment.read_bytes())
+    assert before_split is not None and after_split is not None
+    assert after_split.suffix == before_split.suffix
+
+    # Search --has-attachments & journal get immediately reflect attachment_count == 1
+    from tools.journal.__main__ import run_journal_get
+    from tools.search_journals.__main__ import run_search
+
+    got = run_journal_get(path="Journals/2026/03/life-index_2026-03-05_001.md")
+    assert got["success"] is True
+    assert got["data"]["attachment_count"] == 1
+    found = run_search(has_attachments=True)
+    assert found["total_matches"] == 1
+    assert found["merged_results"][0]["attachment_count"] == 1
+
+    # Raw bulk overwrite & body edits remain strictly refused with E0505
+    bad_bulk = edit_journal(fragment, {"attachments": ["a.png"]})
+    assert bad_bulk["success"] is False
+    assert bad_bulk["error"]["code"] == "E0505"
+    assert bad_bulk["error"]["details"]["field"] == "attachments"
+    bad_body = edit_journal(fragment, {}, append_content="should fail")
+    assert bad_body["success"] is False
+    assert bad_body["error"]["code"] == "E0505"
+
+
+def test_raw_fragment_add_attachment_extracts_compact_exif_from_jpeg(
+    isolated_data_dir: Path, tmp_path: Path
+) -> None:
+    pytest.importorskip("PIL")
+    from PIL import Image
+
+    fragment = isolated_data_dir / "Journals" / "2026" / "03" / "life-index_2026-03-05_002.md"
+    fragment.parent.mkdir(parents=True, exist_ok=True)
+    fragment.write_text(
+        "---\n"
+        "kind: fragment\n"
+        'id: "' + "c" * 32 + '"\n'
+        f"date: {DATE}\n"
+        "---\n\n带照片 EXIF 的碎片\n",
+        encoding="utf-8",
+    )
+    img_path = tmp_path / "camera.jpg"
+    img = Image.new("RGB", (16, 16), color=(10, 20, 30))
+    exif = img.getexif()
+    exif[0x010F] = "Apple"
+    exif[0x0110] = "iPhone 15 Pro"
+    exif[0x0132] = "2026:03:05 14:20:00"
+    img.save(img_path, format="JPEG", exif=exif)
+
+    result = edit_journal(fragment, {"add_attachments": [str(img_path)]})
+    assert result["success"] is True, result
+    assert result["attachment_exif"] == [
+        {
+            "rel_path": "../../../attachments/2026/03/camera.jpg",
+            "exif": {"capture_time": "2026-03-05T14:20:00", "camera": "iPhone 15 Pro"},
+        }
+    ]
+    metadata, _body = parse_frontmatter(fragment.read_text(encoding="utf-8"))
+    assert metadata["attachments"][0]["exif"] == {
+        "capture_time": "2026-03-05T14:20:00",
+        "camera": "iPhone 15 Pro",
+    }
 
 
 def test_unreplaceable_journal_fails_closed_before_attachment_staging(
@@ -655,20 +736,24 @@ def test_remove_attachment_dry_run_and_real_removal_of_all_entries(
     assert list_revisions(journal)
 
 
-def test_remove_attachment_on_raw_fragment_refused_with_E0505(
+def test_remove_attachment_on_raw_fragment_removes_frontmatter_ref_only(
     isolated_data_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fragment = isolated_data_dir / "Journals" / "2026" / "03" / "life-index_2026-03-05_001.md"
     fragment.parent.mkdir(parents=True, exist_ok=True)
+    suffix = "\n\n原话一字不改，行内引用 ![](../../../attachments/2026/03/inline.png) 也绝不动\n"
     fragment.write_text(
         "---\n"
         "kind: fragment\n"
         'id: "' + "a" * 32 + '"\n'
         f"date: {DATE}\n"
         'attachments: ["attachments/2026/03/foo.png"]\n'
-        "---\n\n原话一字不改\n",
+        "---" + suffix,
         encoding="utf-8",
     )
+    archived = isolated_data_dir / "attachments" / "2026" / "03" / "foo.png"
+    archived.parent.mkdir(parents=True, exist_ok=True)
+    archived.write_bytes(b"foo-bytes")
     original = fragment.read_bytes()
 
     code, payload = _run_cli(
@@ -679,13 +764,33 @@ def test_remove_attachment_on_raw_fragment_refused_with_E0505(
         "attachments/2026/03/foo.png",
     )
 
-    assert code == 1
-    assert payload["success"] is False
-    assert payload["error"]["code"] == "E0505"
-    assert payload["error"]["details"]["field"] == "remove_attachments"
-    assert fragment.read_bytes() == original
-    assert list_revisions(fragment) == []
-    assert _attachment_files(isolated_data_dir) == []
+    assert code == 0, payload
+    assert payload["success"] is True
+    assert payload["content_modified"] is False
+    assert payload["attachments_removed"] == ["attachments/2026/03/foo.png"]
+    assert archived.read_bytes() == b"foo-bytes"
+    assert list_revisions(fragment)
+    assert Path(payload["revision_path"]).read_bytes() == original
+    from tools.lib.journal_rewrite import split_journal_bytes
+
+    before_split = split_journal_bytes(original)
+    after_split = split_journal_bytes(fragment.read_bytes())
+    assert before_split is not None and after_split is not None
+    assert after_split.suffix == before_split.suffix
+
+    # Body-only inline attachment is not in frontmatter attachments -> E0001, body untouched
+    code_inline, payload_inline = _run_cli(
+        monkeypatch,
+        "--journal",
+        str(fragment),
+        "--remove-attachment",
+        "attachments/2026/03/inline.png",
+    )
+    assert code_inline == 1
+    assert payload_inline["error"]["code"] == "E0001"
+    after_inline = split_journal_bytes(fragment.read_bytes())
+    assert after_inline is not None
+    assert after_inline.suffix == before_split.suffix
 
 
 @pytest.mark.parametrize(

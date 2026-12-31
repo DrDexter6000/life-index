@@ -734,3 +734,48 @@ def inspect_image_file(file_path: Path, *, rel_label: str | None = None) -> dict
         "conflicts": conflicts,
         "warnings": warnings,
     }
+
+
+def compact_attachment_exif(probe: dict[str, Any]) -> dict[str, Any] | None:
+    """Build the compact factual ``exif`` dict for one attachment, or ``None``.
+
+    Shared by ``fragment add`` and ``edit --add-attachment``. Only readable EXIF
+    with at least one of capture time / GPS produces an entry. The offset is
+    appended only when EXIF itself is its authority; a naive capture time stays
+    naive. Photo GPS stays an attachment fact and is never promoted into the
+    entry's ``place`` / ``location``.
+    """
+    exif = probe.get("exif")
+    if not isinstance(exif, dict) or not exif.get("exif_readable"):
+        return None
+    capture_time = exif.get("capture_time_iso")
+    gps = exif.get("gps")
+    has_gps = (
+        isinstance(gps, dict)
+        and gps.get("latitude") is not None
+        and gps.get("longitude") is not None
+    )
+    if not capture_time and not has_gps:
+        return None
+    compact: dict[str, Any] = {}
+    if capture_time:
+        offset = exif.get("offset")
+        if exif.get("timezone_authority") == "exif_offset" and offset:
+            compact["capture_time"] = f"{capture_time}{offset}"
+        else:
+            compact["capture_time"] = capture_time
+    if has_gps and isinstance(gps, dict):
+        gps_entry: dict[str, Any] = {
+            "lat": round(float(gps["latitude"]), 6),
+            "lon": round(float(gps["longitude"]), 6),
+        }
+        altitude = gps.get("altitude")
+        if isinstance(altitude, (int, float)) and not isinstance(altitude, bool):
+            gps_entry["altitude"] = round(float(altitude), 1)
+        compact["gps"] = gps_entry
+    camera_model = str(exif.get("camera_model") or "").strip()
+    camera_make = str(exif.get("camera_make") or "").strip()
+    camera = camera_model or camera_make
+    if camera:
+        compact["camera"] = camera
+    return compact

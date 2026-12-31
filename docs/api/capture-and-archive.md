@@ -471,8 +471,8 @@ python -m tools.edit_journal --journal "<path>" [options]
 | set-abstract | string | ❌ | - | 设置摘要 |
 | set-links | string | ❌ | - | 设置外部链接（逗号分隔） |
 | set-related-entries | string | ❌ | - | 设置关联日志相对路径（逗号分隔） |
-| add-attachment | string（可重复） | ❌ | - | 追加本地附件：复制/归档到 `attachments/YYYY/MM/` 并追加到结构化日志的 `attachments` frontmatter；源文件已在目标目录内则原地复用；同名冲突在 `--dry-run` 与真实写入中预测一致（可重复；仅结构化日志支持，原始碎片以 `E0505` 拒绝） |
-| remove-attachment | string（可重复） | ❌ | - | 从结构化日志的 `attachments` frontmatter 移除附件引用（只改引用、绝不删除磁盘文件；支持旧式字符串路径与字典条目的 `rel_path` / `path` / 唯一 `filename`；仅结构化日志支持，原始碎片以 `E0505` 拒绝；目标缺失或有歧义以 `E0001` 拒绝） |
+| add-attachment | string（可重复） | ❌ | - | 追加本地附件：复制/归档到 `attachments/YYYY/MM/` 并追加到 frontmatter 的 `attachments`（结构化日志与原始碎片均支持，碎片原话正文与批注区逐字节不变；可读图片自动提取紧凑 EXIF）；源文件已在目标目录内则原地复用；同名冲突在 `--dry-run` 与真实写入中预测一致（可重复） |
+| remove-attachment | string（可重复） | ❌ | - | 从 frontmatter 的 `attachments` 移除附件引用（结构化日志与原始碎片均支持；只改引用、绝不删除磁盘文件，也绝不改碎片正文中的行内链接；支持旧式字符串路径与字典条目的 `rel_path` / `path` / 唯一 `filename`；目标缺失或有歧义以 `E0001` 拒绝） |
 | append-content | string | ❌ | - | 追加内容到正文 |
 | replace-content | string | ❌ | - | 替换整个正文 |
 | dry-run | flag | ❌ | false | 模拟运行 |
@@ -536,9 +536,11 @@ python -m tools.edit_journal --journal "<path>" [options]
   （`FRAGMENT_WORDS_IMMUTABLE`），message 说明碎片原话不编辑、更正以 `fragment note`
   补记
 - `frontmatter_updates` 对新形态 fragment 采用**封闭白名单**：只有三个事实字段
-  **`location`、`date`、`links`** 可编辑（恰为 CLI 对新形态碎片暴露的
-  `--set-location` / `--set-date` / `--set-links`；`location` 修改不要求同步
-  `weather`）。**任何其他键——包括 `attachments`、`add_attachments`、`remove_attachments`、`id`、`kind`、`notes_boundary`、
+  **`location`、`date`、`links`** 与两项增量附件操作 **`add_attachments`、
+  `remove_attachments`** 可编辑（恰为 CLI 对新形态碎片暴露的 `--set-location` /
+  `--set-date` / `--set-links` / `--add-attachment` / `--remove-attachment`；
+  `location` 修改不要求同步 `weather`；增删附件仅改 frontmatter，碎片原话正文与
+  `fragment note` 批注区逐字节不变）。**任何其他键——包括整表覆盖 `attachments`、`id`、`kind`、`notes_boundary`、
   `content`、`expressed_at`、`ingested_at`、`source`、`reply_to`、`schema_version`，
   `title`、`topic`、`mood`、`tags`、`abstract`、`project`、`people`、`weather`，
   以及 `place`、`occurred` 或任何未知键——都以 `E0505` 拒绝**（`details.field`
@@ -564,14 +566,15 @@ python -m tools.edit_journal --journal "<path>" [options]
   CLI 没有 `--set-id`；confirm 路径也不会构造该字段。id 规则见
   `docs/ARCHITECTURE.md` 的 *Entry identity* 一节。
 
-### 追加附件（`--add-attachment`，仅结构化日志）
+### 追加附件（`--add-attachment`，结构化日志与原始碎片均支持）
 
 `--add-attachment <本地文件路径>` 可重复传入，把本地文件/PDF/图片复制归档到数据目录的
 `attachments/YYYY/MM/`（目标日期取 `frontmatter_updates.date`，否则日志自身的 `date`，
 否则今天，截断为 `YYYY-MM-DD`），并把处理后的附件条目（`filename` / `rel_path` /
-`description` / `original_name` / `content_type` / `size` 等）追加到结构化日志
-frontmatter 的 `attachments`。日志已有的 `attachments` 条目（字符串或字典形式）按原顺序
-逐项原样保留，新条目追加在其后；同名文件不覆盖已有归档文件，自动加 `_001` 这类后缀
+`description` / `original_name` / `content_type` / `size` / 可读图片自动提取的紧凑
+`exif` 等）追加到日志或原始碎片 frontmatter 的 `attachments`。已有 `attachments` 条目
+（字符串或字典形式）按原顺序逐项原样保留，新条目追加在其后；碎片原话正文与 `fragment note`
+批注区逐字节不变（`content_modified: false`）；同名文件不覆盖已有归档文件，自动加 `_001` 这类后缀
 （`--dry-run` 与真实写入共用同一命名规则，同一批内重复 basename 也会按 `a.jpg` +
 `a_001.jpg` 预测一致）。
 
@@ -588,9 +591,8 @@ frontmatter 的 `attachments`。日志已有的 `attachments` 条目（字符串
 - 任一源路径（按与 `write_journal` 相同的平台路径转换与解析逻辑）不是已存在的常规文件时以
   `E0100`（`FILE_NOT_FOUND`）拒绝，`error.details.missing_paths` 列出缺失路径；同一调用里
   有效路径与缺失路径混用时也整次拒绝、零复制
-- 原始碎片（`kind: fragment`）拒绝 `--add-attachment`，`error.code` 为 `E0505`
-  （`FRAGMENT_WORDS_IMMUTABLE`，`details.field` 为 `add_attachments`）：碎片原话与身份不可
-  编辑，附件按原话另记一条带 `reply_to` 的碎片归档
+- 原始碎片（`kind: fragment`）支持 `--add-attachment`（仅改 frontmatter、正文原话与批注区逐字节不变），
+  但仍拒绝整表覆盖 `frontmatter_updates["attachments"]`（`E0505`，`details.field` 为 `attachments`）
 
 事务与 `--dry-run`：
 
@@ -598,20 +600,21 @@ frontmatter 的 `attachments`。日志已有的 `attachments` 条目（字符串
   `attachments/` 目录、不写 `.revisions/`、日志不变；返回 `attachments_processed`、
   `attachments_added`（新条目的 `rel_path` 列表）与 `changes.attachments`
 - 非 dry-run：先检查日志可替换（符号链接/只读日志以 `E0200` 拒绝，发生在暂存附件之前，
-  零发布、零暂存目录），再把附件字节复制进同文件系统的 `.write-stage-*` 暂存目录；
-  合并 `attachments` 并用公共 reader 对写出的日志做提交前读回核验（不过则丢弃暂存并以
-  `E0202` / `not_round_trippable` 拒绝）；随后按崩溃安全顺序发布附件 → 保存 revision →
-  原子替换日志，最后清理暂存目录。发布后任一步失败都会补偿删除本次已发布的附件文件
+  零发布、零暂存目录），再把附件字节复制进同文件系统的 `.write-stage-*` 暂存目录（可读图片
+  在暂存/复用字节上做只读 EXIF 提取并写入 `attachments[].exif`，并在非空时通过顶层
+  `attachment_exif` 返回）；合并 `attachments` 并用公共 reader 对写出的日志做提交前读回核验
+  （不过则丢弃暂存并以 `E0202` / `not_round_trippable` 拒绝）；随后按崩溃安全顺序发布附件 →
+  保存 revision → 原子替换日志，最后清理暂存目录。发布后任一步失败都会补偿删除本次已发布的附件文件
   （不留孤儿附件），日志保持原字节
 - 成功返回 `success: true`、`attachments_processed`（本次新增附件数量）、
-  `attachments_added`（本次新增附件的 `rel_path` 列表）与
+  `attachments_added`（本次新增附件的 `rel_path` 列表）、`attachment_exif`（新增图片带可读 EXIF 时）与
   `changes.attachments`（`{"old": 旧值, "new": 合并后的完整列表}`）；既有 Python API
-  的 `frontmatter_updates["attachments"]` 路径保持兼容
+  对结构化日志的 `frontmatter_updates["attachments"]` 路径保持兼容
 
-### 移除附件引用（`--remove-attachment`，仅结构化日志）
+### 移除附件引用（`--remove-attachment`，结构化日志与原始碎片均支持）
 
-`--remove-attachment <引用>` 可重复传入，仅从结构化日志 frontmatter 的 `attachments`
-移除匹配条目，**只改引用，绝不删除或修改磁盘上的附件文件**；其余条目按原顺序逐项保留，
+`--remove-attachment <引用>` 可重复传入，仅从日志或原始碎片 frontmatter 的 `attachments`
+移除匹配条目，**只改引用，绝不删除或修改磁盘上的附件文件，也绝不改写碎片原文正文中的行内链接**；其余条目按原顺序逐项保留，
 若全部移除则保留为空列表（`attachments: []`）。匹配支持：
 
 - 旧式字符串条目（如 `attachments/2026/03/foo.png`）与字典条目的 `rel_path` / `path`
@@ -624,11 +627,11 @@ frontmatter 的 `attachments`。日志已有的 `attachments` 条目（字符串
 
 - `remove_attachments` 必须是至少一项的非空单行字符串列表；空列表、空/纯空白字符串、
   多行字符串以 `E0001`（`INVALID_INPUT`，`details.field` 为 `remove_attachments`）拒绝
-- 任一目标匹配 0 条现有条目，或匹配到多个不同存储路径（有歧义）时，整次请求以
+- 任一目标匹配 0 条现有条目（含仅出现在正文行内而不在 frontmatter `attachments` 的链接），
+  或匹配到多个不同存储路径（有歧义）时，整次请求以
   `E0001`（`details.field` 为 `remove_attachments`）拒绝并保持文件原样
-- 原始碎片（`kind: fragment` + 非空 `id`，新形态 fragment）拒绝 `--remove-attachment`，
-  `error.code` 为 `E0505`（`FRAGMENT_WORDS_IMMUTABLE`，`details.field` 为
-  `remove_attachments`）
+- 原始碎片（`kind: fragment`）支持 `--remove-attachment`（仅改 frontmatter、正文原话与批注区逐字节不变），
+  但仍拒绝整表覆盖 `frontmatter_updates["attachments"]`（`E0505`，`details.field` 为 `attachments`）
 
 行为与事务：遵守 `--dry-run`（只预览，不写文件/不建 revision/不触碰磁盘附件）、
 `frontmatter_rewrite_blocker`（无法无损重写时以 `E0202` 拒绝）与 `.revisions/` 备份；

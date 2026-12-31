@@ -691,7 +691,7 @@ def test_skill_and_alfred_archive_chat_attachments_by_default_without_asking() -
     assert "严禁反问“要不要加附件 / 要不要收进档案库”" in alfred
     assert "life-index edit --journal" in alfred
     assert "--add-attachment" in alfred
-    assert "补挂附件（仅结构化日志）" in skill
+    assert "增删附件（日志与碎片均支持）" in skill
     assert "--add-attachment" in skill
     assert "E0505" in skill
 
