@@ -495,6 +495,7 @@ def run_keyword_pipeline(
     use_metadata_cache: bool = True,
     index_signature_current: bool | None = None,
     entry_kind: list[str] | None = None,
+    has_attachments: bool | None = None,
 ) -> KeywordPipelineResult:
     """
     关键词搜索管道: L1 索引 → L2 元数据 → L3 FTS5 内容
@@ -546,6 +547,7 @@ def run_keyword_pipeline(
             location,
             weather,
             entry_kind,
+            has_attachments is not None,
         )
     )
 
@@ -617,6 +619,8 @@ def run_keyword_pipeline(
     }
     if entry_kind:
         l2_kwargs["entry_kind"] = entry_kind
+    if has_attachments is not None:
+        l2_kwargs["has_attachments"] = has_attachments
     if not use_metadata_cache:
         l2_kwargs["use_cache"] = False
     l2_response = search_l2_metadata(

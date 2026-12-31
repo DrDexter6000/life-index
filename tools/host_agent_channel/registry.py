@@ -58,7 +58,13 @@ class SearchParams:
 
     query: str | None = field(
         default=None,
-        metadata={"description": "The user's question or words, as they said them."},
+        metadata={
+            "description": (
+                "The user's question or words, as they said them. Omit query when "
+                "enumerating all entries matching a filter such as has_attachments=true "
+                "(passing query combines with filters via AND)."
+            )
+        },
     )
     also: tuple[str, ...] | None = field(
         default=None,
@@ -90,6 +96,17 @@ class SearchParams:
     date_to: str | None = field(default=None, metadata={"description": "Inclusive YYYY-MM-DD end."})
     location: str | None = field(default=None, metadata={"description": "Location filter."})
     weather: str | None = field(default=None, metadata={"description": "Weather filter."})
+    has_attachments: Literal[True] | None = field(
+        default=None,
+        metadata={
+            "description": (
+                "When true, return only entries that declare at least one local "
+                "archive attachment (frontmatter or original body). Omit or pass null "
+                "to search all entries (false is rejected). Omit query to list all "
+                "entries with attachments."
+            )
+        },
+    )
     year: int | None = field(default=None, metadata={"description": "L0 year prefilter."})
     month: int | None = field(default=None, metadata={"description": "L0 month prefilter."})
     level: Literal[1, 2, 3] = field(default=3, metadata={"description": "Search level."})

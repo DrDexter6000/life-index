@@ -259,8 +259,8 @@ life-index digest link --date 2026-03-07 --add <rel_path> --expected-revision 2 
 | 端点 | 用途 | 关键字段 |
 |---|---|---|
 | `life-index brief --view session [--json]` / `--view day [--date YYYY-MM-DD] --json` | 面板速览；`brief.v1`，**纯只读事实**（无调度/节奏策略字段） | `calendar`、`standing_ages`、`digest_status`、`recent_7_days`、`archive_activity`、`on_this_day`；`recent_7_days` / `archive_activity` / `digest_status` 各自携带 `scan_complete`（`false` = 该节答案不完整，`unreadable_paths` 点名） |
-| `life-index search --query "<词>" --compact --json` | 关键词检索的紧凑单数组投影 | `compact: true`；完整投影与排序见 [retrieval-and-navigation](./api/retrieval-and-navigation.md) |
-| `life-index journal list --recent --limit N --offset M --json` | 最近条目分页 | `items[]`（含 `entry_kind` / `display_label`）、`total_matches`、`has_more` |
+| `life-index search [--query "<词>"] [--has-attachments] --compact --json` | 关键词与附件确定性检索的紧凑单数组投影（每项含 `attachment_count`；`--has-attachments` 支持不带 `--query` 枚举全部带附件条目；MCP 通道 `has_attachments: true \| null` 同源） | `compact: true`、`attachment_count`；完整投影与排序见 [retrieval-and-navigation](./api/retrieval-and-navigation.md) |
+| `life-index journal list --recent --limit N --offset M --json` | 最近条目分页 | `items[]`（含 `entry_kind` / `display_label` / `attachment_count`）、`total_matches`、`has_more` |
 | `life-index index-tree discover [--facet ...] --json` / `index-tree navigate [--filter FACET=VALUE ...] --json` | Index B 确定性导航：取值菜单 / 结构化过滤 | 时间范围 `--from YYYY-MM` / `--to YYYY-MM` |
 
 ### 4.5 两投影模型与 legacy Markdown 的边界

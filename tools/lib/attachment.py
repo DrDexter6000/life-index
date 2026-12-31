@@ -7,10 +7,19 @@ Life Index - Attachment Utilities
 支持写入输入 (write_input) 和已存储元数据 (stored_metadata) 两种模式。
 """
 
+import posixpath
 import re
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import unquote
 
+from tools.lib.attachment_links import (
+    ATTACHMENT_REF_PATTERN,
+    clean_markdown_link_target,
+    is_external_link_target,
+)
+from tools.lib.fragment_notes import split_fragment_notes
 from tools.lib.photo_exif import guess_media_content_type
 
 # A reference carrying a URL scheme (http:, https:, data:, ...) addresses
@@ -66,14 +75,29 @@ def attachment_reference_paths(raw_path: str, *, entry_dir: Path, data_dir: Path
 
 
 def normalize_attachment_entries(
-    attachments: list[Any] | None,
+    attachments: Any,
     *,
     mode: Literal["write_input", "stored_metadata"],
 ) -> list[dict[str, Any]]:
-    """Normalize attachment entries for shared write/read handling."""
+    """Normalize attachment entries for shared write/read handling.
+
+    Defensive against malformed frontmatter values: a bare string or single
+    mapping is treated as a one-item list, while unrelated scalars (such as
+    ``attachments: 5`` or ``attachments: true``) yield an empty list rather
+    than crashing readers or search.
+    """
+    if attachments is None:
+        return []
+    if isinstance(attachments, (str, dict)):
+        raw_items: list[Any] = [attachments]
+    elif isinstance(attachments, (list, tuple)):
+        raw_items = list(attachments)
+    else:
+        return []
+
     normalized: list[dict[str, Any]] = []
 
-    for attachment in attachments or []:
+    for attachment in raw_items:
         if mode == "write_input":
             entry = _normalize_attachment_write_input(attachment)
         else:
@@ -139,7 +163,10 @@ def _normalize_attachment_stored_metadata(attachment: Any) -> dict[str, Any] | N
             "size": attachment.get("size"),
         }
 
-    raw_path = str(attachment).strip()
+    if not isinstance(attachment, str):
+        return None
+
+    raw_path = attachment.strip()
     if not raw_path:
         return None
 
@@ -152,3 +179,111 @@ def _normalize_attachment_stored_metadata(attachment: Any) -> dict[str, Any] | N
         "content_type": _guess_attachment_content_type(raw_path),
         "size": None,
     }
+
+
+def _looks_like_filename_segment(segment: str) -> bool:
+    """Whether the last segment of a bare ``attachments/...`` ref names a file.
+
+    Keeps prose mentions of archive folders (``attachments/2026/01``) from
+    counting as attachments without altering the shared body regex used by
+    ``verify`` and ``maintenance audit``.
+    """
+    if not segment or segment.startswith(".") or "." not in segment:
+        return False
+    stem, ext = segment.rsplit(".", 1)
+    return bool(stem) and bool(ext) and any(ch.isalnum() for ch in ext)
+
+
+def _entry_period_from_path(entry_path: Path | None) -> tuple[str, str] | None:
+    if entry_path is None:
+        return None
+    parts = entry_path.parts
+    for idx in range(len(parts) - 3):
+        if parts[idx] == "Journals":
+            year, month = parts[idx + 1], parts[idx + 2]
+            if len(year) == 4 and year.isdigit() and len(month) == 2 and month.isdigit():
+                return year, month
+    return None
+
+
+def _canonical_attachment_dedupe_key(
+    raw_path: str, *, entry_path: Path | None = None
+) -> str | None:
+    """Pure-string canonical key for deduplicating local archive attachment refs.
+
+    Never touches the filesystem: external URLs/anchors return ``None``;
+    ``../../../attachments/YYYY/MM/x`` and ``attachments/YYYY/MM/x`` collapse
+    to the same ``attachments/YYYY/MM/x`` key, and bare legacy filenames inside
+    ``Journals/YYYY/MM/...`` align to ``attachments/YYYY/MM/<name>``.
+    """
+    cleaned = clean_markdown_link_target(raw_path)
+    if not cleaned or is_external_link_target(cleaned):
+        return None
+    text = unquote(cleaned).strip().replace("\\", "/")
+    if not text or is_external_link_target(text):
+        return None
+    text = text.rstrip("/")
+    if not text:
+        return None
+    normalized = posixpath.normpath(text)
+    if normalized in {".", ".."}:
+        return None
+    lower = normalized.lower()
+    marker = "/attachments/"
+    if lower.startswith("attachments/"):
+        return "attachments/" + normalized[len("attachments/") :]
+    idx = lower.find(marker)
+    if idx >= 0:
+        return "attachments/" + normalized[idx + len(marker) :]
+    if "/" not in normalized:
+        period = _entry_period_from_path(entry_path)
+        if period is not None:
+            year, month = period
+            return f"attachments/{year}/{month}/{normalized}"
+    return normalized
+
+
+def count_entry_attachments(
+    metadata: Mapping[str, Any] | None,
+    body: str,
+    *,
+    entry_path: Path | None = None,
+) -> int:
+    """Count unique local archive attachments declared in frontmatter or original body.
+
+    Pure, deterministic, zero-disk-IO contract shared across ``search``,
+    ``metadata_cache``, ``journal get/batch-get``, and ``journal list``:
+    - Unions normalized frontmatter ``attachments`` entries with body attachment
+      references (notes region stripped via :func:`split_fragment_notes`).
+    - Excludes external URI schemes (``http:``, ``https:``, ``data:``, ``mailto:``)
+      and page anchors.
+    - Requires bare prose ``attachments/...`` paths to end in a filename segment
+      (excluding folder mentions such as ``attachments/2026/01``).
+    - Counts declared references without checking on-disk presence (missing
+      files remain reported by ``verify`` and ``maintenance audit``).
+    """
+    meta = metadata if isinstance(metadata, Mapping) else {}
+    unique_keys: set[str] = set()
+
+    for entry in normalize_attachment_entries(meta.get("attachments"), mode="stored_metadata"):
+        key = _canonical_attachment_dedupe_key(str(entry.get("path") or ""), entry_path=entry_path)
+        if key:
+            unique_keys.add(key)
+
+    original_body = split_fragment_notes(dict(meta), body or "").original_text
+    if original_body:
+        for match in ATTACHMENT_REF_PATTERN.finditer(original_body):
+            plain = match.group("plain")
+            raw_ref = match.group("path") or match.group("link") or plain or ""
+            cleaned = clean_markdown_link_target(raw_ref)
+            if not cleaned or is_external_link_target(cleaned):
+                continue
+            if plain:
+                last_seg = cleaned.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+                if not _looks_like_filename_segment(last_seg):
+                    continue
+            key = _canonical_attachment_dedupe_key(cleaned, entry_path=entry_path)
+            if key:
+                unique_keys.add(key)
+
+    return len(unique_keys)

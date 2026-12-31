@@ -1395,10 +1395,12 @@ Metadata cache 的新鲜度不再依赖全库内容哈希：
   的完整结果调用 `normalize_indexable_metadata(metadata) or empty_indexable_metadata()`，
   再套用同一条日期规则；只有 `_custom: x` 的 frontmatter 因此在两个存储里得到同一个
   文件名日期。
-- **展示标签列与内容身份列**：cache 行写入时按*条目标签规则*一节计算 `display_label`
-  列（v2.2.0），并按 `classify_entry_kind()` 计算 `entry_kind` 列（v2.3.0），读取方
-  （含 FTS 结果的按路径查询）不再为标签或内容身份打开日志文件；sidecar schema 升至
-  v2.3.0 时存量安装重建一次。
+- **展示标签列、内容身份列与附件计数列**：cache 行写入时按*条目标签规则*一节计算 `display_label`
+  列（v2.2.0），按 `classify_entry_kind()` 计算 `entry_kind` 列（v2.3.0），按
+  `count_entry_attachments()` 计算 `attachment_count` 列（v2.4.0，双源去重、零磁盘 IO），读取方
+  （含 FTS 结果的按路径查询）不再为标签、内容身份或附件数打开日志文件；`source_safe=True`
+  （MCP 通道）则严格直读当前页源文件，绝不混用未校验旧缓存；sidecar schema 升至
+  v2.4.0 时存量安装重建一次。
 - **兜底内容扫描**（`l3_content.py`）：先严格按 UTF-8 读取；遇到 `UnicodeDecodeError`
   时把替换后的整篇文本作为可搜索正文、不带任何元数据（与 FTS raw 行完全一致）。可读文件
   用同一条规则读取，不可解析文件按整篇文本参与匹配。它用
@@ -1408,7 +1410,8 @@ Metadata cache 的新鲜度不再依赖全库内容哈希：
 - **已知边界（接受）**：工具外修改若 mtime 与大小均不变，则要到
   `life-index index --rebuild` 才能被发现；sidecar schema 自 v1.1.x 升到 v2.0.0 时存量
   安装会全量重建一次，v2.1.0 因列表列统一为 JSON 数组再重建一次，v2.2.0 因新增
-  `display_label` 列再重建一次，v2.3.0 因新增 `entry_kind` 列再重建一次。
+  `display_label` 列再重建一次，v2.3.0 因新增 `entry_kind` 列再重建一次，v2.4.0 因新增
+  `attachment_count` 列再重建一次。
 
 #### FTS index freshness（signature reconciliation on every search）
 

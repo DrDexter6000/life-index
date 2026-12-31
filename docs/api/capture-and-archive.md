@@ -32,7 +32,7 @@ python -m tools.write_journal --data '<json>'
 | summary | string | ❌ | 调用方补齐 | 摘要（≤100字，**Agent生成**）；`abstract` 为向后兼容别名 |
 | links | array | ❌ | [] | 相关链接 |
 | related_entries | array | ❌ | [] | 关联日志相对路径（如 `Journals/2026/03/xxx.md`） |
-| attachments | array | ❌ | [] | 附件列表；输入阶段支持本地路径自动检测，也支持显式对象输入；写入后以 frontmatter `attachments` 作为唯一 SSOT |
+| attachments | array | ❌ | [] | 附件列表；输入阶段支持本地路径自动检测，也支持显式对象输入；写入后以 frontmatter `attachments` 作为结构化写入唯一 SSOT（检索与读取侧另提供 `attachment_count` 统计 frontmatter 与正文原话区本地附件引用去重总数，旧正文贴图或 `--remove-attachment` 后该计数可能大于 `len(attachments)`） |
 
 > 离线模式：设置 `LIFE_INDEX_NO_NET=1`（自动化测试与本地门禁默认设置它）时，`write` 不发起天气自动查询，`weather_auto_filled` 为 `false`，日志照常 durable 写入（`confirmation.persisted: true`，`weather` 留空），按 Save-First 确认语义展示；未设置该变量时行为完全不变。
 
@@ -2998,6 +2998,7 @@ python -m tools journal list --recent
 | `data.notes_malformed` | boolean | 仅在 note 区损坏时出现（additive，为 true）：`content` 仍是原文，`notes` 只含损坏点之前成功解析的 note |
 | `data.deleted_related_entries` | string[] | `related_entries` 中已被用户删除的条目（additive）；链接本身保留在文件里，条目恢复后自动离开此列表 |
 | `data.attachments` | array | 从 frontmatter `attachments` 规范化后的附件元数据 |
+| `data.attachment_count` | int | 与 `search` 同源的唯一本地归档附件引用总数（frontmatter `attachments` 与原话区正文局部附件引用去重，排除外链与 note 区；不改 `attachments[]` 语义） |
 | `data.word_count` | int | 基于**原文**的轻量计数：CJK 字符按字符计，非 CJK 字母数字连续片段按词计；纯非 CJK 文本保持空白分词口径 |
 | `data.lookup` | object | 仅按 id 读取且扫描不完整时出现（additive）：`{"unread_paths": <n>}`，条目已找到，但档案里有 n 个路径没读出来 |
 

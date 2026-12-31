@@ -121,6 +121,29 @@ def normalize_entry_kind_filter(entry_kind: Any) -> list[str] | None:
     return normalized or None
 
 
+def normalize_has_attachments_filter(has_attachments: Any) -> Literal[True] | None:
+    """Validate ``has_attachments`` filter (only ``True`` or ``None`` allowed).
+
+    Rejecting ``False`` protects weak host-agent models from accidentally
+    filling an optional boolean with ``false`` and silently hiding every
+    journal/fragment that carries attachments (CHARTER §1.11).
+    """
+    if has_attachments is None:
+        return None
+    if has_attachments is True:
+        return True
+    raise LifeIndexError(
+        ErrorCode.INVALID_INPUT,
+        f"Invalid has_attachments value: {has_attachments!r}; "
+        "only true or omitted/null is supported",
+        details={"field": "has_attachments", "input": has_attachments, "allowed": [True, None]},
+        suggestion=(
+            "pass --has-attachments (or has_attachments=true) to filter for entries with "
+            "attachments, or omit it to search all entries"
+        ),
+    )
+
+
 def _date_range(
     date_from: str | None, date_to: str | None, year: int | None, month: int | None
 ) -> tuple[str | None, str | None]:
@@ -149,6 +172,7 @@ def build_l0_candidate_set(
     date_to: str | None = None,
     use_metadata_cache: bool = True,
     entry_kind: list[str] | None = None,
+    has_attachments: bool | None = None,
 ) -> set[str] | None:
     candidate_sets: list[set[str]] = []
 
@@ -168,7 +192,19 @@ def build_l0_candidate_set(
     # frontmatter fields (the same L2 filter the metadata layer applies), never
     # from a derived by-topic/project/tag page: a missing or hand-edited page
     # must not silently switch the filter off or return other topics.
-    if any([topic, project, tags, people, mood, location, weather, entry_kind]):
+    if any(
+        [
+            topic,
+            project,
+            tags,
+            people,
+            mood,
+            location,
+            weather,
+            entry_kind,
+            has_attachments is not None,
+        ]
+    ):
         metadata_kwargs: dict[str, Any] = {
             "topic": topic,
             "project": project,
@@ -180,6 +216,8 @@ def build_l0_candidate_set(
         }
         if entry_kind:
             metadata_kwargs["entry_kind"] = entry_kind
+        if has_attachments is not None:
+            metadata_kwargs["has_attachments"] = has_attachments
         if not use_metadata_cache:
             metadata_kwargs["use_cache"] = False
         metadata_response = search_l2_metadata(**metadata_kwargs)
@@ -724,6 +762,7 @@ def _search_level_1(
     project: Optional[str],
     tags: Optional[List[str]],
     start_time: float,
+    candidate_paths: set[str] | None = None,
 ) -> Dict[str, Any]:
     """Level 1: 索引层搜索"""
     l1_start = time.time()
@@ -745,6 +784,8 @@ def _search_level_1(
         if item["path"] not in seen_paths:
             seen_paths.add(item["path"])
             unique_l1.append(item)
+    if candidate_paths is not None:
+        unique_l1 = _filter_results_by_candidates(unique_l1, candidate_paths)
     result["l1_results"] = unique_l1
 
     result["performance"]["l1_time_ms"] = round((time.time() - l1_start) * 1000, 2)
@@ -769,6 +810,7 @@ def _search_level_2(
     start_time: float,
     use_metadata_cache: bool = True,
     entry_kind: Optional[List[str]] = None,
+    has_attachments: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """Level 2: 索引 + 元数据搜索"""
     l1_start = time.time()
@@ -805,6 +847,8 @@ def _search_level_2(
     }
     if entry_kind:
         l2_kwargs["entry_kind"] = entry_kind
+    if has_attachments is not None:
+        l2_kwargs["has_attachments"] = has_attachments
     if not use_metadata_cache:
         l2_kwargs["use_cache"] = False
     l2_response = search_l2_metadata(
@@ -1187,6 +1231,7 @@ def hierarchical_search(  # noqa: C901 - unified orchestrator over pipeline bran
     use_metadata_cache: bool = True,
     derived_index_only: bool = False,
     entry_kind: Optional[List[str]] = None,
+    has_attachments: Optional[bool] = None,
     also: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     """
@@ -1205,6 +1250,7 @@ def hierarchical_search(  # noqa: C901 - unified orchestrator over pipeline bran
         query, also = also[0], also[1:]
     try:
         entry_kind = normalize_entry_kind_filter(entry_kind)
+        has_attachments = normalize_has_attachments_filter(has_attachments)
         expression = _checked_expression(query or "")
     except LifeIndexError as exc:
         return {
@@ -1265,6 +1311,8 @@ def hierarchical_search(  # noqa: C901 - unified orchestrator over pipeline bran
     }
     if entry_kind:
         result["query_params"]["entry_kind"] = entry_kind
+    if has_attachments is not None:
+        result["query_params"]["has_attachments"] = has_attachments
     if also:
         result["query_params"]["also"] = also
 
@@ -1516,12 +1564,33 @@ def hierarchical_search(  # noqa: C901 - unified orchestrator over pipeline bran
 
     # ── Level 1: 索引层（向后兼容，提前返回） ──
     if level == 1:
+        l1_candidates = (
+            build_l0_candidate_set(
+                year=year,
+                month=month,
+                topic=topic,
+                project=project,
+                tags=tags,
+                people=people,
+                mood=mood,
+                location=location,
+                weather=weather,
+                date_from=date_from,
+                date_to=date_to,
+                use_metadata_cache=use_metadata_cache,
+                entry_kind=entry_kind,
+                has_attachments=has_attachments,
+            )
+            if has_attachments is not None or entry_kind
+            else None
+        )
         level_1_result = _search_level_1(
             result=result,
             topic=topic,
             project=project,
             tags=tags,
             start_time=start_time,
+            candidate_paths=l1_candidates,
         )
         if explain:
             level_1_result["diagnostics"] = _build_search_diagnostics(level_1_result)
@@ -1546,6 +1615,7 @@ def hierarchical_search(  # noqa: C901 - unified orchestrator over pipeline bran
             start_time=start_time,
             use_metadata_cache=use_metadata_cache,
             entry_kind=entry_kind,
+            has_attachments=has_attachments,
         )
         if explain:
             level_2_result["diagnostics"] = _build_search_diagnostics(level_2_result)
@@ -1567,6 +1637,7 @@ def hierarchical_search(  # noqa: C901 - unified orchestrator over pipeline bran
         date_to=date_to,
         use_metadata_cache=use_metadata_cache,
         entry_kind=entry_kind,
+        has_attachments=has_attachments,
     )
 
     # ── Level 3: 全文检索（keyword/entity only） ──
@@ -1602,6 +1673,7 @@ def hierarchical_search(  # noqa: C901 - unified orchestrator over pipeline bran
             use_metadata_cache=use_metadata_cache,
             index_signature_current=_index_fallback_verdict,
             entry_kind=entry_kind,
+            has_attachments=has_attachments,
         )
 
         # R1-Prep: Structured metadata retrieval (shared helper)

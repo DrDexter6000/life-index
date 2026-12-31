@@ -73,6 +73,9 @@ def _pre_sql_search_with_cache(
         entry_kind = entry.get("entry_kind")
         if entry_kind is not None:
             item["entry_kind"] = entry_kind
+        attachment_count = entry.get("attachment_count")
+        if attachment_count is not None:
+            item["attachment_count"] = attachment_count
         results.append(item)
     return results
 

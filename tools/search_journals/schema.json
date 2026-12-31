@@ -13,6 +13,7 @@
       "people": {"type": "array", "items": {"type": "string"}},
       "location": {"type": "string"},
       "mood": {"type": "array", "items": {"type": "string"}},
+      "has_attachments": {"type": "boolean"},
       "limit": {"type": "integer"}
     },
     "required": ["query"]

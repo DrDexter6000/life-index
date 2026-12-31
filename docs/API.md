@@ -298,7 +298,7 @@ JSON 输出生成命令携带三层可观测性契约，全部 additive，不破
 
 ```json
 {
-  "schema_version": "v2.3.0",
+  "schema_version": "v2.4.0",
   "tool_version": "1.1.1",
   "created_at": "2026-05-23T10:00:00+00:00",
   "source_hash": "sha256:...",
@@ -310,7 +310,7 @@ JSON 输出生成命令携带三层可观测性契约，全部 additive，不破
 
 | 字段 | 说明 |
 |------|------|
-| `schema_version` | 当前为 `v2.3.0`。从更早版本升级后首次搜索/索引会触发一次全量重建 |
+| `schema_version` | 当前为 `v2.4.0`。从更早版本升级后首次搜索/索引会触发一次全量重建 |
 | `tool_version` | 写入该 sidecar 的工具版本；与当前工具版本不一致时触发一次全量重建 |
 | `source_hash` | **仅 `entity_graph.yaml` 的 SHA-256**（graph 变化 → 全量重建）。v2.0.0 之前它是全部日志 + graph 的整体内容哈希；日志内容不再参与 freshness 判断 |
 
@@ -328,6 +328,10 @@ JSON 输出生成命令携带三层可观测性契约，全部 additive，不破
 **v2.3.0 的内容身份列**：cache 行新增 `entry_kind` 列，写行时按 `classify_entry_kind()`
 计算（区分 `"fragment"` 与 `"journal"`），使缓存 L2 与 FTS 搜索路径在不重读磁盘原文件
 的前提下准确输出 `entry_kind`。版本号提升让存量安装重建一次。
+
+**v2.4.0 的附件计数列**：cache 行新增 `attachment_count INTEGER` 列，写行时按共享无磁盘 IO
+函数 `count_entry_attachments()` 计算（`frontmatter.attachments` 与原话区正文局部附件引用
+去重计数，排除外链、裸目录名与 note 区，不校验磁盘存在性）。版本号提升让存量安装重建一次。
 
 **CLI 入口**：
 

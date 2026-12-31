@@ -12,7 +12,7 @@ import time
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from tools.lib.attachment import normalize_attachment_entries
+from tools.lib.attachment import count_entry_attachments, normalize_attachment_entries
 from tools.lib.chinese_tokenizer import count_cjk_words
 from tools.lib.deleted_entries import is_deleted
 from tools.lib.entry_id import is_valid_entry_id
@@ -339,6 +339,11 @@ def _journal_item_from_content(path: Path, content: str) -> dict[str, Any]:
             metadata.get("attachments"),
             mode="stored_metadata",
         ),
+        "attachment_count": count_entry_attachments(
+            metadata,
+            notes_split.original_text,
+            entry_path=path,
+        ),
         "word_count": count_cjk_words(notes_split.original_text),
     }
     if notes_split.malformed:
@@ -513,6 +518,11 @@ def _journal_summary(path: Path) -> dict[str, Any]:
         "attachments": normalize_attachment_entries(
             metadata.get("attachments"),
             mode="stored_metadata",
+        ),
+        "attachment_count": count_entry_attachments(
+            metadata,
+            original,
+            entry_path=path,
         ),
         "word_count": count_cjk_words(original),
     }

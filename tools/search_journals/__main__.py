@@ -21,7 +21,11 @@ import time
 from importlib import import_module
 from typing import Any, Literal
 
-from .core import hierarchical_search, normalize_entry_kind_filter
+from .core import (
+    hierarchical_search,
+    normalize_entry_kind_filter,
+    normalize_has_attachments_filter,
+)
 from ..lib.cli_args import parse_args
 from ..lib.config import ensure_dirs
 from ..lib.errors import ErrorCode, LifeIndexError
@@ -161,17 +165,23 @@ def _attach_matched_in(result: dict, query: str | None) -> None:
             item["matched_in"] = "original"
 
 
-def _attach_entry_kind(result: dict) -> None:
-    """Attach content-aware ``entry_kind`` to returned window items (L2/L3/merged).
+def _attach_entry_kind(result: dict, *, source_safe: bool = False) -> None:
+    """Attach content-aware ``entry_kind`` and ``attachment_count`` to window items.
 
-    Prefers the read-only metadata cache lookup (zero journal file reads); falls
-    back to parsing frontmatter only for items missing from the cache.
+    When ``source_safe`` is True (closed Host Agent / MCP channel), never reads
+    the unverified SQLite metadata cache — instead parses each unique live file
+    in the current response window once so filter results and projected fields
+    can never disagree with external edits on disk. When ``source_safe`` is
+    False, prefers read-only metadata cache lookups and falls back to disk only
+    for items missing a non-NULL cached value. Unreadable files receive
+    ``attachment_count: None`` rather than a misleading ``0``.
     """
     from pathlib import Path
 
+    from ..lib.attachment import count_entry_attachments
     from ..lib.frontmatter import parse_frontmatter
     from ..lib.journal_files import classify_entry_kind
-    from ..lib.metadata_cache import get_entry_kinds_for_keys
+    from ..lib.metadata_cache import get_attachment_counts_for_keys, get_entry_kinds_for_keys
     from ..lib.path_contract import build_journal_path_fields
     from ..lib.paths import get_journals_dir, get_user_data_dir
 
@@ -185,7 +195,17 @@ def _attach_entry_kind(result: dict) -> None:
         if not isinstance(items, list):
             continue
         for item in items:
-            if not isinstance(item, dict) or item.get("entry_kind"):
+            if not isinstance(item, dict):
+                continue
+            has_kind = bool(item.get("entry_kind"))
+            has_count = "attachment_count" in item and item["attachment_count"] is not None
+            if source_safe:
+                # Fresh filesystem_scan items were just parsed from disk in this
+                # same call; every other item (FTS/merged/L1) must be read from
+                # disk rather than trusting an unvalidated cache.
+                if item.get("source") == "filesystem_scan" and has_kind and has_count:
+                    continue
+            elif has_kind and has_count:
                 continue
             raw_path = item.get("path")
             if not isinstance(raw_path, str) or not raw_path:
@@ -201,22 +221,49 @@ def _attach_entry_kind(result: dict) -> None:
     if not pending_items:
         return
 
-    cached_kinds = get_entry_kinds_for_keys(cache_keys)
-    disk_cache: dict[str, str | None] = {}
+    cached_kinds: dict[str, str] = {} if source_safe else get_entry_kinds_for_keys(cache_keys)
+    cached_counts: dict[str, int] = (
+        {} if source_safe else get_attachment_counts_for_keys(cache_keys)
+    )
+    disk_cache: dict[str, tuple[str | None, int | None]] = {}
+
+    def _read_disk_fields(raw_path: str) -> tuple[str | None, int | None]:
+        if raw_path not in disk_cache:
+            file_path = Path(raw_path)
+            try:
+                content = file_path.read_text(encoding="utf-8")
+                metadata, body = parse_frontmatter(content)
+                disk_cache[raw_path] = (
+                    classify_entry_kind(file_path, metadata),
+                    count_entry_attachments(metadata, body, entry_path=file_path),
+                )
+            except (OSError, UnicodeDecodeError):
+                disk_cache[raw_path] = (None, None)
+        return disk_cache[raw_path]
+
     for item, raw_path, norm_key in pending_items:
-        entry_kind = cached_kinds.get(norm_key)
-        if entry_kind is None:
-            if raw_path not in disk_cache:
-                file_path = Path(raw_path)
-                try:
-                    content = file_path.read_text(encoding="utf-8")
-                    metadata, _ = parse_frontmatter(content)
-                    disk_cache[raw_path] = classify_entry_kind(file_path, metadata)
-                except (OSError, UnicodeDecodeError):
-                    disk_cache[raw_path] = None
-            entry_kind = disk_cache[raw_path]
+        if source_safe:
+            entry_kind, att_count = _read_disk_fields(raw_path)
+            if entry_kind is not None:
+                item["entry_kind"] = entry_kind
+            item["attachment_count"] = att_count
+            continue
+
+        entry_kind = item.get("entry_kind") or cached_kinds.get(norm_key)
+        att_count = (
+            item.get("attachment_count")
+            if item.get("attachment_count") is not None
+            else cached_counts.get(norm_key)
+        )
+        if entry_kind is None or att_count is None:
+            disk_kind, disk_count = _read_disk_fields(raw_path)
+            if entry_kind is None:
+                entry_kind = disk_kind
+            if att_count is None:
+                att_count = disk_count
         if entry_kind is not None:
             item["entry_kind"] = entry_kind
+        item["attachment_count"] = att_count
 
 
 def _apply_presentation_layer(result: dict, *, limit: int | None, offset: int = 0) -> None:
@@ -297,7 +344,7 @@ def _apply_presentation_layer(result: dict, *, limit: int | None, offset: int = 
         result["display_summary"] = "No results found"
 
 
-_COMPACT_ITEM_FIELDS = ("rel_path", "title", "display_label", "date", "kind")
+_COMPACT_ITEM_FIELDS = ("rel_path", "title", "display_label", "date", "kind", "attachment_count")
 _COMPACT_ITEM_OPTIONAL_FIELDS = (
     "entry_kind",
     "snippet",
@@ -431,6 +478,7 @@ def run_search(
     include_events: bool = True,
     source_safe: bool = False,
     entry_kind: tuple[str, ...] | list[str] | None = None,
+    has_attachments: bool | None = None,
     also: tuple[str, ...] | list[str] | None = None,
 ) -> dict:
     """Run the canonical search application function without CLI parsing.
@@ -449,6 +497,7 @@ def run_search(
     started = time.perf_counter()
     try:
         normalized_entry_kind = normalize_entry_kind_filter(entry_kind)
+        normalized_has_attachments = normalize_has_attachments_filter(has_attachments)
         if offset < 0:
             raise LifeIndexError(
                 ErrorCode.INVALID_INPUT,
@@ -490,12 +539,13 @@ def run_search(
                 use_metadata_cache=not source_safe,
                 derived_index_only=source_safe,
                 entry_kind=normalized_entry_kind,
+                has_attachments=normalized_has_attachments,
                 also=list(also or ()),
             )
 
     _apply_presentation_layer(result, limit=limit, offset=offset)
     _attach_matched_in(result, query)
-    _attach_entry_kind(result)
+    _attach_entry_kind(result, source_safe=source_safe)
     result["_trace"] = trace.to_dict()
     provenance_envelope = build_provenance_envelope(
         source_data=result,
@@ -519,6 +569,7 @@ def run_search(
                 "mood": normalized_mood,
                 "people": normalized_people,
                 "entry_kind": normalized_entry_kind,
+                "has_attachments": normalized_has_attachments,
                 "date_from": date_from,
                 "date_to": date_to,
                 "location": location,
@@ -562,6 +613,7 @@ Examples:
     life-index search --topic work --project Life-Index
     life-index search --date-from 2026-01-01 --date-to 2026-03-04
     life-index search --entry-kind fragment
+    life-index search --has-attachments
     life-index search --query "学习笔记" --semantic  # deprecated no-op
         """,
     )
@@ -596,6 +648,13 @@ Examples:
         action="append",
         default=None,
         help="按条目类型过滤：journal 或 fragment（可重复传入或逗号分隔；digest 拒绝）",
+    )
+    parser.add_argument(
+        "--has-attachments",
+        dest="has_attachments",
+        action="store_true",
+        default=False,
+        help="仅返回带有至少 1 个本地归档附件（frontmatter 或正文）的条目；不带 --query 可枚举全部有附件条目",
     )
     parser.add_argument("--date-from", dest="date_from", help="开始日期 (YYYY-MM-DD)")
     parser.add_argument("--date-to", dest="date_to", help="结束日期 (YYYY-MM-DD)")
@@ -725,6 +784,7 @@ Examples:
         mood=mood,
         people=people,
         entry_kind=args.entry_kind,
+        has_attachments=True if args.has_attachments else None,
         date_from=args.date_from,
         date_to=args.date_to,
         location=args.location,

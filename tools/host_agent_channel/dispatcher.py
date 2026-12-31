@@ -162,6 +162,11 @@ def _validate_search(params: SearchParams) -> None:
     for field_name in ("use_index", "semantic", "explain", "enable_source_tier", "compact"):
         if not isinstance(getattr(params, field_name), bool):
             raise InvalidParameters(f"search {field_name} must be a boolean.")
+    if params.has_attachments is not None and params.has_attachments is not True:
+        raise InvalidParameters(
+            "search has_attachments must be true or null "
+            "(omit has_attachments to search all entries; false is not supported)."
+        )
     for field_name in ("semantic_weight", "fts_weight"):
         value = getattr(params, field_name)
         if not isinstance(value, (int, float)) or isinstance(value, bool):
@@ -268,6 +273,7 @@ def _dispatch_registered(
             date_to=params.date_to,
             location=params.location,
             weather=params.weather,
+            has_attachments=params.has_attachments,
             year=params.year,
             month=params.month,
             level=params.level,

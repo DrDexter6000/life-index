@@ -75,7 +75,7 @@ triggers:
 | Query shape | Route |
 |:---|:---|
 | Literal / exact wording claim（逐字/原文主张） | `life-index search --query "..."` 定位候选（`search` 经 Entity Graph 扩展，`--no-semantic` 为弃用 no-op）；原文主张**必须**经 `journal get` / `journal batch-get` 核实 |
-| 日常检索、回忆往事 | 按下方「搜索五步」：`life-index search --query "用户原话" --also "另一种说法" --compact`（或 MCP `search(compact=true)`；`--entry-kind journal\|fragment` 限类型） |
+| 日常检索、回忆往事 | 按「搜索五步」：`search --query "原话" --also "同义词" --compact`（`--entry-kind` 限类型；查带附件条目用 `--has-attachments` / MCP `has_attachments=true` 并省略 `query`） |
 | 要附证据包 | `life-index smart-search --query "..." --include-evidence` |
 | 时间范围、分面、计数、枚举、跨分面 | 加载 [Full grounded query playbook](references/GROUNDED_QUERY_PLAYBOOK.md)，走 `index-tree ensure`，按 `ensure` -> `discover` -> `navigate` 再有界读原文（人物关系查询用 `index-tree navigate --entity-neighbors`） |
 | 杂志式分析或显式 `GROUNDED`/`PARTIAL`/`UNGROUNDED` | 同上，加载 [Full grounded query playbook](references/GROUNDED_QUERY_PLAYBOOK.md) |

@@ -38,6 +38,7 @@ from .journal_files import (
     scan_journal_files,
 )
 from .path_contract import build_journal_path_fields
+from .attachment import count_entry_attachments
 from .chinese_tokenizer import count_cjk_words
 from .sqlite_wal import connect_wal
 
@@ -57,7 +58,11 @@ from .sqlite_wal import connect_wal
 # ``classify_entry_kind`` when the row is written so cached L2/FTS search
 # paths never re-open journal files for content identity. Existing
 # installations rebuild once on the version bump.
-CACHE_VERSION_SCHEMA_VERSION = "v2.3.0"
+# v2.4.0: rows carry the ``attachment_count`` INTEGER column, computed by
+# ``count_entry_attachments`` (dual-source deduped frontmatter + original body
+# local archive refs; zero disk IO). Existing installations rebuild once on
+# the version bump.
+CACHE_VERSION_SCHEMA_VERSION = "v2.4.0"
 
 # 缓存存储目录 (deprecated: use getters)
 CACHE_DIR = get_cache_dir()  # deprecated: use get_cache_dir()
@@ -138,6 +143,7 @@ def init_metadata_cache() -> sqlite3.Connection:
             title TEXT,
             display_label TEXT,
             entry_kind TEXT,
+            attachment_count INTEGER,
             location TEXT,
             weather TEXT,
             topic TEXT,  -- JSON数组
@@ -213,6 +219,8 @@ def _ensure_metadata_cache_columns(conn: sqlite3.Connection) -> None:
         cursor.execute("ALTER TABLE metadata_cache ADD COLUMN display_label TEXT")
     if "entry_kind" not in existing_columns:
         cursor.execute("ALTER TABLE metadata_cache ADD COLUMN entry_kind TEXT")
+    if "attachment_count" not in existing_columns:
+        cursor.execute("ALTER TABLE metadata_cache ADD COLUMN attachment_count INTEGER")
     conn.commit()
 
 
@@ -242,7 +250,7 @@ def parse_and_cache_journal(conn: sqlite3.Connection, file_path: Path) -> Option
     malformed fragment can never make the cache raise.
     """
     try:
-        # 解析日志文件
+        # 解析日志文件；坏 UTF-8 等 _error 文件仍按文件名日期入库，但 attachment_count 记 NULL
         metadata = parse_journal_file(file_path)
         if not metadata:
             return None
@@ -264,6 +272,12 @@ def parse_and_cache_journal(conn: sqlite3.Connection, file_path: Path) -> Option
         title = indexable["title"]
         label = display_label(title, str(metadata.get("_body", "")), file_path)
         entry_kind = classify_entry_kind(file_path, metadata)
+        body_text = str(metadata.get("_body", ""))
+        attachment_count: Optional[int] = (
+            None
+            if metadata.get("_error")
+            else count_entry_attachments(metadata, body_text, entry_path=file_path)
+        )
         location = indexable["location"]
         weather = indexable["weather"]
         abstract = indexable["abstract"]
@@ -278,17 +292,18 @@ def parse_and_cache_journal(conn: sqlite3.Connection, file_path: Path) -> Option
         people = json.dumps(indexable["people"], ensure_ascii=False)
 
         # 计算字数（基于正文，不含 frontmatter）
-        word_count = count_cjk_words(metadata.get("_body", ""))
+        word_count = count_cjk_words(body_text)
 
         # 更新缓存
         cursor = conn.cursor()
         cursor.execute(
             """
             INSERT OR REPLACE INTO metadata_cache
-            (file_path, date, title, display_label, entry_kind, location, weather, topic, project,
+            (file_path, date, title, display_label, entry_kind, attachment_count,
+             location, weather, topic, project,
              tags, mood, people, abstract, links, related_entries,
              word_count, file_mtime, file_size)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
             (
                 file_path_str,
@@ -296,6 +311,7 @@ def parse_and_cache_journal(conn: sqlite3.Connection, file_path: Path) -> Option
                 title,
                 label,
                 entry_kind,
+                attachment_count,
                 location,
                 weather,
                 topic,
@@ -322,6 +338,7 @@ def parse_and_cache_journal(conn: sqlite3.Connection, file_path: Path) -> Option
             "title": title,
             "display_label": label,
             "entry_kind": entry_kind,
+            "attachment_count": attachment_count,
             "location": location,
             "weather": weather,
             "topic": json.loads(topic),
@@ -372,6 +389,7 @@ def get_cached_metadata(conn: sqlite3.Connection, file_path: Path) -> Optional[D
         "title": row["title"],
         "display_label": row["display_label"],
         "entry_kind": row["entry_kind"],
+        "attachment_count": row["attachment_count"],
         "location": row["location"],
         "weather": row["weather"],
         "topic": json.loads(row["topic"]) if row["topic"] else [],
@@ -495,6 +513,44 @@ def get_entry_kinds_for_keys(keys: List[str]) -> Dict[str, str]:
     return kinds
 
 
+def get_attachment_counts_for_keys(keys: List[str]) -> Dict[str, int]:
+    """Read-only ``attachment_count`` lookup by cache row key.
+
+    Returns only keys that have a row with a non-NULL ``attachment_count``.
+    Never writes and never opens journal files: a missing cache database, or
+    one whose table predates the ``attachment_count`` column, simply yields no
+    entries so the caller falls back to reading the file.
+    """
+    db_path = get_metadata_db_path()
+    if not db_path.exists():
+        return {}
+
+    wanted = list(dict.fromkeys(key for key in keys if key))
+    counts: Dict[str, int] = {}
+    try:
+        conn = _open_readonly_sqlite(db_path)
+    except (sqlite3.Error, OSError):
+        return counts
+    try:
+        cursor = conn.cursor()
+        for start in range(0, len(wanted), 100):
+            chunk = wanted[start : start + 100]
+            placeholders = ",".join("?" * len(chunk))
+            cursor.execute(
+                "SELECT file_path, attachment_count FROM metadata_cache "
+                f"WHERE file_path IN ({placeholders})",
+                chunk,
+            )
+            for key, count in cursor.fetchall():
+                if count is not None:
+                    counts[str(key)] = int(count)
+    except sqlite3.Error:
+        return counts
+    finally:
+        conn.close()
+    return counts
+
+
 def get_or_update_metadata(
     file_path: Path, conn: Optional[sqlite3.Connection] = None
 ) -> Optional[Dict[str, Any]]:
@@ -558,6 +614,7 @@ def _cached_row_to_entry(row: sqlite3.Row) -> Dict[str, Any]:
         "title": row["title"],
         "display_label": row["display_label"],
         "entry_kind": row["entry_kind"],
+        "attachment_count": row["attachment_count"],
         "location": row["location"],
         "weather": row["weather"],
         "topic": json.loads(row["topic"]) if row["topic"] else [],

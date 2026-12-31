@@ -27,6 +27,7 @@ from ..lib.journal_files import (
     display_label,
     iter_journal_files,
 )
+from ..lib.attachment import count_entry_attachments
 from ..lib.chinese_tokenizer import count_cjk_words
 from ..lib.facet_canonicalization import FacetCanonicalizer, load_facet_canonicalizer
 from ..lib.metadata_cache import (
@@ -153,6 +154,26 @@ def _matches_people_filter(
     return False
 
 
+def _attachment_count_for_metadata(metadata: Dict[str, Any]) -> Optional[int]:
+    """Resolve ``attachment_count`` for one L2 metadata entry.
+
+    Uses the cached/precomputed count when present; falls back to reading the
+    file on disk only when the row carries ``None`` (e.g. a legacy cache row
+    predating ``attachment_count``).
+    """
+    raw_count = metadata.get("attachment_count")
+    if isinstance(raw_count, int) and not isinstance(raw_count, bool):
+        return raw_count
+    raw_path = metadata.get("file_path") or metadata.get("path")
+    if not raw_path:
+        return None
+    file_path = Path(str(raw_path))
+    parsed = parse_journal_file(file_path)
+    if not parsed or parsed.get("_error"):
+        return None
+    return count_entry_attachments(parsed, str(parsed.get("_body", "")), entry_path=file_path)
+
+
 def _matches_filters(
     metadata: Dict[str, Any],
     date_from: Optional[str] = None,
@@ -166,6 +187,7 @@ def _matches_filters(
     people: Optional[List[str]] = None,
     query: Optional[str] = None,
     entry_kind: Optional[List[str]] = None,
+    has_attachments: Optional[bool] = None,
     canonicalizer: Optional[FacetCanonicalizer] = None,
 ) -> bool:
     """检查元数据是否匹配过滤条件"""
@@ -234,6 +256,12 @@ def _matches_filters(
         if kind_value not in normalized_kinds:
             return False
 
+    # has_attachments 过滤：仅 True 时要求至少 1 个归档附件引用
+    if has_attachments is True:
+        att_count = _attachment_count_for_metadata(metadata)
+        if att_count is None or att_count <= 0:
+            return False
+
     # Query 过滤：当指定 query 时，要求元数据包含该关键词
     if query:
         title = metadata.get("title", "")
@@ -293,6 +321,7 @@ def _sql_prefilter(
     people: Optional[List[str]] = None,
     query: Optional[str] = None,
     entry_kind: Optional[List[str]] = None,
+    has_attachments: Optional[bool] = None,
     canonicalizer: Optional[FacetCanonicalizer] = None,
 ) -> Tuple[Optional[str], List[Any]]:
     """Build a SQL pre-filter for the cached path (``None`` when nothing applies).
@@ -363,6 +392,11 @@ def _sql_prefilter(
         kind_clauses.append("entry_kind IS NULL")
         clauses.append("(" + " OR ".join(kind_clauses) + ")")
 
+    if has_attachments is True:
+        # Necessary, never sufficient: NULL rows from legacy schemas are
+        # admitted so Python ``_matches_filters`` re-reads them from disk.
+        clauses.append("(attachment_count > 0 OR attachment_count IS NULL)")
+
     query_tokens = list(dict.fromkeys(query.split())) if query else []
     # SQLite limits how deep a condition may be; a longer question is left to the
     # Python rule, which decides anyway.
@@ -403,6 +437,7 @@ def _search_with_cache(
     people: Optional[List[str]] = None,
     query: Optional[str] = None,
     entry_kind: Optional[List[str]] = None,
+    has_attachments: Optional[bool] = None,
     canonicalizer: Optional[FacetCanonicalizer] = None,
 ) -> List[Dict[str, Any]]:
     """使用缓存的元数据进行搜索（高性能路径）"""
@@ -424,6 +459,7 @@ def _search_with_cache(
         people=people,
         query=query,
         entry_kind=entry_kind,
+        has_attachments=has_attachments,
         canonicalizer=canonicalizer,
     )
     cached_entries = get_all_cached_metadata(where_sql=where_sql, params=params)
@@ -443,6 +479,7 @@ def _search_with_cache(
             people=people,
             query=query,
             entry_kind=entry_kind,
+            has_attachments=has_attachments,
             canonicalizer=canonicalizer,
         ):
             continue
@@ -466,6 +503,9 @@ def _search_with_cache(
         row_entry_kind = entry.get("entry_kind")
         if row_entry_kind is not None:
             item["entry_kind"] = row_entry_kind
+        row_attachment_count = entry.get("attachment_count")
+        if row_attachment_count is not None:
+            item["attachment_count"] = row_attachment_count
         results.append(item)
 
     return results
@@ -484,6 +524,7 @@ def _search_filesystem(
     query: Optional[str] = None,
     populate_cache: bool = True,
     entry_kind: Optional[List[str]] = None,
+    has_attachments: Optional[bool] = None,
     canonicalizer: Optional[FacetCanonicalizer] = None,
 ) -> List[Dict[str, Any]]:
     """使用文件系统扫描搜索（Fallback路径）。
@@ -526,6 +567,7 @@ def _search_filesystem(
                 people=people,
                 query=query,
                 entry_kind=entry_kind,
+                has_attachments=has_attachments,
                 canonicalizer=canonicalizer,
             ):
                 continue
@@ -550,6 +592,9 @@ def _search_filesystem(
             row_entry_kind = entry.get("entry_kind")
             if row_entry_kind is not None:
                 result_item["entry_kind"] = row_entry_kind
+            row_attachment_count = entry.get("attachment_count")
+            if row_attachment_count is not None:
+                result_item["attachment_count"] = row_attachment_count
             results.append(result_item)
 
         except (IOError, OSError, ValueError):
@@ -569,13 +614,19 @@ def _read_metadata_without_cache(journal_file: Path) -> Optional[Dict[str, Any]]
         journals_dir=get_journals_dir(),
         user_data_dir=get_user_data_dir(),
     )
-    word_count = count_cjk_words(str(metadata.get("_body", "")))
+    body_text = str(metadata.get("_body", ""))
+    word_count = count_cjk_words(body_text)
+    attachment_count: Optional[int] = (
+        None
+        if metadata.get("_error")
+        else count_entry_attachments(metadata, body_text, entry_path=journal_file)
+    )
     # The same values the metadata cache stores for this file: the shared
     # indexable-metadata rule, the one date rule and the one label rule.
     indexable = normalize_indexable_metadata(metadata) or empty_indexable_metadata()
     date = indexable_date(indexable, journal_file)
     title = indexable["title"]
-    label = display_label(title, str(metadata.get("_body", "")), journal_file)
+    label = display_label(title, body_text, journal_file)
     location = indexable["location"]
     weather = indexable["weather"]
     topic = indexable["topic"]
@@ -608,6 +659,7 @@ def _read_metadata_without_cache(journal_file: Path) -> Optional[Dict[str, Any]]
         "title": title,
         "kind": classify_journal_path(journal_file).value,
         "entry_kind": classify_entry_kind(journal_file, metadata),
+        "attachment_count": attachment_count,
         "display_label": label,
         "location": location,
         "weather": weather,
@@ -638,6 +690,7 @@ def search_l2_metadata(
     use_cache: bool = True,
     max_results: Optional[int] = 100,
     entry_kind: Optional[List[str]] = None,
+    has_attachments: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """
     L2: 元数据层搜索
@@ -676,6 +729,7 @@ def search_l2_metadata(
             query=query,
             populate_cache=False,
             entry_kind=entry_kind,
+            has_attachments=has_attachments,
         )
     else:
         # 尝试使用缓存搜索
@@ -696,6 +750,7 @@ def search_l2_metadata(
                     people=people,
                     query=query,
                     entry_kind=entry_kind,
+                    has_attachments=has_attachments,
                 )
             else:
                 # 缓存为空，回退到文件系统扫描
@@ -711,6 +766,7 @@ def search_l2_metadata(
                     people=people,
                     query=query,
                     entry_kind=entry_kind,
+                    has_attachments=has_attachments,
                 )
         except (IOError, OSError):
             # 缓存不可用，回退到文件系统扫描
@@ -726,6 +782,7 @@ def search_l2_metadata(
                 people=people,
                 query=query,
                 entry_kind=entry_kind,
+                has_attachments=has_attachments,
             )
 
     # 检查是否有过滤条件
@@ -742,6 +799,7 @@ def search_l2_metadata(
             people,
             query,
             entry_kind,
+            has_attachments is not None,
         ]
     )
 
