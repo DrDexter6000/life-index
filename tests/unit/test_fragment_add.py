@@ -745,6 +745,7 @@ class TestDedupe:
         second = add_fragment(
             {
                 "text": "同一句话\n第二行",
+                "expressed_at": EXPRESSED,
                 "source": {"channel": "walk", "message_id": "mid-1"},
             }
         )
@@ -792,6 +793,7 @@ class TestDedupe:
         result = add_fragment(
             {
                 "text": "不同的正文",
+                "expressed_at": EXPRESSED,
                 "source": {"channel": "walk", "message_id": "mid-1"},
             }
         )
@@ -916,6 +918,7 @@ class TestDedupe:
         result = add_fragment(
             {
                 "text": "版本甲",
+                "expressed_at": EXPRESSED,
                 "source": {"channel": "walk", "message_id": "mid-1"},
             }
         )
@@ -1054,6 +1057,7 @@ class TestDedupe:
         result = add_fragment(
             {
                 "text": "同一句话",
+                "expressed_at": EXPRESSED,
                 "source": {"channel": "walk", "message_id": "mid-1"},
             }
         )
